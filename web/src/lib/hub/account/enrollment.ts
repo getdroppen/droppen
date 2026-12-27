@@ -99,13 +99,14 @@ export class HostEnrollment {
       writable?: boolean;
       wait?: { forMs: number; everyMs: number };
       admin?: boolean;
+      confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
     } = {},
   ): Promise<MachineInfo> {
     if (opts.admin) throw hostAdminRefused();
     // What the hub would refuse is refused before anything is asked of it: a new host on a v3 chain only while it takes v3 entries.
     if (this.basics.state?.isV3) this.deps.requireWritable(opts.writable);
     const token = await enrollToken(code);
-    for (;;) {
+    for (let poll = 0; ; poll++) {
       if (signal?.aborted) throw signal.reason ?? new DOMException("aborted", "AbortError");
       const status = await this.deps.api.enrollment(this.deps.token(), token);
       if (status.state === "expired") throw new AccountError("expired", "the enrollment code expired");
@@ -116,6 +117,15 @@ export class HostEnrollment {
           throw new AccountError("proof", "the device that proved this code is not the one that asked for it: it was not added");
         }
         const machine: MachineInfo = { id: status.machine, signKey: status.signKey, dhKey: status.dhKey };
+        const existing = this.basics.state?.machine(machine.id);
+        if (existing && equal(existing.info.signKey, machine.signKey) && equal(existing.info.dhKey, machine.dhKey)) {
+          return machine;
+        }
+        if (opts.confirmProved) {
+          const approved = await opts.confirmProved(machine, poll === 0);
+          if (signal?.aborted) throw signal.reason ?? new DOMException("aborted", "AbortError");
+          if (!approved) throw new AccountError("refused", "enrollment declined");
+        }
         const mk = random32();
         try {
           // One batch: the hub refuses a host that joins without its first machine key epoch.

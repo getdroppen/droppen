@@ -9,7 +9,8 @@
  *
  * The code and its secret NEVER enter any storage (`localStorage`, `sessionStorage`,
  * IndexedDB, or URL). They live only in this module variable and are dropped and
- * zeroed when expired, used, replaced, signed out, or switched to another account.
+ * zeroed when expired (by an active deadline timer as well as on read), used,
+ * replaced, signed out, or switched to another account.
  */
 import type { EnrollCode } from "@/lib/e2e";
 
@@ -23,6 +24,7 @@ interface CachedEntry extends EnrollCodeCacheKey {
   code: EnrollCode;
   deadline: number;
   offAbort: (() => void) | null;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 let active: CachedEntry | null = null;
@@ -34,7 +36,8 @@ function cloneCode(code: EnrollCode): EnrollCode {
   };
 }
 
-function zeroCode(code: EnrollCode): void {
+/** Overwrite the secret and fingerprint bytes of an enrollment code with zeroes. */
+export function zeroEnrollCode(code: EnrollCode): void {
   code.secret.fill(0);
   code.accountFingerprint.fill(0);
 }
@@ -44,13 +47,14 @@ export function clearCachedEnrollCode(): void {
   if (!active) return;
   const old = active;
   active = null;
+  if (old.timer !== null) clearTimeout(old.timer);
   old.offAbort?.();
-  zeroCode(old.code);
+  zeroEnrollCode(old.code);
 }
 
 /**
  * Remember an unexpired enrollment code in memory for this tab.
- * If `signal` is already aborted, nothing is kept.
+ * If `signal` is already aborted or `deadline` has already passed, nothing is kept.
  */
 export function rememberEnrollCode(
   key: EnrollCodeCacheKey,
@@ -60,6 +64,8 @@ export function rememberEnrollCode(
 ): void {
   clearCachedEnrollCode();
   if (signal?.aborted) return;
+  const delay = deadline - Date.now();
+  if (!Number.isFinite(delay) || delay <= 0) return;
   const stored = cloneCode(code);
   let offAbort: (() => void) | null = null;
   if (signal) {
@@ -67,6 +73,10 @@ export function rememberEnrollCode(
     signal.addEventListener("abort", onAbort, { once: true });
     offAbort = () => signal.removeEventListener("abort", onAbort);
   }
+  const timer = setTimeout(() => {
+    if (active?.timer === timer) clearCachedEnrollCode();
+  }, delay);
+  (timer as { unref?: () => void }).unref?.();
   active = {
     account: key.account,
     deviceId: key.deviceId,
@@ -74,6 +84,7 @@ export function rememberEnrollCode(
     code: stored,
     deadline,
     offAbort,
+    timer,
   };
 }
 

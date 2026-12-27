@@ -58,6 +58,21 @@ export function planLabel(id: string, t: T): string {
   return id;
 }
 
+/** Whether a host `409 limit` came from unused setup codes holding the remaining slots while active devices are below the limit. */
+export function pendingCodesLimit(hit: LimitHit): { active: number; limit: number } | null {
+  const isHostLimit = hit.key === HOSTS_KEY || hit.key === MACHINES_KEY;
+  if (!isHostLimit || hit.limit === null || hit.used >= hit.limit) return null;
+  return { active: hit.used, limit: hit.limit };
+}
+
+/** Explanation when unused setup codes occupy the remaining AI-device slots (distinct from a genuinely full device list). */
+export function pendingCodesLimitText(info: { active: number; limit: number }, t: T): string {
+  return t(
+    "Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). They expire in a few minutes and free those slots — try again shortly.",
+    info,
+  );
+}
+
 /** What a used-up device or machine limit (or a full storage) says. */
 export function limitText(hit: LimitHit, t: T): string {
   if (hit.key === DEVICES_KEY) {
@@ -66,6 +81,8 @@ export function limitText(hit: LimitHit, t: T): string {
       ? t("Device limit reached (1 device): first remove an old device in my devices, on a device already in the account")
       : t("Device limit reached ({{n}} devices): first remove an old device in my devices, on a device already in the account", { n });
   }
+  const pending = pendingCodesLimit(hit);
+  if (pending) return pendingCodesLimitText(pending, t);
   if (hit.key === HOSTS_KEY || hit.key === MACHINES_KEY) return t("Limit reached for devices that can run AI ({{n}})", { n: hit.limit ?? hit.used });
   if (hit.key === STORAGE_KEY) return t("Cloud storage is full");
   return hit.key;
@@ -75,23 +92,25 @@ export function limitText(hit: LimitHit, t: T): string {
 export function LimitNote({
   hit,
   message,
-  reason = "full",
+  reason,
   action,
 }: {
   hit: LimitHit;
-  /** Custom explanation overriding {@link limitText} (e.g. unused setup codes holding slots). */
+  /** Custom explanation overriding {@link limitText}. */
   message?: string;
   /** Distinguishes a genuinely full plan limit from temporary pending setup codes. */
   reason?: "full" | "pending-codes";
   action?: { label: string; onClick: () => void };
 }) {
   const { t } = useTranslation();
+  const pending = pendingCodesLimit(hit);
+  const resolvedReason = reason ?? (pending ? "pending-codes" : "full");
   return (
     <div
       role="alert"
       data-testid="plan-limit"
       data-limit={hit.key}
-      data-limit-reason={reason}
+      data-limit-reason={resolvedReason}
       data-signal="warn"
       className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
     >

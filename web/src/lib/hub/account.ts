@@ -885,7 +885,7 @@ export class CloudAccount {
     signal?: AbortSignal,
     pollMs = 1000,
     expect?: { signKey: Uint8Array; dhKey: Uint8Array },
-    opts: { writable?: boolean; wait?: { forMs: number; everyMs: number }; admin?: boolean } = {},
+    opts: { writable?: boolean; wait?: { forMs: number; everyMs: number }; admin?: boolean; confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean> } = {},
   ): Promise<MachineInfo> {
     return this.enrollmentFlow.completeEnrollment(code, signal, pollMs, expect, opts);
   }

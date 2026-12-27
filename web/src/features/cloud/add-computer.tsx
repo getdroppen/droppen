@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTimeout } from "usehooks-ts";
 import { formatCountdown } from "@/lib/format";
@@ -8,10 +8,10 @@ import { hostRefusalText } from "@/api/errors";
 import { cn } from "@/lib/cn";
 import { type EnrollCode, formatEnrollCode } from "@/lib/e2e";
 import { AccountError, type CloudAccount, v3NotWritableError } from "@/lib/hub/account";
-import { type AccountView, chainV3Writable, HubApiError } from "@/lib/hub/api";
+import { type AccountView, chainV3Writable, HubApiError, isNetworkError } from "@/lib/hub/api";
 import { type DeliveryResult, linkCourier } from "@/lib/hub/deliver";
 import type { HubLink } from "@/lib/hub/link";
-import { atLimit, HOSTS_KEY, type LimitHit, limitOf, MACHINES_KEY } from "@/lib/hub/plan";
+import { atLimit, HOSTS_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
 import { CapsLabel } from "@/components/ui/caps-label";
 import type { MachineKey } from "@/lib/machines/key";
 import type { MachineInfo } from "@/lib/machines/runtime";
@@ -42,33 +42,14 @@ import { CopyButton, ErrorLine, errorText, InstallLocalPasswordNote, Note, Offli
  * the hub takes v3 entries (it gates new hosts).
  */
 
-interface PendingCodesLimit {
-  active: number;
-  limit: number;
-  retryAfterMs: number | null;
-}
-
-/** Explanation when unused setup codes occupy the remaining AI-device slots (distinct from a genuinely full device list). */
-export function pendingCodesLimitText(
-  info: PendingCodesLimit,
-  t: (key: string, vars?: Record<string, unknown>) => string,
-): string {
-  const { active, limit, retryAfterMs } = info;
-  if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
-    const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
-    return minutes === 1
-      ? t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about 1 minute once they expire.", { active, limit })
-      : t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about {{minutes}} minutes once they expire.", { active, limit, minutes });
-  }
-  return t("Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). They expire in a few minutes and free those slots — try again shortly.", { active, limit });
-}
-
 type AddState =
   | { kind: "starting" }
   /** The plan's devices that run AI are all in use, or unused setup codes hold the remaining slots. */
-  | { kind: "limit"; hit: LimitHit; pendingCodes: PendingCodesLimit | null }
+  | { kind: "limit"; hit: LimitHit }
   /** `deadline`: when the code runs out, by this page's clock ({@link codeDeadline}). */
   | { kind: "waiting"; code: EnrollCode; deadline: number }
+  /** A reused code was already proved while this page was away: ask before signing the device into the account. */
+  | { kind: "confirmAway"; machine: string; onConfirm: () => void; onReject: () => void }
   | { kind: "adding"; code: EnrollCode }
   | { kind: "key"; code: EnrollCode }
   | { kind: "done"; machine: string; via: DeliveryResult; first: boolean }
@@ -108,19 +89,30 @@ export function codeTimeLeft(deadline: number, now: number): number {
  */
 export function AddMachine(props: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void }) {
   const [round, setRound] = useState(0);
-  return (
-    <AddMachineRound
-      key={round}
-      {...props}
-      onNewCode={() => {
-        clearCachedEnrollCode();
-        setRound((n) => n + 1);
-      }}
-    />
-  );
+  const [discardedNotice, setDiscardedNotice] = useState(false);
+  const onNewCode = useCallback((discarded = false) => {
+    clearCachedEnrollCode();
+    setDiscardedNotice(discarded);
+    setRound((n) => n + 1);
+  }, []);
+  return <AddMachineRound key={round} {...props} discardedNotice={discardedNotice} onNewCode={onNewCode} />;
 }
 
-function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void; onNewCode: () => void }) {
+function AddMachineRound({
+  account,
+  link,
+  origin,
+  onDone,
+  onNewCode,
+  discardedNotice,
+}: {
+  account: CloudAccount;
+  link: HubLink;
+  origin: string;
+  onDone: () => void;
+  onNewCode: (discarded?: boolean) => void;
+  discardedNotice: boolean;
+}) {
   const { t } = useTranslation();
   const [state, setState] = useState<AddState>({ kind: "starting" });
   const me = useMe(account, link);
@@ -140,7 +132,7 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
         if (abort.signal.aborted) return;
         if (hit) {
           clearCachedEnrollCode();
-          return setState({ kind: "limit", hit, pendingCodes: null });
+          return setState({ kind: "limit", hit });
         }
         before = (account.chain?.hosts() ?? []).filter((m) => m.status.type === "active").length;
         // On a v3 chain the hub must take v3 entries (it gates a new host): said before a code is issued.
@@ -154,15 +146,47 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
           writable: () => chainV3Writable(store?.view),
           courier: linkCourier(link, account, undefined, hubShell()?.relays),
           existing: cached ? { code: cached.code, expiresMs: cached.deadline } : undefined,
+          confirmProved: cached
+            ? (machine, firstPoll) => {
+                if (!firstPoll) return Promise.resolve(true);
+                return new Promise<boolean>((resolve) => {
+                  if (abort.signal.aborted) return resolve(false);
+                  let settled = false;
+                  const finish = (ok: boolean) => {
+                    if (settled) return;
+                    settled = true;
+                    abort.signal.removeEventListener("abort", onAbort);
+                    resolve(ok);
+                  };
+                  const onAbort = () => finish(false);
+                  abort.signal.addEventListener("abort", onAbort, { once: true });
+                  setState({
+                    kind: "confirmAway",
+                    machine: machine.id,
+                    onConfirm: () => {
+                      setState({ kind: "adding", code: cached.code });
+                      finish(true);
+                    },
+                    onReject: () => {
+                      clearCachedEnrollCode();
+                      finish(false);
+                      onNewCode(true);
+                    },
+                  });
+                });
+              }
+            : undefined,
           onCode: (code, expiresMs) => {
             const deadline = cached ? cached.deadline : codeDeadline(Date.now(), expiresMs);
-            if (!cached) rememberEnrollCode(cacheKey, code, deadline, account.life?.signal);
+            if (!cached && (!abort.signal.aborted || getCachedEnrollCode(cacheKey, Date.now()) === null)) {
+              rememberEnrollCode(cacheKey, code, deadline, account.life?.signal);
+            }
             if (!abort.signal.aborted) setState({ kind: "waiting", code, deadline });
           },
           onStep: (step) => {
             if (step === "key") clearCachedEnrollCode();
             if (!abort.signal.aborted && step === "key") {
-              setState((state) => (state.kind === "waiting" ? { kind: "key", code: state.code } : state));
+              setState((state) => (state.kind === "waiting" || state.kind === "adding" ? { kind: "key", code: state.code } : state));
             }
           },
           signal: abort.signal,
@@ -176,13 +200,8 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
         if (abort.signal.aborted) return;
         const hit = limitOf(err);
         if (hit) {
-          const active = store?.plan ? (store.plan.usage.hosts ?? store.plan.usage.machines) : before;
-          const isHostLimit = hit.key === HOSTS_KEY || hit.key === MACHINES_KEY;
-          const pendingCodes =
-            isHostLimit && hit.limit !== null && active < hit.limit
-              ? { active, limit: hit.limit, retryAfterMs: err instanceof HubApiError ? (err.retryAfterMs ?? null) : null }
-              : null;
-          return setState({ kind: "limit", hit, pendingCodes });
+          clearCachedEnrollCode();
+          return setState({ kind: "limit", hit });
         }
         if (err instanceof AccountError && err.kind === "expired") {
           clearCachedEnrollCode();
@@ -192,24 +211,55 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
           clearCachedEnrollCode();
           return setState({ kind: "expired" });
         }
+        if (!isNetworkError(err)) clearCachedEnrollCode();
         setState({ kind: "error", message: errorText(err) });
       }
     })();
     return () => abort.abort();
-  }, [account, link, me, origin]);
+  }, [account, link, me, onNewCode, origin]);
 
   const pad = "px-6 py-5 max-md:px-4";
   if (state.kind === "starting") return <div className={pad}><CircleNotchIcon className="size-4 animate-spin text-faint" /></div>;
-  if (state.kind === "error") return <div className={pad}><ErrorLine message={state.message} /></div>;
+  if (state.kind === "confirmAway") {
+    return (
+      <div data-testid="enroll-confirm-away-panel" className={pad}>
+        <Note tone="warn" className="max-w-xl">
+          <span data-signal="warn" className="font-mono text-xs text-warn-fg">
+            {t("A device used this code while you were away. Is it yours?")}
+          </span>
+          <p className="font-mono text-xs text-fg">{t("Device: {{id}}", { id: state.machine })}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" autoFocus data-variant="primary" data-testid="enroll-reject-away" className={primary} onClick={state.onReject}>
+              {t("Not mine — get a new code")}
+            </button>
+            <button type="button" data-testid="enroll-confirm-away" className={secondary} onClick={state.onConfirm}>
+              {t("Yes, add it")}
+            </button>
+          </div>
+        </Note>
+      </div>
+    );
+  }
+  if (state.kind === "error") {
+    return (
+      <div className={cn(pad, "flex flex-col gap-3")}>
+        <ErrorLine message={state.message} />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" data-variant="primary" data-testid="enroll-new-code" className={primary} onClick={() => onNewCode(false)}>
+            <ArrowsClockwiseIcon className="size-3.5" />
+            {t("new code")}
+          </button>
+          <button type="button" className={quiet} onClick={onDone}>
+            {t("cancel")}
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (state.kind === "limit") {
     return (
       <div className={pad}>
-        <LimitNote
-          hit={state.hit}
-          reason={state.pendingCodes ? "pending-codes" : "full"}
-          message={state.pendingCodes ? pendingCodesLimitText(state.pendingCodes, t) : undefined}
-          action={{ label: t("devices"), onClick: onDone }}
-        />
+        <LimitNote hit={state.hit} action={{ label: t("devices"), onClick: onDone }} />
       </div>
     );
   }
@@ -236,7 +286,7 @@ function AddMachineRound({ account, link, origin, onDone, onNewCode }: { account
       </div>
     );
   }
-  return <CodeRoundView state={state} hubUrl={hubUrl} onNewCode={onNewCode} onCancel={onDone} />;
+  return <CodeRoundView state={state} hubUrl={hubUrl} discardedNotice={discardedNotice} onNewCode={() => onNewCode(false)} onCancel={onDone} />;
 }
 
 /**
@@ -251,12 +301,14 @@ export function CodeRoundView({
   hubUrl,
   onNewCode,
   onCancel,
+  discardedNotice = false,
   now: fixedNow,
 }: {
   state: Extract<AddState, { kind: "waiting" | "adding" | "key" | "expired" }>;
   hubUrl: string;
   onNewCode: () => void;
   onCancel: () => void;
+  discardedNotice?: boolean;
   now?: number;
 }) {
   const { t } = useTranslation();
@@ -298,6 +350,13 @@ export function CodeRoundView({
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
+        {discardedNotice && state.kind === "waiting" && (
+          <Note tone="warn">
+            <span data-testid="enroll-discarded-note" data-signal="warn" className="text-xs leading-5 text-fg">
+              {t("The previous command was discarded and that device was not added. Here is a new code.")}
+            </span>
+          </Note>
+        )}
         <p className="text-xs leading-5 text-muted">{t("For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.")}</p>
         <CapsLabel>{t("01 · on that device, run")}</CapsLabel>
         <code data-testid="enroll-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
@@ -357,6 +416,12 @@ export function CodeRoundView({
         <p data-testid="enroll-keep-open" className="text-xs leading-5 font-medium text-fg">
           {t("Keep this page open: it is what adds the device once the command runs there.")}
         </p>
+        {state.kind === "waiting" && (
+          <button type="button" data-testid="enroll-new-code" className={cn(quiet, "self-start")} onClick={onNewCode}>
+            <ArrowsClockwiseIcon className="size-3.5" />
+            {t("new code")}
+          </button>
+        )}
       </div>
     </div>
   );
