@@ -355,7 +355,10 @@ The trust boundaries:
     minisign, its scrypt and Ed25519 code, base64; about 25 crates), built
     by `signer` (a job without secrets) from this repository's locked
     sources and checked by sha256. It is WebAssembly, run by the Node of the
-    runner image through this repository's `desktop/update-signer/sign.mjs`.
+    runner image through this repository's `desktop/update-signer/sign.mjs`,
+    which refuses to sign where a signature is already, and leaves none when
+    signing fails. `ci.yml`'s `update-signer` runs the same tests on every
+    pull request that touches it.
 
   No third-party build tool (tauri-cli, cargo, npm) runs there, nor the
   manifest tool (its 80 crates run in `verify`, which holds nothing), and

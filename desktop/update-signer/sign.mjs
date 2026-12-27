@@ -13,10 +13,12 @@
 // The program gets what it needs and no more: the two variables that hold the
 // key and its password (never on a command line), and the directory of the
 // file it signs, where it writes <file>.sig. It runs only if its bytes have
-// the sha256 given.
+// the sha256 given. A <file>.sig that is there already is refused, and none
+// is left behind by a run that fails: a signature found afterwards is this
+// run's.
 
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { WASI } from "node:wasi";
 
@@ -30,6 +32,8 @@ function fail(why) {
   process.exit(1);
 }
 
+// Three plain numbers: a prerelease of a version is not that version.
+if (!/^\d+\.\d+\.\d+$/.test(process.versions.node)) fail(`Node ${process.versions.node} is not a released version`);
 const node = process.versions.node.split(".").map(Number);
 const older = OLDEST_NODE.map((n, i) => node[i] - n).find((difference) => difference !== 0) < 0;
 if (older) fail(`Node ${process.versions.node} is older than ${OLDEST_NODE.join(".")}, the oldest this was tested with`);
@@ -55,16 +59,26 @@ try {
 const sha256 = createHash("sha256").update(program).digest("hex");
 if (sha256 !== expected) fail(`${wasm} is ${sha256}, not ${expected}: not the signer that was built`);
 
+const signature = `${join(directory, basename(file))}.sig`;
+// lstat: a link that leads nowhere is there too.
+if (lstatSync(signature, { throwIfNoEntry: false })) fail(`${file}.sig is there already`);
+
 const wasi = new WASI({
   version: "preview1",
   args: ["droppen-update-signer", "sign", join(directory, basename(file)), "--version", version],
   env: Object.fromEntries(SECRETS.filter((name) => name in process.env).map((name) => [name, process.env[name]])),
   preopens: { [directory]: directory },
 });
+let status = 1;
+let problem;
 try {
   const module = await WebAssembly.compile(program);
-  process.exitCode = wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject()));
+  status = wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject())) ?? 0;
 } catch (error) {
   // A trap in the program (a panic prints its own message first).
-  fail(`the signer stopped: ${error.name}`);
+  problem = `the signer stopped: ${error.name}`;
 }
+if (status === 0 && !(statSync(signature, { throwIfNoEntry: false })?.size > 0)) problem = `the signer says it signed, but ${file}.sig is empty or not there`;
+if (status !== 0 || problem) rmSync(signature, { force: true });
+if (problem) fail(problem);
+process.exitCode = status;

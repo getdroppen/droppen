@@ -13,7 +13,7 @@ ok() { PASSED=$((PASSED + 1)); }
 fail() { FAILED=$((FAILED + 1)); echo "FAIL: $*" >&2; }
 
 # Every area, in the order the script writes them.
-ALL="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core"
+ALL="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core update_signer"
 
 want() { # the areas that are true ("all" for every one): the lines the script must write
   local area on
@@ -79,6 +79,9 @@ expect "what publishes a DMG" "scripts/dmg-ticket.mjs" web_reproducible
 expect "what the release scripts share" "scripts/release-lib.sh" web_reproducible release_tooling
 expect "the pins' script" "scripts/update-release-tool-pins.sh" release_tooling
 expect "what builds the Mac app" "desktop/build.sh" release_tooling desktop_core
+expect "the updater's signer" "desktop/update-signer/src/main.rs" desktop_core update_signer
+expect "what runs it" "desktop/update-signer/sign.mjs" desktop_core update_signer
+expect "its lock file" "desktop/update-signer/Cargo.lock" desktop_core update_signer
 expect "the desktop app" "desktop/src-tauri/src/lib.rs" desktop_core
 
 # Anything it cannot place runs every job.

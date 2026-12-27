@@ -46,13 +46,15 @@
 #  - the desktop core tests read desktop/build.sh, desktop/e2e-identity.sh,
 #    scripts/install.sh, the root Cargo.toml and
 #    crates/droppen-search-path (the path dependency it compiles,
-#    which inherits that workspace's lints).
+#    which inherits that workspace's lints);
+#  - the updater's signer (desktop/update-signer) is a workspace of its own,
+#    whose tests read nothing outside it.
 # Everything a rule does not name is unknown, and unknown runs every job.
 set -u
 
 # One output per job that can be skipped. secrets-scan is not here: it runs on
 # every pull request, whatever changed.
-AREAS="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core"
+AREAS="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core update_signer"
 
 paths_file=""
 case "${1:-}" in
@@ -103,7 +105,7 @@ changed_paths() {
 changes=$(changed_paths) || { everything "the pull request's diff cannot be read"; exit 0; }
 [ -n "$changes" ] || { everything "the diff is empty"; exit 0; }
 
-web=0 web_tests=0 ui_audit=0 web_reproducible=0 server=0 fs_guard_macos=0 release_tooling=0 desktop_core=0
+web=0 web_tests=0 ui_audit=0 web_reproducible=0 server=0 fs_guard_macos=0 release_tooling=0 desktop_core=0 update_signer=0
 unknown=""
 
 while IFS= read -r path; do
@@ -182,6 +184,11 @@ while IFS= read -r path; do
       desktop_core=1; matched=1 ;;
   esac
 
+  case "$path" in
+    desktop/update-signer/*)
+      update_signer=1; matched=1 ;;
+  esac
+
   if [ "$matched" = 0 ]; then
     case "$path" in
       # Nothing any job reads: prose and repository metadata, named exactly.
@@ -207,3 +214,4 @@ emit "server=$(bool "$server")"
 emit "fs_guard_macos=$(bool "$fs_guard_macos")"
 emit "release_tooling=$(bool "$release_tooling")"
 emit "desktop_core=$(bool "$desktop_core")"
+emit "update_signer=$(bool "$update_signer")"
