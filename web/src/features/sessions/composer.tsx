@@ -9,7 +9,8 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
-import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, modelDrift, recordVerifiedFallbackModel, useComposerChoice } from "@/features/sessions/composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, ModelChangeNotice, modelDrift, useComposerChoice } from "@/features/sessions/composer-controls";
+import { useRecordVerifiedFallbackReply } from "@/features/sessions/model-continuity";
 import { collapsedDangerLabel } from "@/features/sessions/composer-collapse";
 import { effectiveActivityBanner, PermissionPendingBar } from "@/features/sessions/permission-pending-bar";
 import { SessionComposerTray, SessionNarrowSummaryChip, SessionTrayStateProvider } from "@/features/sessions/composer-tray";
@@ -397,23 +398,7 @@ export const Composer = memo(function Composer({
   const choice = useComposerChoice(source, id, detail.cliChoice, detail.account?.id ?? null, undefined, detail.summary.acpAgent, detail.summary.resident?.turbo ?? null, detail.summary.resident?.phase ?? null, stateIn);
   const { activeModel, activeEffort, activePermission } = choice;
   const canSend = detail.canSend && stateIn;
-  // Once a turn produces a non-error assistant reply, mark the working model
-  // verified for this fallback account so the yellow fallback warning clears.
-  const hasSuccessfulReply = useMemo(
-    () => detail.items.some((item) => item.role === "assistant" && !item.isError),
-    [detail.items],
-  );
-  const observedModel = detail.cliChoice?.model ?? null;
-  useEffect(() => {
-    if (!stateIn || !hasSuccessfulReply) return;
-    const accountKey = source === "acp" ? "" : (detail.account?.id ?? "__local__");
-    if (observedModel) {
-      recordVerifiedFallbackModel(machine, source, accountKey, observedModel);
-    }
-    if (!activeModel.id || !observedModel || !modelDrift(activeModel.id, observedModel)) {
-      recordVerifiedFallbackModel(machine, source, accountKey, activeModel.id);
-    }
-  }, [stateIn, hasSuccessfulReply, machine, source, detail.account?.id, observedModel, activeModel.id]);
+  useRecordVerifiedFallbackReply({ stateIn, items: detail.items, machine, source, accountId: detail.account?.id, observedModel: detail.cliChoice?.model, activeModelId: activeModel.id, hasDrift: modelDrift });
 
   // The checklist sidecar is only ever rewritten by a tool call, so the number
   // of calls in the window is the cheapest "it may have changed" signal there

@@ -46,9 +46,9 @@ import {
   ModelSelect,
   ModelSourceHint,
   PERMISSION_OPTIONS,
-  useVerifiedFallbackModel,
   type CliSource,
 } from "@/features/sessions/composer-controls";
+import { useVerifiedFallbackModel } from "@/features/sessions/model-continuity";
 import { DirBrowser } from "@/features/sessions/dir-browser";
 import { cn } from "@/lib/cn";
 import { formatUntil, shortenHome } from "@/lib/format";

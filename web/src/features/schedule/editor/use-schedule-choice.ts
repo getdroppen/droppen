@@ -13,12 +13,10 @@ import type { components } from "@/api/schema";
 import { isDynamicCatalogSource } from "@/features/accounts/providers";
 import { useStartAccount } from "@/features/accounts/use-accounts";
 import {
-  claudeDefaultModelOption,
   commitCustomModel,
   DANGER_PERMISSIONS,
   defaultEffortOf,
   effortsOf,
-  isStaticFallbackCatalog,
   MODEL_FALLBACK,
   PERMISSION_OPTIONS,
   resolveModel,
@@ -27,6 +25,7 @@ import {
   useComposerDefaultModel,
   type useComposerChoice,
 } from "@/features/sessions/composer-controls";
+import { claudeDefaultModelOption, isStaticFallbackCatalog } from "@/features/sessions/model-continuity";
 import type { SessionSource } from "@/features/sessions/new-session-flow";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";

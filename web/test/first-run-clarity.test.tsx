@@ -27,10 +27,12 @@ const { ScheduleEditor } = await import("../src/features/schedule/editor/schedul
 const { newForm } = await import("../src/features/schedule/editor/editor-model.js");
 const {
   MODEL_FALLBACK,
-  isVerifiedFallbackModel,
-  recordVerifiedFallbackModel,
   useComposerChoice,
 } = await import("../src/features/sessions/composer-controls.js");
+const {
+  isVerifiedFallbackModel,
+  recordVerifiedFallbackModel,
+} = await import("../src/features/sessions/model-continuity.js");
 const { PermissionCardView } = await import("../src/features/sessions/permission-card.js");
 const {
   alwaysAllowNote,
