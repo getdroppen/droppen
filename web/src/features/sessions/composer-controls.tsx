@@ -667,10 +667,11 @@ export function useComposerChoice(
     dismissModelChange,
     markUserPick,
   } = useAccountModelContinuity({
+    machine,
     source,
     agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
-    accountReady,
+    accountReady: accountReady && !prefsPending && !singleLoading,
     catalog,
     modelSource,
     wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),

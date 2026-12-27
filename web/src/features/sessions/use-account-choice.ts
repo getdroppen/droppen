@@ -14,7 +14,44 @@ import {
   useWatchEmptyAccounts,
   type useStartAccount,
 } from "@/features/accounts/use-accounts";
+import { useShowingCopy } from "@/features/machines/copy-mode";
 import type { SessionSource } from "./new-session-flow";
+
+/**
+ * Whether a start screen's account resolution is settled enough to record a
+ * baseline for model-change notices. Stays false while on an offline copy,
+ * while `/api/accounts` or `/api/accounts/start` is still loading, or when no
+ * account exists yet on a flattened server (`accounts.length === 0` without
+ * `legacyMode`), so fallback `fable (latest)` is never recorded before the
+ * real account arrives.
+ */
+export function isAccountChoiceReady({
+  noAccountSource,
+  showingCopy,
+  accountListLoaded,
+  picked,
+  pickedLegacyLocal,
+  effectiveAccountId,
+  legacyMode,
+  startReady,
+  accountCount,
+}: {
+  noAccountSource: boolean;
+  showingCopy: boolean;
+  accountListLoaded: boolean;
+  picked: string | null;
+  pickedLegacyLocal: boolean;
+  effectiveAccountId: string | null;
+  legacyMode: boolean;
+  startReady: boolean;
+  accountCount: number;
+}): boolean {
+  if (noAccountSource) return true;
+  if (showingCopy || !accountListLoaded) return false;
+  if (picked !== null || pickedLegacyLocal) return true;
+  const hasAccount = effectiveAccountId !== null || legacyMode;
+  return hasAccount && (startReady || (legacyMode && accountCount === 0));
+}
 
 /**
  * Untouched, the picker shows automatic rotation (or configured default,
@@ -37,6 +74,7 @@ export function useAccountChoice({
   startQuery: ReturnType<typeof useStartAccount>;
 }) {
   const acp = source === "acp";
+  const showingCopy = useShowingCopy();
   const { data: accountList } = useAccounts();
   const { data: quota } = useQuota();
   const accounts = acp ? [] : accountsForProvider(accountList?.accounts ?? [], source);
@@ -77,6 +115,16 @@ export function useAccountChoice({
           provider: source,
         }
       : undefined;
-  const accountReady = acp || (accountList !== undefined && (picked !== null || pickedLegacyLocal || startQuery.ready || accounts.length === 0));
+  const accountReady = isAccountChoiceReady({
+    noAccountSource: acp,
+    showingCopy,
+    accountListLoaded: accountList !== undefined,
+    picked,
+    pickedLegacyLocal,
+    effectiveAccountId,
+    legacyMode,
+    startReady: startQuery.ready,
+    accountCount: accounts.length,
+  });
   return { accounts, quota, picked, pickedLegacyLocal, effectiveAccountId, noAccounts, localSignedOut, picker, accountReady };
 }

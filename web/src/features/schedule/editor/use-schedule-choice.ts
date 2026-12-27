@@ -87,7 +87,7 @@ export function useScheduleChoice({
   const cli = isDynamicCatalogSource(source) ? "codex" : source;
 
   // The composer's own caches: the same questions, asked the same way.
-  const { data: prefs } = useQuery({
+  const { data: prefs, isPending: prefsPending } = useQuery({
     queryKey: mq(machine, "composer-prefs"),
     queryFn: async () => (await api.GET("/api/composer-prefs")).data,
     staleTime: 5 * 60_000,
@@ -124,10 +124,11 @@ export function useScheduleChoice({
   const wantedModel = picks.model ?? (kept ? (kept.model ?? "") : dynamic ? last?.model : startingModel(last?.model, startModel));
   const atDefault = followsModel && !wantedModel;
   const continuity = useAccountModelContinuity({
+    machine,
     source,
     agentKey: acp ? `acp:${acpAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
-    accountReady,
+    accountReady: accountReady && !prefsPending,
     catalog,
     modelSource,
     wanted: wantedModel || undefined,

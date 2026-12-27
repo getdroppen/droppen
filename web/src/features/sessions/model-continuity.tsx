@@ -127,6 +127,7 @@ type ResolveModelFn = (
  * model or because the new account's env block sets its own model).
  */
 export function useAccountModelContinuity({
+  machine = "",
   source,
   agentKey,
   accountKey,
@@ -139,6 +140,8 @@ export function useAccountModelContinuity({
   atDefault = false,
   resolve,
 }: {
+  /** Machine key so switching machines on a mounted view never compares across devices. */
+  machine?: string;
   source: Source;
   /** Identifies the agent (`source`, or `acp:<acpAgent>` for ACP). */
   agentKey: string;
@@ -162,7 +165,14 @@ export function useAccountModelContinuity({
   const carryRef = useRef<{ agentKey: string; id: string; fromId: string; model: ModelInfo } | null>(null);
   const settledRef = useRef<ModelSnapshot | null>(null);
   const userPickedRef = useRef(false);
-  const [noticeEntry, setNoticeEntry] = useState<{ agentKey: string; change: ModelAccountChange } | null>(null);
+  const prevMachineRef = useRef(machine);
+  if (prevMachineRef.current !== machine) {
+    prevMachineRef.current = machine;
+    carryRef.current = null;
+    settledRef.current = null;
+    userPickedRef.current = false;
+  }
+  const [noticeEntry, setNoticeEntry] = useState<{ machine: string; agentKey: string; change: ModelAccountChange } | null>(null);
   const [, bumpCarry] = useState(0);
 
   const carried = carryRef.current;
@@ -216,9 +226,9 @@ export function useAccountModelContinuity({
     userPickedRef.current = false;
     const prev = settledRef.current;
     setNoticeEntry((cur) => {
-      const currentNotice = cur?.agentKey === agentKey ? cur.change : null;
+      const currentNotice = cur?.machine === machine && cur?.agentKey === agentKey ? cur.change : null;
       const nextNotice = classifyModelTransition({ prev, next, userPicked, currentNotice });
-      return nextNotice ? { agentKey, change: nextNotice } : null;
+      return nextNotice ? { machine, agentKey, change: nextNotice } : null;
     });
     settledRef.current = next;
     if (!modelsAreFallback && activeSendable) {
@@ -235,6 +245,7 @@ export function useAccountModelContinuity({
       };
     }
   }, [
+    machine,
     accountReady,
     modelsPending,
     modelsAreFallback,
@@ -285,7 +296,7 @@ export function useAccountModelContinuity({
     modelIsCustom,
     modelIsCarried: useCarried && modelIsCustom,
     modelsAreFallback,
-    modelChange: noticeEntry?.agentKey === agentKey ? noticeEntry.change : null,
+    modelChange: noticeEntry?.machine === machine && noticeEntry?.agentKey === agentKey ? noticeEntry.change : null,
     dismissModelChange,
     markUserPick,
   };
