@@ -1,3 +1,11 @@
+//! Quota readings, rate-limit recording, and turn-result handling for [`Driver`].
+//!
+//! Records limit observations and quota windows under the resident's login, and
+//! handles each turn's `result` event in [`Driver::on_result`] to finish the
+//! turn and decide what follows.
+
+use super::*;
+
 impl Driver {
     // ------------------------------------------------------------ limits
 

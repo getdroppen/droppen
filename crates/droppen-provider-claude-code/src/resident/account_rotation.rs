@@ -1,4 +1,4 @@
-//! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
+//! Account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
     build_hold_decision, build_switch_decision, evaluate_hold, AheadSwitch, Choice, Hold, HoldCheck, LimitHit, RotationScope, SwitchPlan,

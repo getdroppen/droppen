@@ -110,6 +110,7 @@ mod journal;
 #[cfg(test)]
 mod journal_tests;
 mod lifecycle;
+mod limit_tracking;
 mod local_login;
 mod mcp;
 mod permission_switch;
