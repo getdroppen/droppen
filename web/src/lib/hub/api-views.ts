@@ -599,6 +599,7 @@ export function hubErrorKind(
   | "exists"
   | "removed"
   | "emailUnverified"
+  | "joinCodesOff"
   | "rate"
   | "deviceRate"
   | "tooManyPendingDevices"
@@ -666,6 +667,8 @@ export function hubErrorKind(
   if (error.status === 409 && error.code === "exists") return "exists";
   if (error.status === 403 && error.code === "device_removed") return "removed";
   if (error.status === 403 && error.code === "email_unverified") return "emailUnverified";
+  // Join codes (`join-codes.ts`): switched off, and with them whatever came of one and is not in the account yet.
+  if (error.status === 403 && error.code === "join_codes_off") return "joinCodesOff";
   if (error.status === 429 && error.code === "rate") return "rate";
   // The hub (or what is in front of it) not answering properly: try again later.
   if (error.status >= 500 || error.status === 408) return "unavailable";

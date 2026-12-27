@@ -53,6 +53,7 @@ Optional, as `cloud-dev.sh` sets them:
 |---|---|
 | `DROPPEN_HUB_WEB_DIR` | a `pnpm build` of the web app (`web/dist`) to serve instead of the image's own |
 | `DROPPEN_HUB_CHAIN_V3` | `write` (the default), `read` or `off`: whether the hub takes new chain v3 entries (`docs/local-aggregator.md` §3.5). The web app makes every new account on chain v3, so sign-up needs `write`; `read` and `off` are kill switches — under them sign-up stops at creating the account's keys, saying the hub does not take chain v3 yet |
+| `DROPPEN_HUB_JOIN_CODES` | `on` (the default) or `off`: whether a phone may join by a QR code a device of the account shows ([http.md](http.md#join-codes)) |
 | `DROPPEN_HUB_RELAY_INSECURE` | `1`: relays may register `ws://` origins on loopback (local testing only) |
 | `DROPPEN_HUB_CHANNEL_RELAY` | `on` (the default): the hub still carries channels itself; `off`: channels go through relays only |
 | `RUST_LOG` | the log filter |

@@ -154,6 +154,7 @@ test("in a page whose address cannot be written, opened with a link or given one
 test("the page takes it before anything else runs: among the first imports of main.tsx, and importing nothing itself", () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
   const imports = [...read("../src/main.tsx").matchAll(/^import (?:[^"]*? from )?"([^"]+)";/gm)].map((m) => m[1]);
-  assert.equal(imports[1], "./lib/sign-in-link-boot", "right after the other token that comes off the address");
-  assert.doesNotMatch(read("../src/lib/sign-in-link-boot.ts"), /^import /m);
+  const first = ["./lib/local-open-boot", "./lib/join-boot", "./lib/sign-in-link-boot"];
+  assert.deepEqual(imports.slice(0, 3), first, "right after the others that take a secret off the address");
+  for (const boot of ["join-boot", "sign-in-link-boot"]) assert.doesNotMatch(read(`../src/lib/${boot}.ts`), /^import /m, boot);
 });

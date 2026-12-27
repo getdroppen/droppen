@@ -1,8 +1,10 @@
 // First, before any other module can read the address: a `#local-open=` token
-// comes off it (`lib/local-open.ts`), and so do a sign-in link's token
-// (`lib/sign-in-link-boot.ts`) and the browser hand-off's fragments — before
-// the router or the service worker reads it.
+// comes off it (`lib/local-open.ts`), and so do a join code's secret
+// (`lib/join-boot.ts`), a sign-in link's token (`lib/sign-in-link-boot.ts`)
+// and the browser hand-off's fragments — before the router or the service
+// worker reads it.
 import "./lib/local-open-boot";
+import "./lib/join-boot";
 import { restoreSignInLink, signInLinkFragment } from "./lib/sign-in-link-boot";
 import { browserEnv, restoreReturn, takeReturn } from "./features/link/fragment-boot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

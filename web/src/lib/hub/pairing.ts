@@ -184,6 +184,8 @@ export interface ResponderDeps {
   chainRetries?: number;
   /** How long to wait for a delivery after answering a code (a wrong code never brings one). */
   deliveryTimeoutMs?: number;
+  /** The 8 digits to answer with, where the other device has them already (a join code's: `joinPairingCode`); else made up as one is opened, to be typed there. */
+  code?: string;
   /**
    * Only for a device that pinned the account before (it missed a
    * rotation's mail): take the keys mailed to it (purpose 1) and say which
@@ -275,7 +277,7 @@ export class PairingResponder {
   private async openCode(): Promise<string> {
     this.fingerprint ||= await deviceFingerprint(this.deps.signPublic, this.deps.noise.publicKey);
     this.set({ kind: "opening" });
-    const code = newPairingCode();
+    const code = this.deps.code ?? newPairingCode();
     try {
       this.pairing = await this.deps.api.openPairing(this.deps.token, this.deps.device);
     } catch (error) {

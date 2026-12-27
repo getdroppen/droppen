@@ -589,7 +589,7 @@ export function FilesBrowser({
             </div>
           </div>
           <footer className="flex h-7 shrink-0 items-center gap-2 border-t border-border px-3 text-2xs text-faint">
-            <span>{t("{{n}} items", { n: entries.length })}</span>
+            <span>{entries.length === 1 ? t("1 item") : t("{{n}} items", { n: entries.length })}</span>
             {hidden > 0 && <span>{t("{{n}} hidden", { n: hidden })}</span>}
           </footer>
         </div>

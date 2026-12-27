@@ -25,6 +25,9 @@ const DRAWN: Record<string, readonly [file: string, shown: RegExp]> = {
   "a browser or phone": ["features/cloud/add-chooser.tsx", /testId: "add-browser"[^\n]*? title: t\("([^"]+)"\)/],
   "a device that runs AI": ["features/cloud/add-chooser.tsx", /testId: "add-computer"[^\n]*? title: t\("([^"]+)"\)/],
   "enter a code": ["features/cloud/add-device.tsx", /id: "code", label: t\("([^"]+)"\)/],
+  "show the QR code": ["features/cloud/phone-join.tsx", /data-testid="phone-join-open"[\s\S]*?\{t\("([^"]+)"\)\}/],
+  "They match: add it": ["features/cloud/phone-join.tsx", /data-testid="phone-join-match"[\s\S]*?\{t\("([^"]+)"\)\}/],
+  "Not mine": ["features/cloud/phone-join.tsx", /data-testid="phone-join-not-mine"[\s\S]*?\{t\("([^"]+)"\)\}/],
   "8-digit code": ["features/cloud/pairing-screen.tsx", /id: "code", label: t\("([^"]+)"\)/],
   "new devices can join with it": ["features/cloud/account-settings.tsx", /<Switch [^\n]*? label=\{t\("([^"]+)"\)\}/],
 };
@@ -70,6 +73,14 @@ test("a way from “my devices” names each button as it reads there, in every 
 
 test("a name in quotes is quoted as it reads on the button, in every language", () => {
   const quoting = texts.flatMap((text) => [...text.matchAll(/“([^”]+)”/g)].flatMap((m) => NAMES.filter((name) => name.toLowerCase() === m[1]!.toLowerCase()).map((name) => ({ text, name }))));
-  assert.ok(quoting.length >= 3, `the quotes there are: ${quoting.length}`);
+  assert.ok(quoting.length >= 8, `the quotes there are: ${quoting.length}`);
   for (const { text, name } of quoting) for (const lng of LANGS) assert.ok(table(lng)[text]!.includes(`「${table(lng)[name]!}」`), `${lng}: ${table(lng)[text]}`);
+});
+
+test("the 8-digit code is asked for by words that are on its button there, in every language", () => {
+  const button = "No camera, or not a phone? Use an 8-digit code";
+  const ways = texts.filter((text) => steps(text, "my devices").length > 0 && text.includes("8-digit code"));
+  assert.ok(ways.length >= 1);
+  assert.match(readFileSync(join(SRC, "features/cloud/phone-join.tsx"), "utf8"), new RegExp(`data-testid="phone-join-code"[\\s\\S]*?\\{t\\("${button.replace("?", "\\?")}"\\)\\}`));
+  for (const text of [...ways, button]) for (const lng of LANGS) assert.ok(table(lng)[text]!.includes(table(lng)["8-digit code"]!), `${lng}: ${table(lng)[text]}`);
 });

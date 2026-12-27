@@ -139,7 +139,7 @@ export function ScreensRail() {
         const notes = [
           attention.asking > 0 ? t("{{n}} asking you", { n: attention.asking }) : null,
           attention.working ? t("a session on this screen is working") : null,
-          attention.unread > 0 ? t("{{n}} unread messages", { n: formatUnread(attention.unread) }) : null,
+          attention.unread > 0 ? (attention.unread === 1 ? t("1 unread message") : t("{{n}} unread messages", { n: formatUnread(attention.unread) })) : null,
           unsaved ? (error ? t("this change could not be saved: {{error}}", { error }) : t("unsaved")) : null,
         ].filter((note): note is string => note !== null);
         const label = [screen.title, ...notes].join(" · ");

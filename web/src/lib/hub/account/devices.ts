@@ -102,6 +102,9 @@ export async function deviceFingerprint(signKey: Uint8Array, dhKey: Uint8Array):
 export function refusalOf(error: unknown): Refusal | null {
   if (!(error instanceof HubApiError)) return null;
   if (hubErrorKind(error) === "accountDeleted") return "deleted";
+  // A device a join code registered, not in the account yet, once the hub switched join codes off: signed out like
+  // any the hub let go of, and a sign-in with the password or a passkey registers this browser anew.
+  if (hubErrorKind(error) === "joinCodesOff") return "denied";
   if (error.status === 403 && error.code === "device_removed") return "removed";
   if (isClockSkewError(error)) return null;
   if (error.status === 401) return "denied";

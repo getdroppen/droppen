@@ -192,7 +192,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的金鑰驗證未通過，不會使用",
   "pairing stopped": "配對已中止",
   "start again": "重新開始",
-  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機 → 輸入數字碼，輸入：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:": "在已加入此帳號的裝置上，開啟 {{app}} → <devices>我的裝置</devices> → 新增裝置 → 瀏覽器或手機，選裡面的 8 位數字碼，輸入：",
   "code entered on the other device; waiting for it to confirm…": "另一台裝置已輸入數字碼，等待它確認…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待輸入數字碼：還剩 {{time}}，僅限一次",
@@ -618,7 +618,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "delete account…": "刪除帳號…",
   "deleting the account asks for one of your passkeys, which this browser cannot use": "刪除帳號需要先用你的通行金鑰驗證，但這個瀏覽器用不了通行金鑰",
   "Only a full device of the account can delete it. Do it on one of those.": "只有帳號的完整裝置能刪除它，請在完整裝置上操作。",
-  "Everything the account keeps at Droppen is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Nobody can bring any of it back — not you, not us.": "帳號在 Droppen 保存的一切都會被抹除：工作階段和終端機的加密副本、金鑰、裝置和登入方式。誰都無法復原——你不能，我們也不能。",
+  "Everything the account keeps on our live systems is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule.": "帳號儲存在線上系統中的所有內容都會立刻清除：工作階段與終端機的加密副本、金鑰、裝置清單及登入方式。你和我們都無法將其恢復成可用的帳號；資料庫備份中的副本依資料庫服務商的備份週期過期。",
   "Every device of the account stops working at once. To use a device that runs AI again, add it to another account.": "帳號裡的每台裝置都會立即停止運作。可執行 AI 的裝置要再用，需把它新增到另一個帳號。",
   "This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use.": "這個瀏覽器會立即清除帳號的金鑰。你的其他瀏覽器和手機無法從這裡清除：它們只是停止運作，留下的東西也都無法再用。",
   "For a few days, this e-mail address cannot be used to sign up again.": "之後幾天內，這個電子郵件不能再用來註冊。",
@@ -903,4 +903,19 @@ export const cloudDevicesZhTW: Record<string, string> = {
     "在另一台裝置上設定、修改或刪除了帳號密碼，那台裝置沒有讓這台加入，或者這台等得太久，都會這樣。沒有遺失任何內容。請在這裡重新登入（設了新密碼就用新密碼），再從另一台裝置新增這台。",
   "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
     "設定、修改或刪除密碼時，還在等待新增的裝置（{{devices}}）會被登出。請先新增它們，或者之後在它們上面重新登入。",
+
+  // First-run clarity: plan notices, local password hint, singular counts (`devices.tsx`, `plan.tsx`, `ui.tsx`)
+  "1 device": "1 台裝置",
+  "Device limit reached (1 device): first remove an old device in my devices, on a device already in the account":
+    "裝置已達上限（1 台）：先在已有裝置的「我的裝置」裡移除一台舊裝置",
+  "transfer": "流量",
+  "Transfer this period is used up: relayed connections are slowed until the period ends":
+    "本週期流量已用完：中繼連線將限速，直到本週期結束",
+  "Transfer this period {{used}} used: relayed connections will slow down once it runs out":
+    "本週期流量已用 {{used}}：用完後中繼連線將限速",
+  "The cloud keeps the last {{days}} days; 1 earlier entry is on the device, readable while it is online":
+    "雲端只保留最近 {{days}} 天；更早的 1 筆在裝置上，裝置在線時可讀",
+  "1 earlier entry is on the device, readable while it is online": "更早的 1 筆在裝置上，裝置在線時可讀",
+  "During install, you will be asked to set a password for this device's local page. It is separate from your Droppen account password.":
+    "安裝時會請你為這台裝置的本地頁面設定一個密碼，它與 Droppen 帳號的密碼是兩回事。",
 };

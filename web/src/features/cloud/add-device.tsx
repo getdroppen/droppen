@@ -155,6 +155,39 @@ export function RetireReplacedPrompt({
 }
 
 /**
+ * After device `added` joined: {@link RetireReplacedPrompt} for the one it
+ * says it replaces, if that is worth offering (`retireOffer`) — never one in
+ * use, nor one an activation held back keeps; else nothing.
+ */
+export function RetireReplaced({ account, link, added }: { account: CloudAccount; link: HubLink; added: string }) {
+  const me = useMe(account, link);
+  const offer = retireOffer({ chain: account.chain, devices: me?.view?.devices, added, self: account.deviceId, nowMs: Date.now() });
+  const old = offer && !blockedByHold(account, offer.id) ? offer : null;
+  const [print, setPrint] = useState<{ id: string; print: string } | null>(null);
+  useEffect(() => {
+    const record = old ? account.chain?.device(old.id) : undefined;
+    if (!record) return;
+    let live = true;
+    void deviceFingerprint(record.info.signKey, record.info.dhKey).then((print) => {
+      if (live) setPrint({ id: record.info.id, print });
+    });
+    return () => {
+      live = false;
+    };
+  }, [account, old?.id]);
+  if (!old) return null;
+  return (
+    <RetireReplacedPrompt
+      key={old.id}
+      added={added}
+      offer={old}
+      fingerprint={print?.id === old.id ? print.print : null}
+      onRemove={() => account.removeDevice(old.id, shellCourier(link, account))}
+    />
+  );
+}
+
+/**
  * What pairing opens on here: a phone holds a camera up to the new device's
  * QR code; any other device — few have a camera to hold — types the code it
  * shows. The other ways are a tab away.
@@ -193,10 +226,6 @@ export function AddDevice({
   // The plan's device limit (§4.3), as last read: said before anything is
   // scanned or typed. A device pairing again is not added, so it may go on.
   const full = atLimit(me?.plan, DEVICES_KEY);
-  // Once a device is added: the one it says it replaces, if that is worth offering (never one an activation hold keeps), and its fingerprint.
-  const retire = added ? retireOffer({ chain: account.chain, devices: me?.view?.devices, added, self: account.deviceId, nowMs: Date.now() }) : null;
-  const retiring = retire && !blockedByHold(account, retire.id) ? retire : null;
-  const [retiredPrint, setRetiredPrint] = useState<{ id: string; print: string } | null>(null);
   // The code run under way, held here across the code and confirm screens:
   // ended when another starts, it fails, its candidate is added or given up,
   // the code tab is left, or this goes away (`CodeRun`).
@@ -206,17 +235,6 @@ export function AddDevice({
     run.current = null;
   };
   useEffect(() => () => run.current?.end(), []);
-  useEffect(() => {
-    const record = retiring ? account.chain?.device(retiring.id) : undefined;
-    if (!record) return;
-    let live = true;
-    void deviceFingerprint(record.info.signKey, record.info.dhKey).then((print) => {
-      if (live) setRetiredPrint({ id: record.info.id, print });
-    });
-    return () => {
-      live = false;
-    };
-  }, [account, retiring?.id]);
 
   const fromText = async (text: string) => {
     setError(null);
@@ -230,21 +248,11 @@ export function AddDevice({
   };
 
   if (added) {
-    // The device it took the place of, if any (never one in use, nor while an activation is held back).
-    const old = retiring;
     return (
       <div data-signal="ok" className="flex flex-col gap-2 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
         <span className="font-mono text-xs text-ok">{t("added {{id}}", { id: added })}</span>
         <p className="text-xs leading-5 text-muted">{t("Its keys are on their way: the new device says “paired” once it has checked them.")}</p>
-        {old && (
-          <RetireReplacedPrompt
-            key={old.id}
-            added={added}
-            offer={old}
-            fingerprint={retiredPrint?.id === old.id ? retiredPrint.print : null}
-            onRemove={() => account.removeDevice(old.id, shellCourier(link, account))}
-          />
-        )}
+        <RetireReplaced account={account} link={link} added={added} />
         <button type="button" className={quiet} onClick={onDone}>
           {t("done")}
         </button>

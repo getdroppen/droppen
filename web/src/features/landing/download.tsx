@@ -21,6 +21,7 @@ import {
   osOfSearch,
   RELEASES_URL,
   UNINSTALL_COMMAND,
+  UNINSTALL_GUIDE_URL,
   VERIFY_DOWNLOAD_URL,
   WSL_SYSTEMD_URL,
 } from "./get-droppen";
@@ -186,7 +187,7 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
     {
       title: t("Install it"),
       body: t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."),
-      action: <CommandLine command={codeInstallCommand(t("<code>"))} testId="install-command" />,
+      action: <CommandLine command={codeInstallCommand("<code>")} testId="install-command" />,
     },
     {
       title: t("Check it is online"),
@@ -357,14 +358,24 @@ function Manage({ availability }: { availability: Availability }) {
           className="border-t-0"
           items={[
             {
-              title: t("Remove it from your account"),
-              body: t("On {{app}}, open my devices and remove the device. Every key it held is replaced, so it cannot decrypt anything written afterwards.", { app: appHost() }),
+              title: t("Disconnect it"),
+              body: (
+                <span className="flex flex-col gap-2">
+                  <span>
+                    {t("On that device's desktop app or local page (not {{app}}), open Settings → Access → Droppen → Disconnect this device. Tick the option to delete its encrypted copy on Droppen Hub if you want it removed right away (once you remove the device in step 2, it can no longer delete it). On a server with no screen, follow the install guide to stop the service, disconnect it, and remove it.", { app: appHost() })}{" "}
+                    <TextLink href={UNINSTALL_GUIDE_URL} target="_blank" rel="noopener noreferrer" data-testid="uninstall-guide-link">
+                      {t("Headless uninstall steps")}
+                    </TextLink>
+                  </span>
+                  <span>
+                    {t("Both delete the Droppen keys stored on it; removing the device from your account leaves them in place.")}
+                  </span>
+                </span>
+              ),
             },
             {
-              title: t("Disconnect it"),
-              body: t(
-                "On that device, open Droppen's Settings → Access → Droppen → Disconnect this device. This deletes the Droppen keys stored on it. Removing the device from your account leaves them in place.",
-              ),
+              title: t("Remove it from your account"),
+              body: t("On {{app}}, open my devices and remove the device. Every key it held is replaced, so it cannot decrypt anything written afterwards. Encrypted copies already on Droppen Hub are not deleted immediately: they are removed automatically after the device goes without writing for longer than your plan's retention period, or when you delete your account.", { app: appHost() }),
             },
             {
               title: t("Remove the program"),
@@ -387,6 +398,9 @@ function Manage({ availability }: { availability: Availability }) {
                   </span>
                   <CommandLine command={UNINSTALL_COMMAND} testId="uninstall-command" />
                   <span>{t("It stops and removes the service and the program, keeps your data, and shows where the data is and how to delete it.")}</span>
+                  <span>
+                    {t("On Linux, if you ran loginctl enable-linger for Droppen and nothing else needs it, turn it off with sudo loginctl disable-linger $USER. Your coding agents' own session records (such as ~/.claude) are not touched.")}
+                  </span>
                 </span>
               ),
             },

@@ -192,7 +192,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "the keys that arrived do not check out: not using them": "收到的密钥校验未通过，不会使用",
   "pairing stopped": "配对已中止",
   "start again": "重新开始",
-  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone → enter a code, and type:": "在已加入此账号的设备上，打开 {{app}} → <devices>我的设备</devices> → 添加设备 → 浏览器或手机 → 输入数字码，输入：",
+  "On a device already in this account, open {{app}} → <devices>my devices</devices> → add a device → a browser or phone, choose the 8-digit code there, and type:": "在已加入此账号的设备上，打开 {{app}} → <devices>我的设备</devices> → 添加设备 → 浏览器或手机，选里面的 8 位数字码，输入：",
   "code entered on the other device; waiting for it to confirm…": "另一台设备已输入数字码，等待它确认…",
   // The pairing screen's code window, and every way a pairing stops (features/cloud/pairing-screen.tsx); the hub's refusals in words (ui.tsx).
   "waiting for the code to be entered: {{time}} left, once": "等待输入数字码：还剩 {{time}}，仅限一次",
@@ -618,7 +618,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "delete account…": "删除账号…",
   "deleting the account asks for one of your passkeys, which this browser cannot use": "删除账号需要先用你的通行密钥验证，但这个浏览器用不了通行密钥",
   "Only a full device of the account can delete it. Do it on one of those.": "只有账号的完整设备能删除它，请在完整设备上操作。",
-  "Everything the account keeps at Droppen is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Nobody can bring any of it back — not you, not us.": "账号在 Droppen 保存的一切都会被抹去：会话和终端的加密副本、密钥、设备和登录方式。谁都无法恢复——你不能，我们也不能。",
+  "Everything the account keeps on our live systems is erased: the encrypted copies of your sessions and terminals, its keys, its devices and its ways to sign in. Neither you nor we can restore it as a working account; copies in database backups expire on our database provider's backup schedule.": "账号保存在在线系统中的所有内容都会立刻清除：会话和终端的加密副本、密钥、设备列表及登录方式。你和我们都无法将其恢复成可用的账号；数据库备份中的副本按数据库服务商的备份周期过期。",
   "Every device of the account stops working at once. To use a device that runs AI again, add it to another account.": "账号里的每台设备都会立即停止工作。可运行 AI 的设备要再用，需把它添加到另一个账号。",
   "This browser forgets the account's keys now. Your other browsers and phones are not wiped from here: they just stop working, with nothing left they can use.": "这个浏览器会立即清除账号的密钥。你的其他浏览器和手机无法从这里清除：它们只是停止工作，留下的东西也都无法再用。",
   "For a few days, this e-mail address cannot be used to sign up again.": "之后几天内，这个邮箱不能再用来注册。",
@@ -902,4 +902,19 @@ export const cloudDevicesZhCN: Record<string, string> = {
     "在另一台设备上设置、修改或删除了账号密码，那台设备没有让这台加入，或者这台等得太久，都会这样。没有丢失任何内容。请在这里重新登录（设了新密码就用新密码），再从另一台设备添加这台。",
   "Devices still waiting to be added ({{devices}}) are signed out when the password is set, changed or removed. Add them first, or sign in on them again afterwards.":
     "设置、修改或删除密码时，还在等待添加的设备（{{devices}}）会退出登录。请先添加它们，或者之后在它们上面重新登录。",
+
+  // First-run clarity: plan notices, local password hint, singular counts (`devices.tsx`, `plan.tsx`, `ui.tsx`)
+  "1 device": "1 台设备",
+  "Device limit reached (1 device): first remove an old device in my devices, on a device already in the account":
+    "设备已达上限（1 台）：先在已有设备的「我的设备」里移除一台旧设备",
+  "transfer": "流量",
+  "Transfer this period is used up: relayed connections are slowed until the period ends":
+    "本周期流量已用完：中继连接将限速，直到本周期结束",
+  "Transfer this period {{used}} used: relayed connections will slow down once it runs out":
+    "本周期流量已用 {{used}}：用完后中继连接将限速",
+  "The cloud keeps the last {{days}} days; 1 earlier entry is on the device, readable while it is online":
+    "云端只保留最近 {{days}} 天；更早的 1 条在设备上，设备在线时可读",
+  "1 earlier entry is on the device, readable while it is online": "更早的 1 条在设备上，设备在线时可读",
+  "During install, you will be asked to set a password for this device's local page. It is separate from your Droppen account password.":
+    "安装时会让你为这台设备的本地页面设置一个密码，它与 Droppen 账号的密码是两回事。",
 };

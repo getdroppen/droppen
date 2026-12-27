@@ -55,6 +55,7 @@ const NOTES: Record<string, { keys?: (ids: Ids) => string[]; kept?: string }> = 
     keys: ({ account }) => [`rh.hub.genesis.${account}`],
     kept: "the genesis this browser pinned for the account, where older pages kept it: kept on purpose, so a chain served later under another genesis is taken for the fork it is (`chain-trust.ts`)",
   },
+  "{JOIN_CODE_PREFIX}-{base32(code.accountFingerprint)}-{base32(code.secret)}": { kept: "not a storage key: what a join code's link says after the `#`, kept nowhere" },
   "rh.hub.renewal.{account}.{host}": { kept: "not a storage key: the Web Lock a page holds while it renews a host's identity key" },
 };
 

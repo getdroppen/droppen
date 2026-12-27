@@ -606,9 +606,9 @@ test("paused approval.then, expired schedule, non-default missed rule, safe perm
   await until("dialog open", () => document.querySelector('[data-approval-dialog="sched-paused-then"]') !== null);
 
   const dialog = document.querySelector('[data-approval-dialog="sched-paused-then"]')!;
-  // Legacy task without account uses default account (not CLI default)
+  // Legacy task without account uses default account; legacy Claude task without model uses Claude Code's own default
   assert.match(dialog.querySelector('[data-detail-field="account"]')?.textContent ?? "", /default account/i);
-  assert.match(dialog.querySelector('[data-detail-field="model"]')?.textContent ?? "", /CLI default/i);
+  assert.match(dialog.querySelector('[data-detail-field="model"]')?.textContent ?? "", /Claude Code's own default/i);
   // Cron displays server time zone
   assert.match(dialog.querySelector('[data-detail-field="trigger"]')?.textContent ?? "", /server time zone/i);
   // Non-default missed run rule renders explicitly

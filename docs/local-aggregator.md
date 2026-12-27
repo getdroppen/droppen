@@ -2,7 +2,7 @@
 
 > 设计稿，2026-10-17（基于 v0.2.102）。只写设计，不改代码。
 >
-> 前提与协议见 `docs/cross-machine-architecture.md`（下称「架构文档」）和 `docs/relay-and-plans.md`（下称「中继文档」）。相关的另外两件事：SPA 的完整性（`docs/web-integrity.md`），云端宽屏与「需要你」。
+> 前提与协议见 `docs/cross-machine-architecture.md`（下称「架构文档」）和 `docs/relay-and-plans.md`（下称「中继文档」）。相关的另外两件事：SPA 的完整性（`docs/web-integrity.zh-CN.md`），云端宽屏与「需要你」。
 >
 > 已定：
 > - **开源边界**：`droppen`（本机执行器、agent、本机 React 前端）与 `droppen-relay` 开源；只有 Droppen Hub 闭源（§2.1）。
@@ -100,7 +100,7 @@
 - 内容：端到端加密，读者只放行机器签名的流头；
 - 本文新增：链 v3 的签名规则、非管理设备的拒绝清单、本机网关的鉴权、注册码交接。
 
-所以 Hub 闭源只影响可用性与计费，不影响机密性，也不影响「谁能操作你的电脑」。唯一的剩余缺口是 droppen.app 上的 JS 由闭源 Hub 投递（`docs/web-integrity.md`）；本机界面和 Tauri 应用绕开了它（§7.3）。
+所以 Hub 闭源只影响可用性与计费，不影响机密性，也不影响「谁能操作你的电脑」。唯一的剩余缺口是 droppen.app 上的 JS 由闭源 Hub 投递（`docs/web-integrity.zh-CN.md`）；本机界面和 Tauri 应用绕开了它（§7.3）。
 
 **契约**
 
@@ -733,7 +733,7 @@ W 轮询到 `proved` 后检查两件事：证明成立；**并且**证明里的�
 | 新鲜度 | 控制类 7 天（§3.4） | 同左；若是 admin，管理类 12 小时 |
 | Hub 改动 | 小 | 要开 CORS；Turnstile 在 localhost 上做不了；CSP 要放行所有中继 |
 | 代码复用 | 浏览器复用 `tunnelTransport`、`offlineTransport`、fold；Rust 复用 `droppen-devkit` 的设备端 | 整套云模式搬到本机源上跑 |
-| 前端投递（`docs/web-integrity.md`） | 浏览器里没有钥；SPA 由本机二进制提供 | SPA 由本机提供 |
+| 前端投递（`docs/web-integrity.zh-CN.md`） | 浏览器里没有钥；SPA 由本机二进制提供 | SPA 由本机提供 |
 | 主机被攻破 | 拿到设备钥：在被移除前能控制其它 host；不是 admin 就签不了链、拿不到 `UK` | 同一台主机上的浏览器被控：多半是 admin，能读全部历史、签链 |
 
 ### 5.3 推荐 A

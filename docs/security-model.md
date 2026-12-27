@@ -52,6 +52,18 @@ how to check them.
   link works once, for 15 minutes; it is after the link's `#`, which no
   browser sends to a server, and the page takes it off the address first thing
   and keeps it in memory only.
+- **A phone that joins by a QR code is let in by you, not by the Hub.** The code
+  a device of your account shows carries a secret and your account key's
+  fingerprint after the link's `#`, which no browser sends to a server. The Hub
+  gets a value made from the secret, enough to let the phone register and no
+  more. The two devices prove to each other that they have the secret, the phone
+  stops if the account it is served is not the one in the code, and nothing is
+  added before you have compared the check code on both screens and confirmed
+  it. That last step is yours alone: someone who scanned the code before you did
+  gets as far as that question, with another check code. A code works once,
+  within 5 minutes. The phone's page takes it off the address as it opens, but
+  the browser may have noted the address as it was opened in its own history
+  ([passkeys.md](passkeys.md), §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts
@@ -75,6 +87,9 @@ how to check them.
     each browser or phone — what the device is and which browser, such as
     "iPhone · Safari" — so the devices page can tell them apart; never the
     User-Agent itself;
+  - for a code that lets a phone join: a keyed digest of the value made from its
+    secret, which device made it, when, and which device registered with it, for
+    2 days after it ran out;
   - each device's and computer's random id and public keys, when it was
     registered and last seen, when a computer went online or offline, which
     relays it is on and its round trip to each (a rough location), and the
@@ -94,7 +109,7 @@ how to check them.
   contents.
 - **Whoever delivers the web app could change it.** Cloudflare builds
   `my.droppen.app` and `www.droppen.app` from this repository's `main` branch on
-  GitHub and serves them ([web-deploy.md](web-deploy.md), in Chinese).
+  GitHub and serves them ([web-deploy.md](web-deploy.md)).
   `droppen.app` is the Hub's own address: it sends visitors on to
   `www.droppen.app`, and still answers some of the app's older addresses with the
   web app of a release. A page changed at any of these places, or by someone with
@@ -102,7 +117,7 @@ how to check them.
   end-to-end encryption does not prevent that. The web app is a reproducible
   build of `web/`, and `node scripts/verify-web.mjs` compares what a site serves
   at that moment with a release, or with your own build of `main`
-  ([web-integrity.md](web-integrity.md), in Chinese). It cannot rule out a
+  ([web-integrity.md](web-integrity.md)). It cannot rule out a
   changed page sent once to one person; for high assurance use the local web app
   or the desktop app.
 - **The one-line installer comes from the Hub.** `droppen.app/install.sh` is
@@ -159,7 +174,9 @@ goes on with your next message.
 | the desktop app (macOS, Linux) | choose *Quit Droppen* in its menu bar or tray menu, then open it again; closing the window is not enough where that icon is there |
 | `install.sh` on macOS | `launchctl kickstart -k gui/$(id -u)/app.droppen.server` |
 | `install.sh` on Linux | `systemctl --user restart droppen` |
-| `install.sh --system` on Linux | `sudo systemctl restart droppen` |
+| `install.sh --system` on Linux | `sudo systemctl restart "droppen-$(id -un)"` |
+
+If you set `DROPPEN_LABEL` when installing, use that name instead.
 
 The server log then says `[agents] approvals is off`. The server reads the file
 from the directory it starts in, which is your home directory with each of
@@ -204,15 +221,20 @@ This is not a sandbox. It does not stop:
 
 The current description of the key model, the protocol and the threat model is
 [droppen.app/security](https://www.droppen.app/security).
-[hub-api/](hub-api/README.md) documents, in English, every Hub route and message
-this code uses. The rest of the design notes are in Chinese:
+In English:
+
+- [hub-api/](hub-api/README.md): every Hub route and message this code uses.
+- [web-integrity.md](web-integrity.md): what the web app check proves and what
+  it does not.
+- [web-deploy.md](web-deploy.md): how `my.droppen.app` and `www.droppen.app`
+  are built and deployed.
+
+The rest of the design notes are in Chinese:
 
 - [local-aggregator.md](local-aggregator.md): the three programs, the
   open-source boundary, signing in from the local settings, the local gateway.
 - [passkeys.md](passkeys.md): signing in to the Hub with a passkey, and the
   optional passkey unlock for new devices.
-- [web-integrity.md](web-integrity.md): what the web app check proves and what
-  it does not.
 - [cross-machine-architecture.md](cross-machine-architecture.md): the first
   design draft, from October 2026. Parts of it are out of date; it is kept for
   the implementation notes that the code refers to.

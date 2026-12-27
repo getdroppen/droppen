@@ -4,7 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ModelSourceHint, useAccountModelContinuity } from "./model-continuity";
+import { ModelSourceHint, useAccountModelContinuity, type SessionReplyContext } from "./model-continuity";
 export {
   classifyModelTransition,
   displayedModelId,
@@ -255,6 +255,10 @@ export function resolveModel(
   source: "claude" | "codex",
   options?: { preserveExact?: boolean; carriedModel?: ModelInfo | null },
 ): { options: ModelInfo[]; active: ModelInfo; custom: boolean } {
+  if (wanted === "") {
+    const ownDefault = models.find((m) => m.id === "");
+    if (ownDefault) return { options: models, active: ownDefault, custom: false };
+  }
   const exact = wanted ? models.find((m) => m.id === wanted) : undefined;
   if (exact) return { options: models, active: exact, custom: false };
   const alias = source === "claude" && wanted ? claudeAliasFor(models, wanted) : undefined;
@@ -503,6 +507,8 @@ export function useComposerChoice(
   residentPhase?: components["schemas"]["ResidentPhase"] | null,
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
+  /** Existing session transcript context for stateless fallback-hint suppression. */
+  sessionReplies?: SessionReplyContext,
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -622,8 +628,8 @@ export function useComposerChoice(
   const cliIsFresher = !!cliChoice?.at && (!entry?.updatedAt || cliChoice.at > entry.updatedAt);
   const pick = (field: "model" | "effort"): string | undefined => {
     const actual = cliChoice?.[field] ?? null;
-    if (actual && (cliIsFresher || entry?.[field] === undefined)) return actual;
-    return entry?.[field] ?? sourceDefault?.[field];
+    if (actual && (cliIsFresher || !entry?.[field])) return actual;
+    return entry?.[field] || sourceDefault?.[field];
   };
 
   // Codex has one config root and no account to pick, so its key stays
@@ -658,25 +664,17 @@ export function useComposerChoice(
       ? "fallback"
       : "pending";
   const {
-    models,
-    activeModel,
-    modelIsCustom,
-    modelIsCarried,
-    modelsAreFallback,
-    modelChange,
-    dismissModelChange,
-    markUserPick,
+    models, activeModel, modelIsCustom, modelIsCarried,
+    modelsAreFallback, modelChange, dismissModelChange, markUserPick,
   } = useAccountModelContinuity({
-    machine,
-    source,
-    agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
+    machine, source, agentKey: acp ? `acp:${modelAgent ?? ""}` : source,
     accountKey: acp ? "" : (modelAccount ?? "__local__"),
     accountReady: accountReady && !prefsPending && !singleLoading,
-    catalog,
-    modelSource,
-    wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
-    dynamic,
-    cli,
+    catalog, modelSource, wanted: dynamic ? pick("model") : startingModel(pick("model"), startModel),
+    dynamic, cli, includeClaudeDefault: !scope, sessionScope: scope,
+    hasSessionModel: Boolean(cliChoice?.model || entry?.model),
+    sessionOwnDefault: !cliChoice?.model && entry?.model === "",
+    sessionReplies,
     resolve: resolveModel,
   });
   const effortOptions = effortsOf(activeModel, source);
@@ -689,6 +687,7 @@ export function useComposerChoice(
   // The one field an existing session never inherits from the source default:
   const pickModel = (id: string) => {
     markUserPick(id);
+    if (!id) return;
     const next = models.find((m) => m.id === id);
     const opts = effortsOf(next, source);
     const patch: ComposerChoice = { model: id };
@@ -976,7 +975,7 @@ export function ModelDriftBadge({
   // The session's own pick when it has one, else the per-source default this
   // session would have been started with. Taken as a whole entry so the model
   // and the stamp that dates it always come from the same place.
-  const stored = entry?.model ? entry : prefs?.defaults[source];
+  const stored = entry ?? prefs?.defaults[source];
   const requested = judgeableRequest(stored?.model, stored?.updatedAt, cliChoice?.at);
   const observed = cliChoice?.model ?? null;
   if (!modelDrift(requested, observed)) return null;

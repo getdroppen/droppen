@@ -338,7 +338,9 @@ function ApprovalDialogBody({
       : known.action.source === "acp"
         ? t("agent default")
         : displayed.legacyStart
-          ? t("CLI default")
+          ? known.action.source === "claude"
+            ? t("Claude Code's own default")
+            : t("CLI default")
           : t("New Session default");
     return known.action.effort?.trim() ? `${base} · ${known.action.effort.trim()}` : base;
   })();

@@ -14,6 +14,7 @@ export type PreviewScenarioId =
   | "session-steps-only-bubble"
   | "session-background"
   | "session-approvals"
+  | "session-approval-only"
   | "session-cross-agent"
   | "session-long-history"
   | "session-many-inputs"
@@ -21,6 +22,7 @@ export type PreviewScenarioId =
   | "session-schedules"
   | "session-auto-mode"
   | "session-new"
+  | "session-new-fallback"
   | "voice-idle"
   | "voice-recording"
   | "voice-transcribing"
@@ -216,6 +218,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     defaultRoute: "/sessions/claude/sess-approvals-live",
   },
   {
+    id: "session-approval-only",
+    label: "Session · Approval only",
+    group: "sessions",
+    description: "Pending Claude tool permission with no question: header shows needs approval while sidebar shows waiting",
+    defaultRoute: "/sessions/claude/sess-approval-only",
+  },
+  {
     id: "session-cross-agent",
     label: "Session · Cross-agent & subagents",
     group: "sessions",
@@ -262,6 +271,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "New session composer",
     group: "sessions",
     description: "Composer with recent directories, models, efforts, permissions, accounts, and ACP agents",
+    defaultRoute: "/sessions/new",
+  },
+  {
+    id: "session-new-fallback",
+    label: "New session · Gateway fallback",
+    group: "sessions",
+    description: "New session on a Claude fallback gateway without a model list: defaults to Claude Code's own default",
     defaultRoute: "/sessions/new",
   },
   {
