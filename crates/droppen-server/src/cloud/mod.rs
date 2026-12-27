@@ -48,18 +48,17 @@ use std::sync::{Arc, Mutex};
 
 use gotcha::axum::http::StatusCode;
 use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Json, Schematic, State};
-use serde::{Deserialize, Serialize};
+use gotcha::{api, GotchaRouter, Json, State};
 
 use droppen_agent::fingerprint::machine_fingerprint;
 use droppen_agent::status::{AgentStatus, Standing};
-use droppen_agent::aggregator::controller::AggregatorHost;
 use droppen_auth::{MaybeIdentity, RETURN_ROUTE};
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiJson;
 use droppen_instance::paths::Paths;
 
 mod access;
+mod bodies;
 pub mod control;
 mod file;
 pub mod gateway;
@@ -68,6 +67,11 @@ mod link;
 pub mod link_handoff;
 
 pub use access::remote_viewer;
+pub use bodies::{
+    AccessRequest, AggregatorRequest, CancelRequest, CloudAccount, CloudAggregator, CloudAttempt, CloudHandoff, CloudLinkHealth, CloudMachine,
+    CloudRotation, CloudStatus, FinishRequest, FinishResult, LinkAggregator, LinkAttempt, LinkEnrolled, LinkMachine, LinkRequest, LocalAccountAccess,
+    ReEnrollFresh, RemoteAccess, ReturnRequest, UnlinkRequest,
+};
 pub use file::LinkFile;
 pub use link::{post_cancel, post_finish, post_link, post_return, web_origin, ATTEMPT_TTL_MS, DEFAULT_HUB};
 #[cfg(test)]
@@ -144,9 +148,6 @@ impl Cloud {
 fn refusal(status: StatusCode, code: &str, message: &str) -> ApiError {
     ApiError::coded(status, code, message)
 }
-
-// ---------------------------------------------------------------- bodies
-
 
 // ---------------------------------------------------------------- handlers
 

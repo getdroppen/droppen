@@ -1,3 +1,12 @@
+//! JSON request and response bodies for the `/api/cloud` routes: the status
+//! snapshot ([`CloudStatus`] and its nested types), the sign-in attempt and
+//! hand-off payloads, and the aggregator, unlink, re-enroll, and access bodies.
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use droppen_agent::aggregator::controller::AggregatorHost;
+
 /// This computer's Droppen account, as far as it knows it.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
