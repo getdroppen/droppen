@@ -1,5 +1,5 @@
 // Letting a second device in from this one, whichever of the two comes first
-// (`features/cloud/devices.tsx`, `add-device.tsx`, `qr.tsx`, `plan.tsx`,
+// (`features/cloud/add-chooser.tsx`, `add-device.tsx`, `qr.tsx`, `plan.tsx`,
 // `pairing-screen.tsx`, `add-computer.tsx`).
 //
 // What these pin: the steps start on the new device and say what to sign in
@@ -47,7 +47,7 @@ const { setHostMode } = await import("../src/lib/hub/hosts.js");
 const { setHubShell } = await import("../src/features/machines/shells.js");
 const { AddDevice, defaultAddMode } = await import("../src/features/cloud/add-device.js");
 const { AddComputer, CodeRoundView, ENROLL_CODE_MS } = await import("../src/features/cloud/add-computer.js");
-const { AddChooser } = await import("../src/features/cloud/devices.js");
+const { AddChooser } = await import("../src/features/cloud/add-chooser.js");
 const { openAddBrowser } = await import("../src/features/cloud/devices-nav.js");
 const { browserAsked } = await import("../src/features/cloud/devices-route.js");
 const { FirstHostCard } = await import("../src/features/cloud/first-host.js");

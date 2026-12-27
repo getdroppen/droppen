@@ -550,7 +550,7 @@ test("the notice: what changed, from which device, when — for every kind", () 
 
 test("every string the page and the passkey join use is translated into zh-CN, zh-TW and ja", () => {
   const keys = new Set<string>();
-  const files = ["account-settings.tsx", "passkey-join.tsx", "my-devices.tsx", "pairing-screen.tsx", "sign-out-dialog.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
+  const files = ["account-settings.tsx", "password-settings.tsx", "passkey-join.tsx", "my-devices.tsx", "pairing-screen.tsx", "sign-out-dialog.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
   files.push(readFileSync(new URL("../src/lib/hub/passkey-join.ts", import.meta.url), "utf8"));
   // The sign-in change notices, and approving a join by pairing (only these parts of those files).
   const plan = readFileSync(new URL("../src/features/cloud/plan.tsx", import.meta.url), "utf8");
