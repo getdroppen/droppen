@@ -390,6 +390,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/release-text-check.test.sh
+      - run: bash scripts/release-lib.test.sh
       - run: bash .github/scripts/approve-fork-runs.test.sh
       - run: bash .github/scripts/fetch-release-tool.test.sh
       - run: bash .github/scripts/unpack-artifact.test.sh
