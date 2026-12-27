@@ -79,6 +79,7 @@ import { qrModules, qrPath } from "../src/features/cloud/qr.js";
 import { phraseMessage, RecoveryWords } from "../src/features/cloud/recovery.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
+import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
 import { ja } from "../src/i18n/ja.js";
 import { welcomeJa, welcomeZhCN, welcomeZhTW } from "../src/i18n/welcome.js";
@@ -289,9 +290,9 @@ test("every string these screens use is translated into zh-CN, zh-TW and ja", ()
   for (const src of files) for (const m of src.matchAll(/\bt\(\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
   assert.ok(keys.size > 50);
   for (const [name, table] of [
-    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...welcomeZhCN, ...zhCN }],
-    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...welcomeZhTW, ...zhTW }],
-    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...welcomeJa, ...ja }],
+    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...emailSignInZhCN, ...welcomeZhCN, ...zhCN }],
+    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...emailSignInZhTW, ...welcomeZhTW, ...zhTW }],
+    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...emailSignInJa, ...welcomeJa, ...ja }],
   ] as const) {
     const missing = [...keys].filter((k) => !(k in table));
     assert.deepEqual(missing, [], `${name} lacks these`);

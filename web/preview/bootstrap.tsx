@@ -298,7 +298,7 @@ async function mountScenario(
   // Busy from the start, so a screenshot cannot be taken before `driveVoice` begins.
   if (scenario.voice?.drive) document.documentElement.setAttribute("data-preview-busy", "voice");
   // The sign-in page checks what the browser can do before it asks for anything, IndexedDB included.
-  storage.closedIndexedDb(scenarioId === "cloud-sign-in");
+  storage.closedIndexedDb(scenarioId === "cloud-sign-in" || scenarioId === "cloud-email-sign-in");
   if (scenario.cloud && scenario.createCloudPreset) {
     syncPreviewHubMeta(true);
     if (!cloudPartsRegistered) {

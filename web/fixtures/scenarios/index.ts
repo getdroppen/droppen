@@ -10,6 +10,8 @@ import {
   createCloudSecondComputerOfflinePreset,
   createCloudSecondComputerPreset,
   createCloudSecurityAlertsPreset,
+  createCloudEmailSignInPreset,
+  createCloudEmailSignInUsedPreset,
   createCloudSignInPreset,
   type CloudScenarioPreset,
 } from "../datasets/cloud-rich";
@@ -463,6 +465,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "cloud-passkey-only": (clock) => createDefaultMockState(clock),
   "cloud-link-done": (clock) => createDefaultMockState(clock),
   "cloud-sign-in": (clock) => createDefaultMockState(clock),
+  "cloud-email-sign-in": (clock) => createDefaultMockState(clock),
+  "cloud-email-sign-in-used": (clock) => createDefaultMockState(clock),
 
   "tour-app": createTourAppState,
   "tour-devices": createTourAppState,
@@ -484,6 +488,8 @@ const CLOUD_BUILDERS: Partial<Record<PreviewScenarioId, () => CloudScenarioPrese
   "cloud-passkey-only": createCloudPasskeyOnlyPreset,
   "cloud-link-done": createCloudPasskeyOnlyPreset,
   "cloud-sign-in": createCloudSignInPreset,
+  "cloud-email-sign-in": createCloudEmailSignInPreset,
+  "cloud-email-sign-in-used": createCloudEmailSignInUsedPreset,
   "tour-devices": createTourDevicesPreset,
   "tour-phone": createTourPhonePreset,
   "tour-pair": createTourPairPreset,

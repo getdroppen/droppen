@@ -105,5 +105,8 @@ export function refusalOf(error: unknown): Refusal | null {
   if (error.status === 403 && error.code === "device_removed") return "removed";
   if (isClockSkewError(error)) return null;
   if (error.status === 401) return "denied";
+  // A device a sign-in link registered, not in the account yet, once the hub turned such sign-ins off: it is held
+  // back like one signed out, and a sign-in with the password or a passkey registers this browser anew.
+  if (hubErrorKind(error) === "emailSignInOff") return "denied";
   return null;
 }

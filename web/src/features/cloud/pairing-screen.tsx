@@ -4,9 +4,11 @@ import { useTicker } from "@/lib/ticker";
 import { formatCountdown } from "@/lib/format";
 import { CheckIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import type { CloudAccount } from "@/lib/hub/account";
+import { tellOtherPages } from "@/lib/hub/account/life";
 import { CODE_PAIRING_WINDOW_MS } from "@/lib/hub/api";
 import { appHost } from "@/lib/hub/hosts";
 import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type ResponderState } from "@/lib/hub/pairing";
+import { watchSignInElsewhere } from "@/lib/hub/sign-in-elsewhere";
 import { meStore } from "@/lib/hub/me";
 import { atLimit, DEVICES_KEY, type LimitHit } from "@/lib/hub/plan";
 import { LimitNote } from "./plan";
@@ -16,7 +18,7 @@ import { QrCode } from "./qr";
 import { canJoinWithPasskey, PasskeyJoin } from "./passkey-join";
 import { RecoverForm } from "./recovery";
 import { clearPairingResume, pairingResume, type PairingResume } from "./sign-out";
-import { Centered, CopyButton, Fingerprint, Note, Panel, primary, quiet, Tabs } from "./ui";
+import { Centered, CopyButton, Fingerprint, Fold, Note, Panel, primary, quiet, Tabs } from "./ui";
 
 /*
  * A browser signed in to the account but not in its chain: pair it from a
@@ -246,6 +248,24 @@ function PairingAttempt({
   const { hit: limit, registeredMs, read: factsRead } = usePairingFacts(account, { limit: !listed, window: windowApplies });
   const windowEndMs = windowApplies && registeredMs !== null ? registeredMs + CODE_PAIRING_WINDOW_MS : null;
   const settled = state.kind === "paired" || state.kind === "verifying" || state.kind === "failed";
+  // The browser's other tabs wait for the same (it is one device), and follow; let in from one of them, so does this one.
+  const latest = useRef(onPaired);
+  useEffect(() => {
+    latest.current = onPaired;
+  });
+  const paired = state.kind === "paired";
+  useEffect(() => {
+    if (paired) return tellOtherPages();
+    if (settled) return;
+    return watchSignInElsewhere({
+      atOnce: false,
+      isIn: async () => {
+        await account.sync();
+        return account.standing === "active" && !(await account.lacksKeys());
+      },
+      onIn: () => latest.current(),
+    });
+  }, [account, settled, paired]);
   const now = useTicker(1000, !settled || state.kind === "failed");
   const windowLeftMs = windowEndMs === null ? null : windowEndMs - now;
   const codeClosed = windowLeftMs !== null && windowLeftMs <= WINDOW_MARGIN_MS;
@@ -399,6 +419,13 @@ function PairingAttempt({
         {/* Coming back with the recovery words is never held back by the limit (§4.3). */}
         {limit && state.kind !== "paired" && mode !== "recover" && <LimitNote hit={limit} />}
         {body}
+        {!listed && !settled && (
+          <Fold question={t("No other browser or phone, and no recovery words?")} testId="pairing-neither">
+            {t(
+              "Then nobody can open the sessions stored in this account, not even Droppen, and the account cannot be started over yet. A device that runs AI cannot let this browser in, but its own sessions are still on it: open Droppen there.",
+            )}
+          </Fold>
+        )}
         <div className="flex items-center justify-between text-2xs text-faint">
           <span className="truncate font-mono">{account.deviceId}</span>
           <button type="button" className={quiet} onClick={onSignOut}>

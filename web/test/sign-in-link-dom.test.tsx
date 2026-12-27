@@ -1,0 +1,639 @@
+// `/signin#t=…`, the link in the mail a person signs in with
+// (`features/cloud/sign-in-link.tsx`), in the page as a browser opens it:
+// `CloudApp` over the fake hub, in a real DOM, the token taken off the
+// address by `lib/sign-in-link-boot.ts` as it is before anything else runs.
+//
+// What these pin above all: opening the page uses nothing up; one click signs
+// in, once; a browser that is signed in already keeps what it has; a browser
+// that was in the account before and still has its keys goes straight back to
+// it, registering nothing; and the token stays in the page's memory.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test, { after, afterEach, beforeEach } from "node:test";
+import { installJsdom } from "./jsdom.js";
+
+const { window, document, container } = installJsdom();
+const meta = document.createElement("meta");
+meta.name = "droppen-hub";
+meta.content = "wss://hub.test";
+document.head.appendChild(meta);
+Object.defineProperty(globalThis, "indexedDB", {
+  configurable: true,
+  writable: true,
+  value: {
+    open() {
+      throw new Error("test uses MemoryKeyStore");
+    },
+  },
+});
+// No machine to reach here: the page's connections stay unanswered.
+(globalThis as { WebSocket?: unknown }).WebSocket = class {
+  readyState = 0;
+  addEventListener() {}
+  removeEventListener() {}
+  send() {}
+  close() {}
+};
+
+const { FakeKeysHub, HUB_ORIGIN } = await import("./fake-keys-hub.js");
+let hub = new FakeKeysHub();
+/** Every request the page made: `"<METHOD> <path>"` and its body, in order. */
+let sent: { what: string; body: unknown }[] = [];
+/** Answers a request in the hub's place (a dropped connection, a refusal), when it returns or throws something. */
+let meddle: ((what: string) => Response | Promise<Response> | undefined) | null = null;
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  // The typed client hands over a whole `Request`; the rest of the page, a URL and its options.
+  const request = input instanceof Request ? input : null;
+  const url = request ? request.url : String(input);
+  const raw = request ? await request.text() : ((init?.body as string | undefined) ?? "");
+  const method = request?.method ?? init?.method ?? "GET";
+  const what = `${method} ${new URL(url, "https://hub.test").pathname}`;
+  sent.push({ what, body: raw ? JSON.parse(raw) : null });
+  const instead = await meddle?.(what);
+  if (instead) return instead;
+  return hub.fetch(url, { method, headers: request?.headers ?? init?.headers, ...(raw ? { body: raw } : {}) });
+}) as typeof fetch;
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  (window as unknown as { close(): void }).close();
+  setTimeout(() => process.exit(), 50);
+});
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { I18nextProvider } = await import("react-i18next");
+const { default: i18n } = await import("./i18n-all.js");
+const { MemoryKeyStore } = await import("../src/lib/e2e/index.js");
+const { loadSession, saveSession, clearSession } = await import("../src/lib/hub/api.js");
+const { CloudAccount } = await import("../src/lib/hub/account.js");
+const { CloudApp } = await import("../src/features/cloud/cloud-app.js");
+const { candidateFromOffer } = await import("../src/lib/hub/pairing.js");
+const boot = await import("../src/lib/sign-in-link-boot.js");
+
+type Store = InstanceType<typeof MemoryKeyStore>;
+let root: ReturnType<typeof createRoot> | null = null;
+
+beforeEach(() => {
+  hub = new FakeKeysHub();
+  sent = [];
+  meddle = null;
+  localStorage.clear();
+  sessionStorage.clear();
+  boot.forgetSignInLink();
+  window.history.replaceState(null, "", "/");
+});
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check: () => unknown, what: string, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) assert.fail(`timed out: ${what}\non the page: ${container.textContent?.slice(0, 500)}`);
+    await act(async () => sleep(10));
+  }
+}
+const at = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const click = (el: Element | null) => act(async () => void el!.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })));
+const heading = () => container.querySelector("h1")?.textContent;
+const asked = (what: string) => sent.filter((r) => r.what === what).length;
+const LOOK = "POST /v1/login/email/look";
+const REDEEM = "POST /v1/login/email/redeem";
+const REGISTER = "POST /v1/devices";
+
+/** The address opened in this tab, as the browser and `main.tsx` do it: the token off it first, then the page. */
+async function open(url: string, store: Store = new MemoryKeyStore()): Promise<Store> {
+  window.history.replaceState(null, "", url);
+  boot.captureSignInLink(window.location, window.history);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+          <CloudApp store={store} keyReadRetryMs={[0]}>
+            <div data-testid="the-app" />
+          </CloudApp>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  return store;
+}
+/** The tab closed: its page gone. */
+async function close() {
+  await act(async () => root?.unmount());
+  root = null;
+}
+const link = (token: string) => `/signin#t=${token}`;
+
+/** The account's first browser, set up and in it; its sign-in is not this browser's. */
+const someoneElse = async () => {
+  const first = await hub.device();
+  await first.createGenesis(false);
+  return first;
+};
+/** This browser signed in with the password, as an earlier page left it: `setUp`, the account's first device. */
+async function signedInBefore(store: Store, setUp: boolean) {
+  const api = hub.api();
+  const account = await CloudAccount.open(api, await api.login("someone@example.test", "a password"), store, { origin: HUB_ORIGIN, onSession: saveSession, lifeHints: null });
+  if (setUp) await account.createGenesis(false);
+  saveSession(account.session);
+  account.stopSession();
+  return account;
+}
+
+test("opening the link only looks: whose account it is, said before anything is signed in, with the title in focus and not the button", async () => {
+  await someoneElse();
+  const token = hub.sendLink();
+  sent = [];
+  await open(link(token));
+  await until(() => at("link-sign-in"), "the question");
+  assert.equal(heading(), "sign in to this account?");
+  assert.equal(at("link-address")!.textContent, "someone@example.test");
+  assert.equal(document.activeElement, container.querySelector("h1"));
+  await act(async () => sleep(50));
+  assert.equal(asked(LOOK), 1);
+  assert.equal(asked(REDEEM), 0);
+  assert.equal(hub.links.get(token)!.state, "sent");
+  assert.equal(loadSession(), null);
+});
+
+test("one click signs a new browser in, however often it is pressed: one device registered, and it waits to be let in", async () => {
+  await someoneElse();
+  const token = hub.sendLink();
+  sent = [];
+  await open(link(token));
+  await until(() => at("link-sign-in"), "the question");
+  const button = at("link-sign-in")!;
+  await act(async () => {
+    for (let i = 0; i < 3; i++) button.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  assert.equal(asked(REDEEM), 1);
+  assert.equal(asked(REGISTER), 1);
+  assert.equal(window.location.pathname, "/sessions");
+  // What happens with neither another device nor the words, folded; and nothing yet of what only a device of the account may do.
+  assert.equal(at("pairing-neither")!.querySelector("summary")!.textContent, "No other browser or phone, and no recovery words?");
+  assert.equal((at("pairing-neither") as HTMLDetailsElement).open, false);
+  for (const id of ["password-form", "password-change", "passkey-add", "delete-account", "add-device", "account-settings"]) assert.equal(at(id), null, id);
+  assert.doesNotMatch(container.textContent!, /new password|change password|set a password|add a passkey|delete (this|your) account/i);
+});
+
+/** Another tab of this browser: how often the tabs told each other that something changed. */
+function otherTab() {
+  const channel = new BroadcastChannel("rh.hub.life");
+  const tab = { heard: 0, close: () => channel.close() };
+  channel.onmessage = () => void tab.heard++;
+  return tab;
+}
+
+test("let in by a device of the account, the browser's other tabs hear of it at once, and it goes on into the app", async () => {
+  const first = await someoneElse();
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => /RHP1-[A-Z2-7]+/.test(container.textContent!), "its QR code, as text");
+  const tab = otherTab();
+  try {
+    await act(async () => sleep(30));
+    assert.equal(tab.heard, 0, "nothing to say while it waits");
+    await act(async () => void (await first.pairDevice(await candidateFromOffer(/RHP1-[A-Z2-7]+/.exec(container.textContent!)![0], first.chain!), { admin: true })));
+    const button = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "continue");
+    await until(button, "let in");
+    await until(() => tab.heard > 0, "told, before anybody clicks on");
+    await click(button()!);
+    await until(() => heading() === "my devices", "in the account");
+  } finally {
+    tab.close();
+  }
+});
+
+test("a link's sign-in to an account that was never set up sets it up here, and the other tabs hear of that too", async () => {
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  const start = () => container.querySelector<HTMLButtonElement>('button[data-variant="primary"]');
+  await until(() => at("link-sign-in") === null && start(), "setting the account up");
+  const tab = otherTab();
+  try {
+    await click(start());
+    await until(() => heading() === "my devices", "in the account");
+    await until(() => tab.heard > 0, "told");
+  } finally {
+    tab.close();
+  }
+});
+
+test("the account's own settings do not open for a browser that waits, at their address either", async () => {
+  await someoneElse();
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  const store = new MemoryKeyStore();
+  await close();
+  await signedInBefore(store, false);
+  await open("/account?set=password", store);
+  await until(() => heading() === "add this browser to your account", "still waiting");
+  assert.equal(at("password-form"), null);
+});
+
+test("a browser that signed out and still has its keys goes straight back into the account: nothing is registered, and the link is not said to be used up", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  assert.deepEqual(hub.registrations, ["d-1"]);
+  clearSession();
+  const token = hub.sendLink();
+  sent = [];
+  await open(link(token), store);
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => at("devices-title"), "the account, open");
+  assert.equal(asked(REGISTER), 0);
+  assert.deepEqual(hub.registrations, ["d-1"]);
+  assert.equal(hub.links.get(token)!.state, "redeemed", "its one registration not taken");
+  assert.equal(at("link-used"), null);
+  assert.equal(loadSession()?.device, "d-1");
+});
+
+test("a browser that signed out while it still waited, past its half hour: one new device, by the link's one registration", async () => {
+  await someoneElse();
+  const store = new MemoryKeyStore();
+  const before = await signedInBefore(store, false);
+  clearSession();
+  hub.registeredMs.set(before.deviceId, Date.now() - 45 * 60_000);
+  sent = [];
+  await open(link(hub.sendLink()), store);
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  assert.equal(asked(REGISTER), 1);
+  assert.equal(at("link-used"), null);
+});
+
+test("signed in to the link's account already: the link is not used, and the way on is the account", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  const token = hub.sendLink();
+  sent = [];
+  await open(link(token), store);
+  await until(() => at("link-unused"), "already signed in");
+  assert.equal(heading(), "you are already signed in");
+  assert.equal(asked(REDEEM), 0);
+  await click(at("link-open-app"));
+  await until(() => at("devices-title"), "the account, open");
+  assert.equal(hub.links.get(token)!.state, "sent");
+  assert.equal(boot.pendingSignInLink(), null);
+});
+
+test("a browser that waits already to be let in to it keeps waiting: no second device", async () => {
+  await someoneElse();
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, false);
+  const token = hub.sendLink();
+  sent = [];
+  await open(link(token), store);
+  await until(() => at("link-unused"), "waiting already");
+  assert.equal(heading(), "this browser already waits to be let in");
+  await click(at("link-open-app"));
+  await until(() => heading() === "add this browser to your account", "back to waiting");
+  assert.equal(asked(REDEEM), 0);
+  assert.equal(asked(REGISTER), 0);
+});
+
+test("signed in to another account: it stops and says both; signing out goes on to the question, which still takes a click", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  const token = hub.sendLink("another@example.test");
+  sent = [];
+  await open(link(token), store);
+  await until(() => at("link-leave"), "which of the two");
+  assert.equal(at("link-here")!.textContent, "someone@example.test");
+  assert.equal(at("link-address")!.textContent, "another@example.test");
+  assert.equal(asked(REDEEM), 0);
+  await click(at("link-leave"));
+  await until(() => at("link-sign-in"), "the question", 15_000);
+  assert.equal(at("link-address")!.textContent, "another@example.test");
+  assert.equal(asked("POST /v1/logout"), 1);
+  assert.equal(loadSession(), null);
+  assert.equal(asked(REDEEM), 0, "signing out does not sign in");
+  await click(at("link-sign-in"));
+  await until(() => asked(REDEEM) === 1, "then it does");
+});
+
+test("signed in to another account and staying: the link is left as it is", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  const token = hub.sendLink("another@example.test");
+  sent = [];
+  await open(link(token), store);
+  await until(() => at("link-leave"), "which of the two");
+  await click(at("link-open-app"));
+  await until(() => at("devices-title"), "the account it was in");
+  assert.equal(hub.links.get(token)!.state, "sent");
+  assert.equal(asked("POST /v1/logout"), 0);
+});
+
+test("who is signed in cannot be told: said so, tried again, and never guessed", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  sent = [];
+  meddle = (what) => (what === "GET /v1/me" ? Promise.reject(new TypeError("Failed to fetch")) : undefined);
+  await open(link(hub.sendLink()), store);
+  await until(() => at("link-unsure"), "not known");
+  assert.equal(at("link-sign-in"), null, "and no signing in over it");
+  meddle = null;
+  await click(at("link-retry"));
+  await until(() => at("link-unused"), "known now");
+  assert.equal(asked(REDEEM), 0);
+});
+
+test("a kept sign-in that is over is nobody: the question", async () => {
+  await someoneElse();
+  saveSession({ account: "a-test", token: "ds-gone", expiresMs: Date.now() + 60_000, device: "d-gone" });
+  localStorage.setItem("rh.life-idb", "1");
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in") ?? at("link-unsure"), "an answer");
+  assert.ok(at("link-sign-in"));
+});
+
+test("signed in from another tab since the page asked: the click looks again instead of signing in", async () => {
+  await someoneElse();
+  const store = await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await signedInBefore(store, false);
+  await click(at("link-sign-in"));
+  await until(() => at("link-unused"), "already signed in");
+  assert.equal(asked(REDEEM), 0);
+});
+
+test("a link that does not work any more, and one used while the page was open: said, with a way to a new one", async () => {
+  const token = hub.sendLink();
+  hub.links.get(token)!.state = "registered";
+  await open(link(token));
+  await until(() => at("link-invalid"), "not any more");
+  assert.equal(heading(), "this link does not work any more");
+  await click(at("link-ask-again"));
+  await until(() => at("link-ask"), "asking for another");
+  await close();
+  const second = hub.sendLink();
+  await open(link(second));
+  await until(() => at("link-sign-in"), "the question");
+  hub.links.get(second)!.state = "redeemed";
+  await click(at("link-sign-in"));
+  await until(() => at("link-invalid"), "used meanwhile");
+  assert.equal(asked(REGISTER), 0);
+});
+
+test("the same link pressed in the mail again, once this browser is in: it says so, and opens Droppen", async () => {
+  const store = new MemoryKeyStore();
+  await signedInBefore(store, true);
+  const token = hub.sendLink();
+  hub.links.get(token)!.state = "registered";
+  await open(link(token), store);
+  await until(() => at("link-invalid"), "used before");
+  assert.match(container.textContent!, /This browser is signed in already\./);
+  assert.equal(at("link-ask-again"), null);
+  await click(at("link-open-app"));
+  await until(() => at("devices-title"), "the account, open");
+});
+
+test("the connection drops as the browser is registered: tried again on this page, with the sign-in the link gave", async () => {
+  await someoneElse();
+  sent = [];
+  let drops = 1;
+  meddle = (what) => (what === REGISTER && drops-- > 0 ? Promise.reject(new TypeError("Failed to fetch")) : undefined);
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => heading() === "something went wrong", "the drop, said");
+  await click([...container.querySelectorAll("button")].find((b) => b.textContent === "retry")!);
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  assert.equal(asked(REDEEM), 1);
+});
+
+test("registered, and the answer lost on the way: trying again says the link is used up, and how that comes", async () => {
+  await someoneElse();
+  sent = [];
+  let lost = false;
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  const real = hub.fetch;
+  hub.fetch = async (input, init) => {
+    const answer = await real(input, init);
+    if (input.endsWith("/v1/devices") && !lost) {
+      lost = true;
+      throw new TypeError("Failed to fetch");
+    }
+    return answer;
+  };
+  await click(at("link-sign-in"));
+  await until(() => heading() === "something went wrong", "the drop, said");
+  await click([...container.querySelectorAll("button")].find((b) => b.textContent === "retry")!);
+  await until(() => at("link-used"), "used up");
+  assert.equal(heading(), "this link was used to add a browser already");
+  assert.match(at("link-used")!.textContent!, /the connection dropped before it finished/);
+  assert.doesNotMatch(container.textContent!, /added its one device already/, "never the hub's own words");
+  await click(at("link-ask-again"));
+  await until(() => at("link-ask"), "asking for another");
+});
+
+test("links switched off at each step on the way: the sign-in page says so, and offers none", async () => {
+  await someoneElse();
+  for (const step of [LOOK, REDEEM, REGISTER]) {
+    hub.linksOn = true;
+    meddle = (what) => {
+      if (what === step) hub.linksOn = false;
+      return undefined;
+    };
+    await open(link(hub.sendLink()));
+    if (step !== LOOK) {
+      await until(() => at("link-sign-in"), `${step}: the question`);
+      await click(at("link-sign-in"));
+    }
+    await until(() => at("links-off"), step);
+    assert.equal(at("links-off")!.textContent, "Signing in by e-mail is switched off for now. Sign in another way.");
+    await act(async () => sleep(30));
+    assert.equal(at("signin-by-link"), null, step);
+    assert.match(at("signin-help-body")!.textContent!, /Droppen cannot reset it by e-mail yet\./, step);
+    await close();
+    clearSession();
+    meddle = null;
+  }
+});
+
+test("a browser a link registered, turned away once links are off, is not shut out: the password registers it anew", async () => {
+  await someoneElse();
+  const store = await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  await click(at("link-sign-in"));
+  await until(() => heading() === "add this browser to your account", "waiting to be let in");
+  const before = loadSession()!.device!;
+  await close();
+  hub.linksOn = false;
+  clearSession();
+  const api = hub.api();
+  const again = await CloudAccount.open(api, await api.login("someone@example.test", "a password"), store, { origin: HUB_ORIGIN, lifeHints: null });
+  assert.equal(again.refusal, null);
+  assert.notEqual(again.deviceId, before);
+  assert.equal(again.standing, "absent", "a new device, which waits as any does");
+  again.stopSession();
+});
+
+test("too many tries, no connection and a human check: each in words, the first two tried again on this page", async () => {
+  await someoneElse();
+  const refusals: [string, () => Response | Promise<Response>, RegExp, boolean][] = [
+    ["rate", () => hub.json(429, { error: "rate", message: "slow down", retry_after_ms: 3_400_000 }), /Too many tries from this network\. Try again in 57 min\./, true],
+    ["offline", () => Promise.reject(new TypeError("Failed to fetch")), /Droppen could not be reached/, true],
+    ["human", () => hub.json(403, { error: "turnstile_required", message: "prove it" }), /a human check that this page cannot show\. Sign in another way\./, false],
+  ];
+  for (const [name, refuse, says, again] of refusals) {
+    meddle = (what) => (what === LOOK ? refuse() : undefined);
+    await open(link(hub.sendLink()));
+    await until(() => says.test(container.textContent!), name);
+    assert.doesNotMatch(container.textContent!, /slow down|prove it/);
+    assert.equal(at("link-retry") !== null, again, name);
+    if (name === "rate") assert.equal((at("link-retry") as HTMLButtonElement).disabled, true);
+    if (name === "offline") {
+      meddle = null;
+      await click(at("link-retry"));
+      await until(() => at("link-sign-in"), "the question after all");
+    }
+    await close();
+  }
+});
+
+test("loaded again, the page holds the link no more and says to open it again", async () => {
+  await open(link(hub.sendLink()));
+  await until(() => at("link-sign-in"), "the question");
+  // The page loaded again: its address and its history entry as they are, its memory gone.
+  const state: unknown = window.history.state;
+  assert.equal(window.location.href, "http://localhost/signin");
+  await close();
+  boot.forgetSignInLink();
+  window.history.replaceState(state, "", "/signin");
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <CloudApp store={new MemoryKeyStore()} keyReadRetryMs={[0]}>
+            <div />
+          </CloudApp>
+        </QueryClientProvider>
+      </I18nextProvider>,
+    ),
+  );
+  await until(() => at("link-lost"), "open it again");
+  assert.equal(heading(), "open the link in the e-mail again");
+  await click(at("link-back"));
+  await until(() => at("signin-help"), "the sign-in page");
+  assert.equal(boot.lostSignInLink(), false, "and it is said once");
+});
+
+test("another link opened in the same tab: the page is about that one", async () => {
+  await open(link(hub.sendLink("first@example.test")));
+  await until(() => at("link-address")?.textContent === "first@example.test", "the first");
+  window.history.replaceState(window.history.state, "", link(hub.sendLink("second@example.test")));
+  await act(async () => boot.captureSignInLink(window.location, window.history));
+  await until(() => at("link-address")?.textContent === "second@example.test", "the second");
+});
+
+test("the token is nowhere but in this page's memory: not on the address, in the history, in either storage, in the key store, or in any request but the two about it", async () => {
+  await someoneElse();
+  const token = hub.sendLink();
+  sent = [];
+  const written: string[] = [];
+  const stores = [localStorage, sessionStorage];
+  const setItem = Object.getPrototypeOf(localStorage).setItem as Storage["setItem"];
+  Object.getPrototypeOf(localStorage).setItem = function (this: Storage, k: string, v: string) {
+    written.push(`${k}=${v}`);
+    return setItem.call(this, k, v);
+  };
+  const logged: string[] = [];
+  const say = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
+  for (const k of Object.keys(say) as (keyof typeof say)[]) console[k] = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+  const addresses: string[] = [];
+  const kept = new MemoryKeyStore();
+  const put: unknown[] = [];
+  const update = kept.update.bind(kept);
+  kept.update = ((read, change) => update(read, (seen) => {
+    const next = change(seen);
+    put.push(next);
+    return next;
+  })) as typeof kept.update;
+  const look = () => {
+    addresses.push(window.location.href, JSON.stringify(window.history.state));
+    return true;
+  };
+  try {
+    await open(link(token), kept);
+    look();
+    await until(() => look() && at("link-sign-in"), "the question");
+    await click(at("link-sign-in"));
+    await until(() => look() && heading() === "add this browser to your account", "waiting to be let in");
+  } finally {
+    Object.assign(console, say);
+    Object.getPrototypeOf(localStorage).setItem = setItem;
+  }
+  assert.ok(put.length > 0 && written.length > 0 && addresses.length > 4, "there is something to look through");
+  const said = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (v instanceof Uint8Array ? [...v] : v)) ?? "";
+  const places: Record<string, string> = {
+    addresses: addresses.join("\n"),
+    "written to storage": written.join("\n"),
+    "in storage": stores.map((s) => Object.entries({ ...s }).join("\n")).join("\n"),
+    "key store": said(put),
+    console: logged.join("\n"),
+    page: container.innerHTML,
+    "other requests": said(sent.filter((r) => r.what !== LOOK && r.what !== REDEEM)),
+  };
+  const secret = token.split(".")[1]!;
+  for (const [where, text] of Object.entries(places)) assert.ok(!text.includes(secret), where);
+  assert.equal(said(sent.filter((r) => r.what === LOOK || r.what === REDEEM)).split(secret).length - 1, 2, "the two that carry it, which shows it would be found");
+  assert.equal(boot.pendingSignInLink(), null, "and forgotten once used");
+});
+
+test("which window signs in is said to everyone, and an app's own window is pointed out before the button", async () => {
+  const { inAppWindow } = await import("../src/features/cloud/sign-in-link.js");
+  const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9";
+  const inApp: [string, string][] = [
+    ["an Android web view", `${ANDROID}; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/141.0.0.0 Mobile Safari/537.36`],
+    ["an iPhone web view", `${IPHONE} Mobile/15E148`],
+    ["an app that names itself", `${IPHONE} Version/18.6 Mobile/15E148 Safari/604.1 MicroMessenger/8.0`],
+  ];
+  const browsers: [string, string][] = [
+    ["Safari", `${IPHONE} Version/18.6 Mobile/15E148 Safari/604.1`],
+    ["Chrome on an iPhone", `${IPHONE} CriOS/141.0.0.0 Mobile/15E148 Safari/604.1`],
+    ["Chrome", `${ANDROID}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36`],
+    ["a Mac's Safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15"],
+  ];
+  for (const [who, ua] of inApp) assert.equal(inAppWindow(ua, false), true, who);
+  for (const [who, ua] of browsers) assert.equal(inAppWindow(ua, false), false, who);
+  assert.equal(inAppWindow(`${IPHONE} Mobile/15E148`, true), false, "Droppen on the home screen is no other app");
+  const was = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const as = (userAgent: string) => Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent, maxTouchPoints: 5, platform: "iPhone", language: "en" } });
+  try {
+    as(browsers[0]![1]);
+    await open(link(hub.sendLink()));
+    await until(() => at("link-sign-in"), "the question");
+    assert.match(at("link-window")!.textContent!, /^This signs in the browser you are looking at: iPhone · Safari\./);
+    assert.equal(at("link-in-app"), null);
+    assert.match(container.textContent!, /press and hold the link/, "a phone is told how to open it elsewhere all the same");
+    assert.equal(at("link-sign-in")!.textContent, "sign in");
+    await close();
+    as(inApp[1]![1]);
+    await open(link(hub.sendLink()));
+    await until(() => at("link-sign-in"), "the question");
+    const text = container.textContent!;
+    assert.ok(text.indexOf(at("link-in-app")!.textContent!) < text.indexOf("sign in here anyway"));
+    assert.equal(at("link-sign-in")!.textContent, "sign in here anyway");
+  } finally {
+    if (was) Object.defineProperty(globalThis, "navigator", was);
+  }
+});

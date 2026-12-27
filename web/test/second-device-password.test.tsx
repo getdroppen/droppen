@@ -293,6 +293,33 @@ test("a password for the phone: the form opens, a passkey proves it is the perso
   await until(() => meStore(account).view?.credentials?.password === true, "what the other pages say of it, read again");
 });
 
+test("the current password asked for and not known: what can be done is said, folded, to a person with no passkey where links are sent, and to nobody else", async () => {
+  const before = globalThis.fetch;
+  let sends = false;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ email_sign_in: sends }), { status: 200 })) as typeof fetch;
+  const form = async (has: { password: boolean; passkeys: number }) => {
+    const { api } = hub(has);
+    await show(<AccountPanel key={`${has.passkeys}-${sends}`} account={accountOn(api)} link={link} onWords={() => undefined} />);
+    await until(() => [...container.querySelectorAll("button")].some((b) => /^(change password|set a password)$/.test(b.textContent!)), "the settings");
+    await click([...container.querySelectorAll("button")].find((b) => /^(change password|set a password)$/.test(b.textContent!))!);
+    await until(() => at("password-form") !== null, "the form, open");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    return at("password-unknown") as HTMLDetailsElement | null;
+  };
+  try {
+    assert.equal(await form({ password: true, passkeys: 0 }), null, "no links: nobody came in by one");
+    sends = true;
+    assert.equal(await form({ password: true, passkeys: 1 }), null, "a passkey changes it");
+    assert.equal(await form({ password: false, passkeys: 1 }), null, "there is none to know");
+    const said = await form({ password: true, passkeys: 0 });
+    assert.equal(said!.open, false);
+    assert.equal(said!.querySelector("summary")!.textContent, "Don't know it?");
+    assert.match(said!.textContent!, /cannot change it yet without the current password or one of your passkeys, and adding a passkey asks for the same\. You can keep signing in with a link/);
+  } finally {
+    globalThis.fetch = before;
+  }
+});
+
 test("a password there already when the form is asked for: straight on to adding the phone, nothing to set", async () => {
   const { api, sent } = hub({ password: true, passkeys: 1 });
   setPasswordThere();

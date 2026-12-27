@@ -79,6 +79,8 @@ export type PreviewScenarioId =
   | "cloud-passkey-only"
   | "cloud-link-done"
   | "cloud-sign-in"
+  | "cloud-email-sign-in"
+  | "cloud-email-sign-in-used"
   | "tour-app"
   | "tour-devices"
   | "tour-phone"
@@ -711,6 +713,22 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "cloud",
     description: "The real sign-in page on a device without the account's passkey; every password is refused until one is set",
     defaultRoute: "/signin",
+    cloud: true,
+  },
+  {
+    id: "cloud-email-sign-in",
+    label: "Cloud · Sign in by e-mail",
+    group: "cloud",
+    description: "The real sign-in page where the hub sends sign-in links, for an account whose password is forgotten; a link's own page is `/signin#t=v1.preview-ok.1.sample`",
+    defaultRoute: "/signin",
+    cloud: true,
+  },
+  {
+    id: "cloud-email-sign-in-used",
+    label: "Cloud · Signed in by e-mail",
+    group: "cloud",
+    description: "A device in the account hears that a link sent by e-mail signed someone in",
+    defaultRoute: "/devices",
     cloud: true,
   },
 
