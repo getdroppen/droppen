@@ -159,7 +159,7 @@ import { ChainAlerts } from "./account/alerts";
 import { type AccountNote, accountBasics } from "./account/basics";
 import { ChainSync } from "./account/chain-sync";
 import { ChainTrust } from "./account/chain-trust";
-import { type Refusal, type SelfRemoval, type Standing } from "./account/devices";
+import { type Refusal, type SelfRemoval, type Standing, turnedAwayBy } from "./account/devices";
 import { HostEnrollment } from "./account/enrollment";
 import { AccountError, notUpgraded } from "./account/errors";
 import { ActivationHold } from "./account/held-back";
@@ -628,6 +628,13 @@ export class CloudAccount {
   /** The hub will not have this device: stop renewing, tell the page. */
   setRefusal(refusal: Refusal): void {
     this.sessionFlow.setRefusal(refusal);
+  }
+
+  /** Whether a request failed (`error`) because the hub will not have this device any more ({@link turnedAwayBy}): the page is told then, and the caller need not ask again. */
+  turnedAway(error: unknown): boolean {
+    const refusal = turnedAwayBy(error);
+    if (refusal) this.setRefusal(refusal);
+    return refusal !== null;
   }
 
   /** Keep the device session fresh while the page is open (renewed shortly before it expires). */

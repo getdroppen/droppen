@@ -241,6 +241,22 @@ test("every other end: why, and the way on", async () => {
   assert.match(container.textContent!, /This phone was not added\. To try again, show a new code there and scan it\./);
 });
 
+test("codes switched off while the check code is up: said there too, and in by an 8-digit code instead", async () => {
+  const { hub, offer, link } = await shown();
+  await open(hub, link);
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  await reaches(offer, "confirm");
+  hub.joins.mode = "off";
+  await reach("off");
+  assert.equal(at("join-check-code"), null);
+  await click(at("join-use-code"));
+  assert.equal(went.signIn, 1);
+  assert.equal(went.app.length, 0);
+  offer.close();
+});
+
 test("offline as it opens: said, and asked again on a click — the code is still there", async () => {
   const { hub, offer, link } = await shown();
   hub.joins.next.set("POST /v1/join-codes/look", "offline");

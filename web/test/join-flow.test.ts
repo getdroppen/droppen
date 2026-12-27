@@ -10,6 +10,7 @@ import type { JoinOffer, JoinOfferDeps } from "../src/lib/hub/join-offer.js";
 import type { JoinPhone } from "../src/lib/hub/join-phone.js";
 import { whoIsHere } from "../src/lib/hub/join-phone.js";
 import { MeStore } from "../src/lib/hub/me.js";
+import { PairingResponder, runCodeInitiator } from "../src/lib/hub/pairing.js";
 import { browserOf, browserStorage, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 import { JoinHub, reaches, scan } from "./fake-join-codes.js";
 
@@ -544,21 +545,84 @@ test("a phone left waiting by a code, and codes switched off since: signing in w
   assert.equal(added.standing, "active");
 });
 
+/** A phone a code registered, its page gone before anybody confirmed it, and the session its browser kept. */
+async function leftWaiting() {
+  const s = await compared();
+  s.phone.stop();
+  const device = s.hub.registrations.at(-1)!;
+  const token = [...s.hub.sessions].find(([, who]) => who.kind === "device" && who.device === device)![0];
+  const kept = { account: s.hub.account, token, expiresMs: Date.now() + 3_600_000, device };
+  const open = (session: typeof kept) => CloudAccount.open(s.hub.api(), session, s.store, { origin: HUB_ORIGIN, ...browserOf(s.store) });
+  return { ...s, kept, open };
+}
+
 test("…and with the session it kept: signed out, said as such, and another code's link starts over", async () => {
-  const { hub, offer, code } = await shown();
-  const store = new MemoryKeyStore();
-  const phone = track(hub.phone(code, store));
-  await phone.look();
-  await phone.join();
-  await reaches(offer, "confirm");
-  const kept = { account: hub.account, token: [...hub.sessions].find(([, who]) => who.kind === "device" && who.device === hub.registrations.at(-1))![0], expiresMs: Date.now() + 60_000, device: hub.registrations.at(-1)! };
-  phone.stop();
+  const { hub, code, store, kept, open } = await leftWaiting();
   hub.joins.mode = "off";
-  const open = (session: typeof kept) => CloudAccount.open(hub.api(), session, store, { origin: HUB_ORIGIN, ...browserOf(store) });
   const account = await open(kept);
   assert.equal(account.refusal, "denied");
   const here = await whoIsHere({ api: hub.api(), store, code, open, wipe: async (a) => a.stopSession(), storage: browserStorage(store), kept });
   assert.equal(here.kind, "nobody", "not stuck on a sign-in that is over");
+});
+
+test("…and with the app open, waiting to be added: turned away once, whichever request hears it, not a pairing to start again", async () => {
+  for (const at of ["GET /v1/mailbox", "POST /v1/pairings", "POST /v1/pairings/messages"]) {
+    const { hub, computer, kept, open } = await leftWaiting();
+    const base = hub.fetch;
+    let asked = 0;
+    hub.fetch = async (input, init) => {
+      const path = new URL(input, "https://hub.test").pathname.replace(/pairings\/[^/]+/, "pairings");
+      // The phone's own: the other device posts its half of the code first.
+      const who = hub.sessions.get(new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "");
+      const its = who?.kind === "device" && who.device === kept.device;
+      if (its) asked++;
+      if (its && `${init?.method ?? "GET"} ${path}` === at) hub.joins.mode = "off";
+      return base(input, init);
+    };
+    const account = await open(kept);
+    assert.equal(account.refusal, null);
+    let told = 0;
+    account.onChange(() => void (account.refusal && told++));
+    const waits = new PairingResponder({
+      api: account.api,
+      token: account.session.token,
+      account: account.account,
+      device: account.deviceId,
+      signPublic: account.keys.signPublic,
+      noise: account.noiseKeys,
+      chain: async () => (await account.sync(), account.chain),
+      storeUserKeys: (keys) => account.storeUserKeys(keys),
+      turnedAway: (error) => account.turnedAway(error),
+      pollMs: 1,
+    });
+    running.push(waits);
+    const kinds: string[] = [];
+    waits.onState((s) => void kinds.push(s.kind));
+    const typed = await waits.startCode().catch(() => null);
+    const over = new AbortController();
+    running.push({ stop: () => over.abort() });
+    if (typed !== null && at.endsWith("messages")) {
+      const pairing = (await computer.api.pairings(computer.session.token)).find((p) => p.device === kept.device)!;
+      void runCodeInitiator({ api: computer.api, token: computer.session.token, account: computer.account, pollMs: 1, signal: over.signal }, pairing, typed).catch(() => undefined);
+    }
+    await until(() => account.refusal !== null || kinds.includes("failed"), `the hub's refusal at ${at}`);
+    await settle(20);
+    assert.equal(account.refusal, "denied", at);
+    assert.ok(!kinds.includes("failed"), `${at}: ${kinds}`);
+    assert.equal(told, 1, at);
+    const before = asked;
+    await settle(20);
+    assert.equal(asked, before, `${at}: it asks no more`);
+    account.stopSession();
+  }
+});
+
+test("an answer that is no word on the device turns nobody away: a 401 (its renewal decides), a shut window, a hub busy or out of reach", async () => {
+  const { kept, open } = await leftWaiting();
+  const account = await open(kept);
+  for (const error of [new HubApiError(401, "unauthorized", ""), new HubApiError(403, "pairing_window_closed", ""), new HubApiError(429, "rate", ""), new HubApiError(503, "unavailable", ""), new TypeError("Failed to fetch")]) assert.equal(account.turnedAway(error), false, String(error));
+  assert.equal(account.refusal, null);
+  account.stopSession();
 });
 
 // ---- the phone and the network
