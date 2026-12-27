@@ -37,7 +37,7 @@ const { Composer } = await import("../src/features/sessions/composer.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
-const { MODEL_FALLBACK } = await import("../src/features/sessions/composer-controls.js");
+const { MODEL_FALLBACK, ModelDriftBadge } = await import("../src/features/sessions/composer-controls.js");
 const { hasVerifiedReplyForModel } = await import("../src/features/sessions/model-continuity.js");
 const { PermissionCardView } = await import("../src/features/sessions/permission-card.js");
 const {
@@ -1677,4 +1677,123 @@ test("hasVerifiedReplyForModel matches only normalized full names (ignoring [1m]
   assert.equal(hasVerifiedReplyForModel(reply("claude-opus-5"), "claude-opus-5-6"), false);
   assert.equal(hasVerifiedReplyForModel(reply("deepseek-v4-flash"), "deepseek-v4"), false);
   assert.equal(hasVerifiedReplyForModel(reply("glm-5"), "opus"), false);
+});
+
+test("ModelDriftBadge stays hidden when a gateway session started with own default replies with glm-5, and warns when started with opus", async (t) => {
+  const cliChoiceGlm5 = { model: "glm-5", effort: "medium", permission: "acceptEdits", at: "2026-12-27T10:01:00Z" } as never;
+  const savedOpusDefault = { claude: { model: "opus", updatedAt: "2026-12-01T00:00:00Z" } } as never;
+
+  for (const [label, sessionRow, expectBadge] of [
+    ["cached own-default start row", { permission: "acceptEdits", model: "" }, false],
+    ["reloaded server row without model", { permission: "acceptEdits" }, false],
+    ["explicitly started with opus", { permission: "acceptEdits", model: "opus" }, true],
+  ] as const) {
+    localStorage.clear();
+    const sent: Sent[] = [];
+    openLocalMachine(
+      makeGatewayDevice(
+        sent,
+        [makeAccount(GATEWAY_A, "Gateway A")],
+        { [GATEWAY_A]: FALLBACK_LIST },
+        GATEWAY_A,
+        { defaults: savedOpusDefault, sessions: { "claude/sess-drift-check": sessionRow as never } },
+      ),
+    );
+    const view = await mountTree(
+      <ModelDriftBadge source="claude" id="sess-drift-check" cliChoice={cliChoiceGlm5} />,
+      { initialEntries: ["/"], queryOptions: { retry: false } },
+    );
+    await flush();
+    await flush();
+    const badge = first((n) => n.nodeName === "BUTTON" && n.getAttribute("data-signal") === "warn");
+    if (expectBadge) {
+      assert.ok(badge, `${label}: shows model downgrade badge`);
+      assert.match(badge!.getAttribute("aria-label") ?? "", /requested opus, actually running glm-5/);
+    } else {
+      assert.equal(badge, undefined, `${label}: must not report false drift against stale default opus`);
+    }
+    await React.act(async () => view.root.unmount());
+  }
+});
+
+test("ACP session started while model list was pending still sends the saved default model and adopts agent-reported model", async (t) => {
+  localStorage.clear();
+  const sent: Sent[] = [];
+  const base = makeGatewayDevice(
+    sent,
+    [makeAccount(GATEWAY_A, "Gateway A")],
+    { [GATEWAY_A]: FALLBACK_LIST },
+    GATEWAY_A,
+    {
+      defaults: { acp: { model: "m2" } } as never,
+      sessions: { "acp/sess-acp-empty-model": { permission: "plan", model: "", updatedAt: "2026-12-27T10:02:00Z" } } as never,
+    },
+  );
+  openLocalMachine({
+    ...base,
+    fetch: async (r: Request) => {
+      const u = new URL(r.url);
+      if (u.pathname === "/api/acp/agents") {
+        return Response.json({
+          agents: [{ id: "agent", name: "Agent" }],
+          presets: [],
+        });
+      }
+      if (u.pathname === "/api/models" && u.searchParams.get("source") === "acp") {
+        return Response.json({
+          source: "cache",
+          models: [
+            { id: "m1", label: "m1", efforts: null, defaultEffort: null },
+            { id: "m2", label: "m2", efforts: null, defaultEffort: null },
+          ],
+          permissions: [{ id: "plan", label: "plan" }],
+          defaultPermission: "plan",
+        });
+      }
+      return base.fetch(r);
+    },
+  } as never);
+
+  const drafts = createDraftStore();
+  const acpDetail0 = makeSessionDetail({
+    summary: { ...makeSessionDetail().summary, source: "acp", id: "sess-acp-empty-model", acpAgent: "agent" },
+    cliChoice: null,
+    items: [],
+  });
+  let setDetail!: (d: FeedState) => void;
+  function AcpHarness() {
+    const [detail, set] = React.useState<FeedState>(acpDetail0);
+    setDetail = set;
+    return <Composer source="acp" id="sess-acp-empty-model" detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+  }
+  const view = await mountTree(<AcpHarness />, { initialEntries: ["/sessions/acp/sess-acp-empty-model"], queryOptions: { retry: false } });
+  t.after(() => view.root.unmount());
+
+  await until("ACP Composer resolves saved default m2 despite empty start model", () => modelTrigger()?.textContent.trim() === "m2");
+  const inputFiber = findInFiber(
+    rootFiberOf(view.root as never),
+    (f) => typeof f.memoizedProps?.onChange === "function" && f.memoizedProps?.value !== undefined && typeof f.memoizedProps?.onKeyDown === "function",
+  );
+  assert.ok(inputFiber);
+  await React.act(async () => {
+    (inputFiber!.memoizedProps!.onChange as (e: { target: { value: string } }) => void)({ target: { value: "follow up" } });
+  });
+  await until("send enabled", () => {
+    const btn = container.querySelector('button[aria-label="send"]') as HTMLButtonElement | null;
+    return btn !== null && !btn.disabled;
+  });
+  await React.act(async () => {
+    (container.querySelector('button[aria-label="send"]') as HTMLButtonElement).click();
+  });
+  await until("ACP follow-up posted", () => sent.some((s) => s.path === "/api/sessions/acp/sess-acp-empty-model/message"));
+  assert.equal(sent.find((s) => s.path === "/api/sessions/acp/sess-acp-empty-model/message")!.body!.model, "m2");
+
+  // Once the ACP agent reports `m1`, Composer adopts `m1` instead of staying on `""` or stale `m2`.
+  await React.act(async () =>
+    setDetail({
+      ...acpDetail0,
+      cliChoice: { model: "m1", effort: null, permission: "plan", at: "2026-12-27T10:01:00Z" } as never,
+    }),
+  );
+  await until("ACP Composer adopts agent-reported m1", () => modelTrigger()?.textContent.trim() === "m1");
 });

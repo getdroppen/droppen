@@ -508,7 +508,7 @@ export function useComposerChoice(
   /** False while the initial account resolution is still loading, so mount does not look like an account switch. */
   accountReady = true,
   /** Existing session transcript context for stateless fallback-hint suppression. */
-  sessionReplies?: Omit<SessionReplyContext, "hasDrift">,
+  sessionReplies?: SessionReplyContext,
 ) {
   const api = useApi();
   const machine = useMachine();
@@ -628,8 +628,8 @@ export function useComposerChoice(
   const cliIsFresher = !!cliChoice?.at && (!entry?.updatedAt || cliChoice.at > entry.updatedAt);
   const pick = (field: "model" | "effort"): string | undefined => {
     const actual = cliChoice?.[field] ?? null;
-    if (actual && (cliIsFresher || entry?.[field] === undefined)) return actual;
-    return entry?.[field] ?? sourceDefault?.[field];
+    if (actual && (cliIsFresher || !entry?.[field])) return actual;
+    return entry?.[field] || sourceDefault?.[field];
   };
 
   // Codex has one config root and no account to pick, so its key stays
@@ -975,7 +975,7 @@ export function ModelDriftBadge({
   // The session's own pick when it has one, else the per-source default this
   // session would have been started with. Taken as a whole entry so the model
   // and the stamp that dates it always come from the same place.
-  const stored = entry?.model ? entry : prefs?.defaults[source];
+  const stored = entry ?? prefs?.defaults[source];
   const requested = judgeableRequest(stored?.model, stored?.updatedAt, cliChoice?.at);
   const observed = cliChoice?.model ?? null;
   if (!modelDrift(requested, observed)) return null;
