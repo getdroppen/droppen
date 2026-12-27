@@ -207,7 +207,8 @@ export function ProductTour({ screens }: { screens: readonly TourScreen[] }) {
   const [held, setHeld] = useState(false);
   const reduced = usePrefersReducedMotion();
   const [away, setAway] = useState(false);
-  const [inViewRef, inView] = useIntersectionObserver({ threshold: 0.35 });
+  // With less than half of it on screen, as when the page has just opened, nobody is looking at it yet.
+  const [inViewRef, inView] = useIntersectionObserver({ threshold: 0.5 });
   const index = Math.max(
     0,
     screens.findIndex((screen) => screen.value === value),
