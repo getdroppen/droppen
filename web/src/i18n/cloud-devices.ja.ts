@@ -909,7 +909,6 @@ export const cloudDevicesJa: Record<string, string> = {
 
   // First-run clarity: plan notices, local password hint, singular counts (`devices.tsx`, `plan.tsx`, `ui.tsx`)
   "1 device": "1 台のデバイス",
-  "1 needs you": "1 件の対応待ち",
   "Device limit reached (1 device): first remove an old device in my devices, on a device already in the account":
     "デバイス数が上限（1 台）に達しています：まず既存のデバイスの「マイデバイス」で古いデバイスを 1 台削除してください",
   "transfer": "転送量",

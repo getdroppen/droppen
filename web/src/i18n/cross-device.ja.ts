@@ -45,5 +45,6 @@ export const crossDeviceJa: Record<string, string> = {
   "{{n}} sessions are working": "{{n}} 件のセッションが作業中",
   "as of {{time}}": "{{time}} 時点",
   "every device": "すべてのデバイス",
+  "1 needs you": "対応待ち 1 件",
   "{{n}} need you": "対応待ち {{n}} 件",
 };

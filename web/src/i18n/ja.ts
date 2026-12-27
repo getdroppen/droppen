@@ -1933,6 +1933,5 @@ export const ja: Record<string, string> = {
     "{{name}} を削除しますか？1 件のセッションは引き続き閲覧できますが、再び送信するには同じ ID のエージェントが必要です。",
   "1 model unpriced": "価格未設定のモデル 1 件",
   "1 hour": "1 時間",
-  "1 needs you": "対応待ち 1 件",
   "1 notice — open {{name}} to read it": "お知らせ 1 件 · 「{{name}}」を開いて確認",
 };

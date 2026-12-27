@@ -906,7 +906,6 @@ export const cloudDevicesZhTW: Record<string, string> = {
 
   // First-run clarity: plan notices, local password hint, singular counts (`devices.tsx`, `plan.tsx`, `ui.tsx`)
   "1 device": "1 台裝置",
-  "1 needs you": "1 件需要你",
   "Device limit reached (1 device): first remove an old device in my devices, on a device already in the account":
     "裝置已達上限（1 台）：先在已有裝置的「我的裝置」裡移除一台舊裝置",
   "transfer": "流量",

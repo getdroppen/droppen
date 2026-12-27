@@ -45,5 +45,6 @@ export const crossDeviceZhTW: Record<string, string> = {
   "{{n}} sessions are working": "{{n}} 個工作階段在工作",
   "as of {{time}}": "截至 {{time}}",
   "every device": "全部裝置",
+  "1 needs you": "1 件需要你",
   "{{n}} need you": "{{n}} 件需要你",
 };

@@ -1928,6 +1928,5 @@ export const zhCN: Record<string, string> = {
     "删除 {{name}}？它的 1 个会话仍可查看；要继续发消息，需重新添加同 ID 的智能体。",
   "1 model unpriced": "1 个模型暂无定价",
   "1 hour": "1 小时",
-  "1 needs you": "1 件需要你",
   "1 notice — open {{name}} to read it": "1 条提醒 · 打开「{{name}}」查看",
 };
