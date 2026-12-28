@@ -394,11 +394,30 @@ export function MessageRenderingSection() {
   );
 }
 
+export type PushUnsupportedKind = "ios-tab" | "generic";
+
+/**
+ * Which explanation to show under Push notifications when Web Push is
+ * unavailable. iOS only exposes `PushManager` to an app opened from the home
+ * screen on a secure context, so a regular iPhone/iPad tab on https (or
+ * localhost) gets the home-screen recipe; an insecure page (such as LAN or
+ * Tailscale http) or any other unsupported browser gets the generic note.
+ */
+export function pushUnsupportedKind(
+  state: PushState | "loading",
+  env: { ios: boolean; standalone: boolean; secure: boolean },
+): PushUnsupportedKind | null {
+  if (state !== "unsupported") return null;
+  return env.ios && !env.standalone && env.secure ? "ios-tab" : "generic";
+}
+
 /**
  * Web Push opt-in. The subscription belongs to this browser, not the account,
  * so the switch only ever speaks for the device it is being tapped on.
+ *
+ * Exported for the render tests (`test/notifications-push-wording.test.tsx`).
  */
-function NotificationsSection() {
+export function NotificationsSection() {
   const machine = useMachine();
   const { t } = useTranslation();
   const [state, setState] = useState<PushState | "loading">("loading");
@@ -429,6 +448,12 @@ function NotificationsSection() {
     }
   };
 
+  const unsupportedKind = pushUnsupportedKind(state, {
+    ios: isIos(),
+    standalone: isStandalone(),
+    secure: Boolean(window.isSecureContext),
+  });
+
   return (
     <SettingsSection title={t("notifications")}>
       <SettingRow
@@ -441,9 +466,18 @@ function NotificationsSection() {
                 {t("Blocked for this site — re-allow notifications in the browser's site settings.")}
               </SettingsNote>
             )}
-            {state === "unsupported" && (
+            {unsupportedKind === "ios-tab" && (
               <SettingsNote tone="muted" mono={false} className="mt-0.5 block">
-                {t("Unavailable here: push needs a service worker, which means a production build over https (or localhost).")}
+                {t(
+                  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”. Open Droppen from there (you may have to sign in again), then turn on push notifications in Settings.",
+                )}
+              </SettingsNote>
+            )}
+            {unsupportedKind === "generic" && (
+              <SettingsNote tone="muted" mono={false} className="mt-0.5 block">
+                {t(
+                  "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.",
+                )}
               </SettingsNote>
             )}
             {error !== "" && (
