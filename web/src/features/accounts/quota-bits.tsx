@@ -246,10 +246,10 @@ function AccountQuotaWindowRow({
       className="col-span-full grid min-w-0 grid-cols-subgrid items-center gap-y-0.5 font-mono text-2xs leading-4"
     >
       <div className="min-w-0">
+        {item.model && <span className="sr-only">{item.model} </span>}
         <span data-quota-label="" className="inline-block max-w-full break-words align-top text-faint">
           {item.label}
         </span>
-        {item.model && <span className="sr-only"> ({item.model})</span>}
       </div>
       <span data-signal="quota" className="block h-[3px] w-10 shrink-0 overflow-hidden bg-border">
         <span

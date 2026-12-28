@@ -375,7 +375,7 @@ test("AccountQuotaBars groups Antigravity models, preserves order, accessibility
   assert.match(gem5, /data-quota-reset=""/, "Gemini 5h renders visible reset element");
   assert.ok(visibleText(gem5).includes(expectedFive), `expected visible text "${expectedFive}" in "${visibleText(gem5)}"`);
   assert.match(gem5, /title="5h \(Gemini\): 52% left · /, "hover tooltip is preserved");
-  assert.match(gem5, /class="sr-only"> \(Gemini\)<\/span>/, "screen readers hear the model name on each bar");
+  assert.match(gem5, /class="sr-only">Gemini <\/span><span data-quota-label=""[^>]*>5h<\/span>/, "screen readers hear model before period on each bar");
 
   const gemW = byLabel.get("weekly (Gemini)")!;
   assert.match(gemW, /data-quota-reset=""/, "Gemini weekly renders visible reset element");
