@@ -63,9 +63,10 @@ how to check them.
   added before you have compared the check code on both screens and confirmed
   it. That last step is yours alone: anyone else who scans the code while it
   works sees your e-mail address and, if they join with it before you do, your
-  account's list of devices until you turn them away, or for about a day if you
-  do nothing. They see no session, and nobody is added unless you confirm that
-  the check codes match. A code works once, within 5 minutes. The phone's page
+  account (such as its plan and recent changes to how you sign in) and its list
+  of devices until you turn them away, or for about a day if you do nothing.
+  They see no session, and nobody is added unless you confirm that the check
+  codes match. A code works once, within 5 minutes. The phone's page
   takes it off the address as it opens, but the browser may have noted the
   address as it was opened in its own history ([passkeys.md](passkeys.md),
   §3.11, in Chinese).

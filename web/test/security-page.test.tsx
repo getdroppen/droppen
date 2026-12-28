@@ -198,7 +198,7 @@ test("only what ships is described as live: the renewal is in testing, a passkey
   assert.doesNotMatch(words, /will be published|available on request|until the repository is public/i);
   assert.ok(words.includes("Internal security reviews only; no external audit yet."));
   assert.ok(words.includes("A device you already have can show a QR code for your phone's camera."));
-  assert.ok(words.includes("Anyone else who scans it while it works sees your e-mail address and, if they join with it before you do, your account's list of devices until you turn them away, or for about a day if you do nothing."));
+  assert.ok(words.includes("Anyone else who scans it while it works sees your e-mail address and, if they join with it before you do, your account (such as its plan and recent changes to how you sign in) and its list of devices until you turn them away, or for about a day if you do nothing."));
   assert.ok(words.includes("A link sent by e-mail signs in the same way, for whoever forgot the password (Hub)"));
   assert.ok(words.includes("A browser that signed in and is still waiting for confirmation can see your account and its list of devices for about a day before the unconfirmed registration expires (Hub), but sees no session."));
   assert.ok(words.includes("Signing in alone opens no session in a new browser."));
