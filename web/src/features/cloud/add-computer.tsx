@@ -219,7 +219,9 @@ function AddMachineRound({
           if (late) return setState({ kind: "syncUncertain", machine: inflight.machine });
         }
         // Sync the chain before reusing a code so a device whose earlier append reply was lost is recognized and handed its key.
+        if (cached && !inflight) setState({ kind: "waiting", code: cached.code, deadline: cached.deadline });
         if (cached) await bounded(account.sync?.(), waitMs, abort.signal);
+        let mine = cached?.code ?? null;
         if (abort.signal.aborted) return;
         const added = await addHostByCode(account, {
           // Read again as it is signed: on a v3 chain the hub must take v3 entries (it gates a new host).
@@ -289,6 +291,7 @@ function AddMachineRound({
               }
             : undefined,
           onCode: (code, expiresMs) => {
+            mine = code;
             const deadline = cached ? cached.deadline : codeDeadline(Date.now(), expiresMs);
             if (!cached && (!abort.signal.aborted || getCachedEnrollCode(cacheKey, Date.now()) === null)) {
               rememberEnrollCode(cacheKey, code, deadline, account.life?.signal);
@@ -303,7 +306,12 @@ function AddMachineRound({
           },
           signal: abort.signal,
         });
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted) {
+          const held = getCachedEnrollCode(cacheKey);
+          const secret = mine?.secret;
+          if (held && secret && held.code.secret.every((b, i) => b === secret[i])) clearCachedEnrollCode();
+          return;
+        }
         clearCachedEnrollCode();
         setState({ kind: "done", machine: added.machine, via: added.result, first: before === 0 });
         // Its usage and copy from now on.

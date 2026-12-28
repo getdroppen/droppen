@@ -462,6 +462,62 @@ test("hung in-flight commit and hung reject sync time out to the uncertain scree
   assert.ok(container.querySelector('[data-testid="enroll-new-code"]'));
 });
 
+test("returning with an unused code shows the code immediately even while chain sync hangs", async () => {
+  const { hub, account } = await realHubAccount();
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "first code shown");
+  const first = shownCode();
+  await leave();
+
+  hub.gate = async (req: string) => {
+    if (req.startsWith("GET /v1/chain")) await new Promise(() => undefined);
+  };
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() === first, "cached code shown immediately while chain sync hangs", 800);
+  assert.ok(container.querySelector('[data-testid="enroll-new-code"]'), "new-code button is available immediately");
+});
+
+test("device added in background after leaving clears its own cached code so removing it and returning issues a fresh code", async () => {
+  const { hub, account, issued, prove } = await realHubAccount();
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "first code shown");
+  const first = shownCode();
+
+  let releaseChain!: () => void;
+  const heldChain = new Promise<void>((r) => { releaseChain = r; });
+  let atChain = false;
+  hub.gate = async (req: string) => {
+    if (req.startsWith("POST /v1/chain") && !atChain) {
+      atChain = true;
+      await heldChain;
+    }
+  };
+  await prove(issued[0]!, "m-bg-removed");
+  await until(() => atChain, "chain write in flight");
+  await leave();
+
+  // Let the background write and handover finish while away.
+  releaseChain();
+  const key = { account: account.account, deviceId: account.deviceId, origin: ORIGIN };
+  await until(() => account.chain?.machine("m-bg-removed") !== undefined && getCachedEnrollCode(key) === null, "background completion cleared its own cached code", 3_000);
+
+  // Remove the device from the account, then return to AddMachine: must issue a fresh code instead of asking about the removed device.
+  const courier = {
+    waitOnline: async () => false,
+    postInChannel: async () => { throw new Error("offline"); },
+    mail: async () => undefined,
+  };
+  await account.removeDevice("m-bg-removed", () => courier);
+  assert.equal(account.chain?.machine("m-bg-removed"), undefined, "device removed from chain");
+
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null && shownCode() !== first, "fresh code issued after removed background device");
+  assert.equal(container.querySelector('[data-testid="enroll-confirm-away-panel"]'), null, "never asks about already-removed device");
+  assert.equal(issued.length, 2, "issued a second code");
+});
+
 test("returning with a reused code syncs the chain first so a lost chain-append reply finishes key handover cleanly without an internal error", async () => {
   const { hub, account, issued, prove } = await realHubAccount();
   const link = fakeLink();
@@ -531,7 +587,41 @@ test("a late-finishing earlier round does not clear a newer round's cached code,
   assert.equal(shownCode(), second, "returning still reuses round 2's code instead of issuing a third");
   assert.equal(issued.length, 2, "only two codes issued");
 
-  // 2. trackEnrollCommit with a rejecting promise must not trigger an unhandledRejection.
+  // 2. Late key step after round 1 already left must not clear round 2's cached code either.
+  await leave();
+  clearCachedEnrollCode();
+  let call2 = 0;
+  let resolveComplete2!: (m: { id: string }) => void;
+  let releaseHandOver2!: () => void;
+  const handOver2Held = new Promise<void>((r) => { releaseHandOver2 = r; });
+  const lateKey = fakeAccount({
+    accountId: "a-late-key-step",
+    completeEnrollment: (_code, signal) => {
+      if (++call2 === 1) return new Promise((r) => { resolveComplete2 = r; });
+      return new Promise((_r, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
+    },
+    handOverMachineKey: async () => {
+      await handOver2Held;
+      return { mkEpoch: 1, result: { via: "channel" } };
+    },
+  });
+  await mount(<AddMachine account={lateKey.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "first code shown for late key step");
+  await leave();
+  clearCachedEnrollCode();
+  await mount(<AddMachine account={lateKey.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "second code shown for late key step");
+  const secondKeyCode = shownCode();
+  await act(async () => resolveComplete2({ id: "m-late-key" }));
+  await act(async () => sleep(60));
+  const lateKeyCache = { account: lateKey.account.account, deviceId: lateKey.account.deviceId, origin: ORIGIN };
+  assert.ok(getCachedEnrollCode(lateKeyCache), "round 2 cached code survived round 1 entering key step after abort");
+  releaseHandOver2();
+  await act(async () => sleep(60));
+  assert.ok(getCachedEnrollCode(lateKeyCache), "round 2 cached code survived round 1 finishing after abort");
+  assert.equal(shownCode(), secondKeyCode);
+
+  // 3. trackEnrollCommit with a rejecting promise must not trigger an unhandledRejection.
   const unhandled: unknown[] = [];
   const onUnhandled = (err: unknown) => { unhandled.push(err); };
   process.on("unhandledRejection", onUnhandled);
