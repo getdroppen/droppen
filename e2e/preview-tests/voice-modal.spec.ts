@@ -79,12 +79,15 @@ test("the microphone opens the modal and records; Enter stops, and the transcrip
   await expect(stop).toBeFocused();
   expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
-  // The waveform takes in what the microphone hears, and its canvas moves frame by frame.
+  // The waveform takes in what the microphone hears, and its canvas moves as new frames are painted.
   const waveform = modal(page).locator("[data-voice-waveform]");
   await expect.poll(async () => Number(await waveform.getAttribute("data-bars"))).toBeGreaterThan(10);
   const before = await painted(page);
-  await page.waitForTimeout(200);
-  expect(await painted(page)).not.toBe(before);
+  await expect
+    .poll(async () => (await painted(page)) !== before, {
+      message: "expected the waveform canvas to paint a new frame while recording",
+    })
+    .toBe(true);
   await expect(modal(page).locator("[data-voice-clock]")).toContainText(/^0:0[1-9] \/ 2:00$/);
 
   await page.keyboard.press("Enter");

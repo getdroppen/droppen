@@ -378,7 +378,18 @@ function registerMobileTouchTests(): void {
     await textarea(page).tap();
     await textarea(page).fill("saved mobile draft");
     await expect(composer(page)).not.toHaveAttribute("data-composer-collapsed", "");
-    await page.waitForTimeout(350);
+    // Wait for the debounced draft write to land in storage before leaving the session.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() =>
+            Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i)!) ?? "").some((value) =>
+              value.includes("saved mobile draft"),
+            ),
+          ),
+        { message: "expected the typed draft to persist to localStorage" },
+      )
+      .toBe(true);
 
     // Go back to the session list and open a different (empty) session -> starts collapsed.
     const firstUrl = page.url();
