@@ -392,7 +392,7 @@ export function AccountRow({
               windows={accountQuota?.windows}
               updatedAt={accountQuota?.updatedAt}
               dimmed={usage === "login_expired" && notice !== "login_expired_idle"}
-              className="mt-1.5"
+              className="mt-1.5 @min-[44rem]/list:pr-2"
             />
           )}
           {hasUsageLine && (

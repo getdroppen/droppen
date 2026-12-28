@@ -708,6 +708,224 @@ export function createQuotaAlertsData(clock: Clock = createClock()): {
   return { accounts, quota, limitEvents: createFullAccountLimitEvents(clock) };
 }
 
+/**
+ * Accounts list covering narrow-column quota bar layout cases:
+ * - Claude Code `weekly` + `weekly (Fable)` with a >=7d long reset date
+ * - Antigravity 4 windows all with reset times (including long dates, 0% and 100%)
+ * - Single-window account at 100% with long reset date
+ * - Antigravity 4 windows with mixed reset times (null + dated)
+ * - Stale reading (3d old, dimmed) with low remaining % (8% danger, 25% warn)
+ * - Codex local single-window account with long reset date
+ */
+export function createQuotaLayoutData(clock: Clock = createClock()): {
+  accounts: AccountList;
+  quota: Quota;
+  limitEvents: AccountLimitEventList;
+} {
+  const fresh = clock.minutesAgo(2);
+  const stale = clock.daysAgo(3);
+  const accounts: AccountList = {
+    accounts: [
+      {
+        id: "acct-claude-fable",
+        label: "Work Pro",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.primaryEmail,
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(40),
+        updatedAt: fresh,
+      },
+      {
+        id: "acct-agy-full",
+        label: "Antigravity Primary",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(14),
+        updatedAt: fresh,
+      },
+      {
+        id: "acct-claude-single",
+        label: "Team Shared",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.teamEmail,
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(30),
+        updatedAt: fresh,
+      },
+      {
+        id: "acct-agy-partial",
+        label: "Antigravity Spare",
+        provider: "agy",
+        kind: "native_login",
+        rotation: true,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(10),
+        updatedAt: fresh,
+      },
+      {
+        id: "acct-claude-stale",
+        label: "Archive Account",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.backupEmail,
+        rotation: false,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(60),
+        updatedAt: stale,
+      },
+      {
+        id: "acct-codex-local",
+        label: "Codex Local",
+        provider: "codex",
+        kind: "local",
+        rotation: false,
+        usageEnabled: true,
+        rest: [],
+        createdAt: clock.daysAgo(20),
+        updatedAt: fresh,
+      },
+    ],
+    defaultAccountId: "acct-claude-fable",
+    defaultCodexAccountId: "acct-codex-local",
+    defaultAgyAccountId: "acct-agy-full",
+    local: {
+      claude: { state: "signed_in", rest: [], isDefault: false },
+      codex: { state: "signed_in", rest: [], isDefault: true },
+      agy: { state: "signed_in", rest: [], isDefault: false },
+    },
+  };
+
+  const quota: Quota = {
+    claude: {
+      plan: "Pro",
+      tier: "default",
+      source: "session",
+      updatedAt: fresh,
+      windows: [
+        { label: "weekly", usedPercent: 9, remainingPercent: 91, resetsAt: clock.hoursFromNow(5 * 24 + 4), windowMinutes: 10_080 },
+        { label: "weekly (Fable)", usedPercent: 2, remainingPercent: 98, resetsAt: clock.hoursFromNow(8 * 24 + 4), windowMinutes: 10_080 },
+      ],
+    },
+    codex: {
+      blocked: false,
+      plan: "pro",
+      source: "app_server",
+      updatedAt: fresh,
+      windows: [
+        { label: "weekly", usedPercent: 7, remainingPercent: 93, resetsAt: clock.hoursFromNow(8 * 24 + 6), windowMinutes: 10_080 },
+      ],
+    },
+    agy: {
+      source: "probe",
+      updatedAt: fresh,
+      windows: [
+        { label: "5h (Claude & GPT)", usedPercent: 0, remainingPercent: 100, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+        { label: "5h (Gemini)", usedPercent: 16, remainingPercent: 84, resetsAt: clock.hoursFromNow(2), windowMinutes: 300 },
+        { label: "weekly (Claude & GPT)", usedPercent: 100, remainingPercent: 0, resetsAt: clock.hoursFromNow(8 * 24 + 3), windowMinutes: 10_080 },
+        { label: "weekly (Gemini)", usedPercent: 72, remainingPercent: 28, resetsAt: clock.hoursFromNow(8 * 24 + 5), windowMinutes: 10_080 },
+      ],
+    },
+    accounts: [
+      {
+        id: "acct-claude-fable",
+        label: "Work Pro",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.primaryEmail,
+        usageEnabled: true,
+        source: "session",
+        updatedAt: fresh,
+        windows: [
+          { label: "weekly", usedPercent: 9, remainingPercent: 91, resetsAt: clock.hoursFromNow(5 * 24 + 4), windowMinutes: 10_080 },
+          { label: "weekly (Fable)", usedPercent: 2, remainingPercent: 98, resetsAt: clock.hoursFromNow(8 * 24 + 4), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-agy-full",
+        label: "Antigravity Primary",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: fresh,
+        windows: [
+          { label: "5h (Claude & GPT)", usedPercent: 0, remainingPercent: 100, resetsAt: clock.hoursFromNow(4), windowMinutes: 300 },
+          { label: "5h (Gemini)", usedPercent: 16, remainingPercent: 84, resetsAt: clock.hoursFromNow(2), windowMinutes: 300 },
+          { label: "weekly (Claude & GPT)", usedPercent: 100, remainingPercent: 0, resetsAt: clock.hoursFromNow(8 * 24 + 3), windowMinutes: 10_080 },
+          { label: "weekly (Gemini)", usedPercent: 72, remainingPercent: 28, resetsAt: clock.hoursFromNow(8 * 24 + 5), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-claude-single",
+        label: "Team Shared",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.teamEmail,
+        usageEnabled: true,
+        source: "session",
+        updatedAt: fresh,
+        windows: [
+          { label: "weekly (Fable)", usedPercent: 0, remainingPercent: 100, resetsAt: clock.hoursFromNow(8 * 24 + 1), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-agy-partial",
+        label: "Antigravity Spare",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: fresh,
+        windows: [
+          { label: "5h (Claude & GPT)", usedPercent: 0, remainingPercent: 100, resetsAt: null, windowMinutes: 300 },
+          { label: "5h (Gemini)", usedPercent: 48, remainingPercent: 52, resetsAt: clock.hoursFromNow(3), windowMinutes: 300 },
+          { label: "weekly (Claude & GPT)", usedPercent: 0, remainingPercent: 100, resetsAt: null, windowMinutes: 10_080 },
+          { label: "weekly (Gemini)", usedPercent: 68, remainingPercent: 32, resetsAt: clock.hoursFromNow(8 * 24 + 2), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-claude-stale",
+        label: "Archive Account",
+        provider: "claude",
+        kind: "oauth_token",
+        email: SYNTHETIC_USER.backupEmail,
+        usageEnabled: true,
+        source: "probe",
+        updatedAt: stale,
+        windows: [
+          { label: "5h", usedPercent: 92, remainingPercent: 8, resetsAt: clock.hoursFromNow(2), windowMinutes: 300 },
+          { label: "weekly", usedPercent: 75, remainingPercent: 25, resetsAt: clock.hoursFromNow(5 * 24 + 2), windowMinutes: 10_080 },
+        ],
+      },
+      {
+        id: "acct-codex-local",
+        label: "Codex Local",
+        provider: "codex",
+        kind: "local",
+        plan: "pro",
+        usageEnabled: true,
+        updatedAt: fresh,
+        windows: [
+          { label: "weekly", usedPercent: 7, remainingPercent: 93, resetsAt: clock.hoursFromNow(8 * 24 + 6), windowMinutes: 10_080 },
+        ],
+      },
+    ],
+  };
+
+  return { accounts, quota, limitEvents: { events: [] } };
+}
+
 export function createFullAuthSessions(clock: Clock = createClock()): AuthSessionList {
   return {
     sessions: [
