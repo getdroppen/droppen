@@ -33,8 +33,6 @@ const PHONE = {
   hasTouch: true,
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1",
 };
-/** The bar at the top of my.droppen.app on a phone stays while the page scrolls under it. */
-const PHONE_BAR = 56;
 const MAC_APP = "http://localhost";
 const CLOUD = "https://my.droppen.app";
 
@@ -90,16 +88,7 @@ const SHOTS = {
     pose: (page) => page.locator(".xterm-rows").waitFor(),
   },
   "cloud-devices": { device: DESKTOP, origin: CLOUD, query: "scenario=tour-devices", size: [2000, 1250], pose: (page) => page.getByTestId("needs-you-ledger").waitFor() },
-  "phone-needs-you": {
-    device: PHONE,
-    origin: CLOUD,
-    query: "scenario=tour-phone",
-    size: [640, 1386],
-    async pose(page) {
-      // The devices that run AI under the bar, and the list of what needs you whole under the devices.
-      await scroll(page.getByTestId("devices-section").getByText("Linux server", { exact: true }), PHONE_BAR + 28);
-    },
-  },
+  "phone-needs-you": { device: PHONE, origin: CLOUD, query: "scenario=tour-phone", size: [640, 1386], pose: (page) => page.getByTestId("needs-you-ledger").waitFor() },
   "phone-session": {
     device: PHONE,
     origin: CLOUD,
