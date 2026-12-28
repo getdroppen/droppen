@@ -116,33 +116,30 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    with the AppImages, and `publish-release.sh --dry-run --desktop-linux`.
    A maintainer that is not a contact is a warning there, not a stop. The box is
    refused on a run that publishes: a release's notes decide.
-3. **Tag** the merged commit and push the tag. First, **the macOS checks
-   must be green**. `web-reproducible-macos` and the full `fs-guard-macos`
-   run in `.github/workflows/macos-nightly.yml`, not on every pull request or
-   push. Once the version bump has merged, start a run on main yourself, at
-   an hour when macOS runners are free, and tag only after it has passed:
+3. **Tag** the merged commit and push the tag. The release itself runs the
+   checks that need a Mac (`.github/scripts/mac-checks.sh`): that the web app
+   builds to the same bytes there, `install.sh`'s launchd service, and the
+   tests of what only macOS has. If one does not pass, it stops before
+   anything is signed. No schedule and no pull request runs them, so what has
+   broken only on macOS since the last release shows here, when the tag is
+   already pushed. To know before, which is optional, run them on the commit
+   you are about to tag, and tag it once they have passed:
 
    ```sh
-   gh workflow run macos-nightly.yml --ref main   # prints the run's URL
+   gh workflow run macos-checks.yml --ref main   # prints the run's URL
    gh run watch <run-id> --exit-status
    ```
 
-   The run's commit (`gh run view <run-id> --json headSha`) should be the one
-   you tag. Hosted macOS runners are scarce: a job left waiting for one for
-   about 15 minutes is cancelled by GitHub, which says nothing about the
-   checks. Start releases, dry runs, and manual `macos-nightly` runs during
-   00:00–07:00 UTC, which has had the lowest cancellation rate (virtually zero
-   before late December 2026, and still lower than 08:00–23:59 UTC during
-   capacity tight spots). If a release or pre-release job is cancelled for
-   runner capacity, wait at least 20 minutes before starting a re-run; if a
-   check fails, fix main before tagging.
+   That is one Mac for about 20 minutes; `-f check=web-reproducible`,
+   `install-launchd` or `fs-guard` runs one of them.
 
-   The workflow also has a daily schedule (18:37 UTC in the file, shifted
-   earlier because GitHub starts this repository's scheduled runs 6–7 hours
-   late, so most runs land in 00:00–07:00 UTC). Its latest result
-   (`gh run list --workflow macos-nightly.yml --branch main --event schedule
-   --limit 1`) is a hint at most, not a substitute for the run above. Once
-   that run is green, tag:
+   Hosted macOS runners are scarce: a job left waiting for one for about 15
+   minutes is cancelled by GitHub, which says nothing about the checks. Start
+   releases, dry runs and `macos-checks` runs during 00:00–07:00 UTC, which
+   has had the lowest cancellation rate (virtually zero before late December
+   2026, and still lower than 08:00–23:59 UTC during capacity tight spots). If
+   a release or pre-release job is cancelled for runner capacity, wait at
+   least 20 minutes before starting a re-run.
 
    ```sh
    git tag -a vX.Y.Z <commit> -m "Droppen vX.Y.Z"
@@ -173,8 +170,13 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    `publish` job's summary lists every file with its sha256.
 
 **When it fails.** Before publishing nothing is written: fix the cause and
-*Re-run failed jobs* (or, for a fix in the source, a new version). If
-publishing failed after the draft was created, the draft stays (invisible):
+*Re-run failed jobs* (or, for a fix in the source, a new version). A red
+`mac-checks` means that a check failed on macOS: the red step in `mac-build
+(aarch64)` says which, and what it was doing. Re-run the failed jobs only for
+a fault of the network or the runner: that takes one Mac and runs again only
+the checks that did not pass, on the same source and artifacts; nothing is
+built again. A `mac-build` or `mac-checks` that was cancelled without a single
+step got no Mac, and has checked nothing. If publishing failed after the draft was created, the draft stays (invisible):
 look at it, delete it (`gh release delete vX.Y.Z --repo getdroppen/droppen`;
 the tag stays), and re-run the `release` job (it asks for the approval
 again, and signs again). A published release is never changed.
@@ -249,12 +251,13 @@ request to a branch other than main is refused too.
 
 | job | runner | holds | what |
 |---|---|---|---|
-| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit (`.github/scripts/release-web-macos.sh`): a failure stops a release, or GitHub not answering; no verdict is a warning to the approver |
+| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's) |
 | `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
 | `tools` | Linux | nothing | cargo-about and tauri-cli, and llvm-lipo in an artifact of its own, for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
 | `signer` | Linux | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources as WebAssembly, for the `release` job; `sign.test.sh` holds it to the native program: the updater accepts both signatures of one file, with one key |
 | `manifest-tool` | Linux | nothing | `droppen-update-manifest` (`desktop/core`), built from this repository's locked sources, for `verify`; apart from `signer`, so that none of its dependencies' build scripts runs beside the program that meets the updater key |
-| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, the updater's signer tried as `release` will run it, with a public test key (`desktop/update-signer/sign.test.sh`, on the aarch64 one), and `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG) |
+| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, the updater's signer tried as `release` will run it, with a public test key (`desktop/update-signer/sign.test.sh`, on the aarch64 one), and `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG); last, after its last upload, on the aarch64 one, the checks only a Mac can make (`.github/scripts/mac-checks.sh`), whose failure leaves this job and its artifacts as they are |
+| `mac-checks` | Linux; macOS only when a failure is run again | nothing | whether those checks passed (`.github/scripts/mac-checks-verdict.sh`): only three successes do, and without them `release` does not start. On a re-run after a failure, the checks that did not pass, again, on one Mac, on this run's source and artifacts |
 | `server-linux` | Linux ×2 | nothing | the server for x86_64 and aarch64 (glibc 2.28): `scripts/build-linux-in-container.sh` in the image `scripts/build-linux.sh` pins |
 | `notices` | Linux | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app): cargo-about reads the locked dependency graph for the targets it is given, not the binaries, so any machine writes the same file |
 | `stage` | Linux | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices --no-macos-smoke --no-linux-smoke` with `web`'s builds (not built again here) and `notices`' file: the universal binary (`llvm-lipo`), whose slices must be the two servers `mac-build` started, byte for byte; the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
@@ -273,7 +276,9 @@ runs on a Mac only when it has to:
 
 - **Compiling for macOS** links against Apple's SDK, which is licensed for use
   on Macs. `mac-build` does it, one job per architecture; each also starts
-  its server, which only a Mac can.
+  its server, which only a Mac can. The aarch64 one then runs the checks that
+  need macOS itself, on the machine it has already: a job of their own would be
+  one more Mac to wait for.
 - **Signing, notarising, stapling, and asking Gatekeeper** use Apple's tools.
   `release` does all of it, and holds the secrets, so none of them is ever on
   another machine.
@@ -310,14 +315,18 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   Gatekeeper accept it. `scripts/publish-release.sh` does this, and refuses a
   release without the attestation (one made by hand): on a Mac, by hand, it
   can still be carried from, where stapler checks the DMG.
-- That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
-  `web-reproducible-macos`, which compares every file of both web builds. Run
-  it on the commit before the tag ([Cutting a release](#cutting-a-release)).
-  `meta` looks up what it said of the commit, for any release but an RC
-  (`.github/scripts/release-web-macos.sh`): the newest run that passed or
-  failed counts, and one that was cancelled for want of a Mac says nothing. A
-  failure stops a release, and so does GitHub not answering; a commit it has
-  not judged is a warning in the run's summary, for whoever approves.
+
+The checks at the end of `mac-build`, for a release, an RC and a dry run
+alike:
+
+- `web-reproducible`: the web app and the site's build of it, made again on
+  the Mac, are the ones `web` made on Linux, every file of them. Those are the
+  builds `web-manifest.json` lists; the binaries embed the first.
+- `install-launchd`: `install.sh` installs the server `mac-build` made as a
+  real launchd service, a terminal opens in it, and the uninstall leaves
+  nothing running (`scripts/install-service.test.mjs`).
+- `fs-guard`: the tests of the ACP file guard and of the hosted MCP servers'
+  processes, which rely on what only macOS has.
 
 The trust boundaries:
 
@@ -330,7 +339,13 @@ The trust boundaries:
   server and then the app on one machine, so the two are less apart than when
   each had its own: what the app's build runs starts only after the server is
   checked, uploaded and its sha256 put out, but a build script that took over
-  the machine could still reach that output.
+  the machine could still reach that output. The checks that come last run npm
+  packages and test dependencies on that machine too. They start after the
+  last upload and its sha256, in a directory of their own, on copies, and
+  nothing they write is read: later jobs take only the tars with those sha256,
+  and `mac-checks` reads the outcome GitHub recorded for each step. Code that
+  took over the machine is not kept out by this, any more than a build
+  script's.
 - **Artifacts are pinned and fenced.** Each artifact is a tar whose sha256
   its job puts out as a job output, which no other job can change. A job
   that takes one checks the download against that output, so an artifact
