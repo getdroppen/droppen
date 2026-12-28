@@ -8,6 +8,7 @@ import { disablePushOnSignOut } from "@/lib/push";
 import { SIGN_IN_PATH } from "@/features/landing/route";
 import { hubShell } from "@/features/machines/shells";
 import { forgetRememberedHostNames } from "./device-names";
+import { clearCachedEnrollCode } from "./enroll-code-cache";
 import { endHubShell } from "./hub-shell";
 
 /** Where a sign-out that could not clear everything leaves the list of what, for the sign-in screen. */
@@ -76,6 +77,7 @@ export function takeSignOutFailures(storage: Storage | undefined = globalThis.se
  * a device whose account was deleted.
  */
 export async function wipeAccountHere(account: { wipe(): Promise<LifeEnd | void> }, store?: KeyStore): Promise<string[]> {
+  clearCachedEnrollCode();
   const failures: string[] = [];
   let end: LifeEnd | void | undefined;
   try {
@@ -247,6 +249,7 @@ export async function ownsKeptSession(store: KeyStore | undefined, end: LifeEnd 
  * that does not answer cannot keep the keys here.
  */
 export async function signOut(from?: CloudAccount, held?: HeldSession, opts: SignOutOptions = {}): Promise<void> {
+  clearCachedEnrollCode();
   const shell = hubShell();
   const account = shell?.account ?? from;
   const remove = opts.removeBrowser === true;
