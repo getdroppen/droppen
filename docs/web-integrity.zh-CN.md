@@ -116,9 +116,9 @@ cd web/dist && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum
 
 画的时候不读构建机器的时间、语言和时区，所以同一份源码给出同样的字节，`site` 的文件与别的文件一样可以逐字节核对。
 
-CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上把普通构建和站点构建各做一次，必须与 Linux 的清单相同（站点构建只在这里查 macOS，发版不查）；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版时 `stage` 任务还核对：写清单的那次构建（macOS 上）与二进制内嵌的那份网页（`web` 任务在 Linux 上构建）逐字节相同。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
+CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同目录、不同时区分别构建，`web/dist` 必须逐字节相同，站点构建也是。Hub 的镜像用同样的命令构建同一份网页，构建出的字节要与发版清单相同（这项检查在 Hub 的仓库里）。`web-reproducible-macos` 再在 macOS 上把普通构建和站点构建各做一次，必须与 Linux 的清单相同；macOS 的 runner 在高峰时段常常排不上，所以它不在每个 PR 上跑，而是在 `macos-nightly.yml` 里每天在 main 上跑一次，也可以手动在任一分支上跑（`gh workflow run macos-nightly.yml --ref <分支>`）。发版本身不在 macOS 上构建网页：`release.yml` 的 `meta` 任务查发版的那个提交上 `web-reproducible-macos` 最新的结果。失败了，或者问不到 GitHub，发版就停；这个提交还没有结果时，发版可以继续，但会警告批准的人（候选版本完全不查，§4）。验证脚本自己的测试（`node --test scripts/verify-web.test.mjs`）也在这个任务里跑。
 
-**清单。** 每次发版，`release.yml` 的 `web` 任务按 Hub 镜像构建网页时同样的命令构建，作为构建产物交给构建二进制的任务；`stage` 任务里的 `scripts/release-public.sh` 用同样的命令再构建一次，用 `scripts/web-manifest.mjs` 写出 `web-manifest.json`（[`docs/releasing.md`](releasing.md)）：
+**清单。** 每次发版，`release.yml` 的 `web` 任务在 Linux 上按 Hub 镜像构建网页时同样的命令构建一次，站点构建也在这里做。构建二进制的任务内嵌的就是这份构建；`stage` 任务里的 `scripts/release-public.sh` 不再构建，直接用 `scripts/web-manifest.mjs` 从同一份文件写出 `web-manifest.json`。这些任务都先核对这份构建的 SHA-256 与 `web` 任务报告的相同才使用，所以清单列的就是二进制内嵌的那份网页（[`docs/releasing.md`](releasing.md)）：
 
 - `files`：每个文件的路径、大小、sha256；
 - `digest`：构建摘要。每个文件一行 `<sha256>  <路径>\n`（即 `sha256sum` 的输出），按路径逐字节排序，整体再取 sha256；
@@ -163,6 +163,7 @@ CI 的 `web-reproducible` 任务每次都检查：两个全新检出放在不同
 - **v0.2.127 之前的发版没有证明。** 它们在发版用的 Mac 上构建，私有仓库也用不了构建证明，所以只附了未证明的 `web-manifest.json`；从 v0.2.127 起，每次发版都由 `release.yml` 构建并证明。对照更早的发版要加 `--allow-unattested`，或者拿自己重建的清单来比（`--manifest`）。
 - **Hub 可能跑着没发过版的网页。** Hub 由运营者手动从选定的提交部署，`/.well-known/droppen-build` 报告的就是这个提交；它不一定是发版标签。如果这个提交里 `web/` 有还没发版的改动，站点的摘要就不在任何发版里，验证会失败。这时按站点报告的提交自己重建。只从发版标签部署 Hub 能彻底避免这种情况。
 - **`my.` 和 `www.` 通常跑着没发过版的网页。** 它们从 `main` 部署（§1），两次发版之间只能对照自己构建的清单（§2），那份清单没有证明。它们也不说自己跑的是哪个提交，所以对不上时，要先排除部署还没换完，才能说它们给的不是 `main` 的构建。
+- **发版不一定与 macOS 上的构建比过。** 清单和二进制内嵌的网页来自 Linux 上的同一次构建。macOS 上能不能构建出同样的字节，由每天的 `web-reproducible-macos` 检查，不是每次发版都查（§3）：发版的提交还没有结果时，由批准的人决定是否继续发；候选版本从来不查。要对某一次发版确认这一点，可以自己在 macOS 上重建来比（§2）。
 - **只核对列出的文件。** Hub 可以多放别的路径，但开源代码不会去加载它们，除非外壳或已核对的 JS 引用。外壳只抽查了七个路由；Hub 理论上能在别的路由上给出不同的外壳。站点主机上不存在的地址也只抽查一个随机的，应用的路由只查四个。
 - **只核对检查的主机。** 不给 `--site` 时是 droppen.app 的三个主机。别的主机（如中继）不下发这份网页，不在检查之内。
 - **CSP 只检查脚本来源、`frame-ancestors` 和 `object-src`（`/plugin-frame.html` 另查沙箱规则）。** 其它指令（`connect-src`、`style-src` 等）和别的响应头不在证明范围内。普通构建的 CSP 是 Hub 在响应头里给的，不在构建产物里（静态下发的云构建把同一份策略写进 `_headers`，但静态托管是否照发、发成什么样，只有站点当场给的响应头能说明）：验证脚本只能说明它拿到的那几次响应带着这样的 CSP。浏览器第一次打开、Service Worker 还没接管页面时，页面的 CSP 就是 Hub 当时给的那一个；之后离线外壳的 CSP 由 Worker 自己设（§3）。

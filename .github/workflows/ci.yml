@@ -40,6 +40,7 @@ jobs:
       fs_guard_macos: ${{ steps.detect.outputs.fs_guard_macos || 'true' }}
       release_tooling: ${{ steps.detect.outputs.release_tooling || 'true' }}
       desktop_core: ${{ steps.detect.outputs.desktop_core || 'true' }}
+      update_signer: ${{ steps.detect.outputs.update_signer || 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -201,7 +202,7 @@ jobs:
       # The installer's download checks (a fake release on 127.0.0.1), the
       # release publisher's checks (a stand-in gh; nothing reaches GitHub) and
       # the release page's files table.
-      - run: node --test first/scripts/install.test.mjs first/scripts/publish-release.test.mjs first/scripts/release-notes.test.mjs
+      - run: node --test first/scripts/install.test.mjs first/scripts/publish-release.test.mjs first/scripts/dmg-ticket.test.mjs first/scripts/release-notes.test.mjs
       - name: Build in the first checkout
         working-directory: first
         env:
@@ -232,8 +233,8 @@ jobs:
   # The same build on macOS (`web-reproducible-macos`) is not here but in
   # macos-nightly.yml: at busy hours a macOS runner can stay unassigned until
   # GitHub cancels the job, so it runs once a day on main, and on demand on
-  # any branch. A release still checks its macOS build against the Linux
-  # bytes (release.yml's `notices`).
+  # any branch. A release looks at that job's result on its commit
+  # (release.yml's `meta`).
 
   server:
     needs: changes
@@ -379,7 +380,7 @@ jobs:
   # The release tooling's own checks that no other job runs: the personal-name
   # rule of scripts/release-public.sh's text checks (scripts/release-text-
   # check.sh), and the release workflow's tool helpers. The node release tests
-  # (verify-web, install, publish-release, release-notes) already run in
+  # (verify-web, install, publish-release, dmg-ticket, release-notes) already run in
   # `web-reproducible`, so they are not repeated here. No network, no
   # credentials, no build.
   release-tooling:
@@ -390,6 +391,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/release-text-check.test.sh
+      - run: bash scripts/release-lib.test.sh
+      - run: bash scripts/update-release-tool-pins.test.sh
       - run: bash .github/scripts/approve-fork-runs.test.sh
       - run: bash .github/scripts/fetch-release-tool.test.sh
       - run: bash .github/scripts/unpack-artifact.test.sh
@@ -397,6 +400,7 @@ jobs:
       - run: bash .github/scripts/release-linux.test.sh
       - run: bash desktop/linux/build-in-container.test.sh
       - run: bash .github/scripts/release-rc-commit.test.sh
+      - run: bash .github/scripts/release-web-macos.test.sh
       - run: bash .github/scripts/apt-install.test.sh
       - run: bash .github/scripts/install-playwright.test.sh
       - run: bash scripts/cut-rc.test.sh
@@ -426,6 +430,57 @@ jobs:
       # own, below. `-A warnings` keeps the log to the denied lints.
       - run: cargo clippy --locked --manifest-path desktop/Cargo.toml -p droppen-desktop-core --all-targets -- -A warnings
       - run: cargo test --locked --manifest-path desktop/Cargo.toml -p droppen-desktop-core -- --test-threads=1
+
+  # The program that signs updates (`desktop/update-signer`, a workspace of its
+  # own) and sign.mjs, which runs it as WebAssembly: the same tests as
+  # release.yml's `signer`, on the Node and the Rust it uses, so that a change
+  # breaks here and not in a release. Public test keys only.
+  update-signer:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.update_signer == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/update-signer/target
+    steps:
+      - uses: actions/checkout@v4
+      # release.yml's versions, read from it: these tests are worth as much as
+      # they are the ones the release would run.
+      - name: The release's Rust and Node
+        id: release
+        run: |
+          set -euo pipefail
+          rust=$(sed -n 's/^  RUST_TOOLCHAIN: "\([0-9.]*\)"$/\1/p' .github/workflows/release.yml)
+          node=$(sed -n '/^  signer:$/,/^  [a-z-]*:$/s/^ *node-version: "\([0-9.]*\)"$/\1/p' .github/workflows/release.yml)
+          if [ -z "$rust" ] || [ -z "$node" ]; then
+            echo "::error::no Rust ($rust) or Node ($node) version in release.yml"
+            exit 1
+          fi
+          printf 'rust=%s\nnode=%s\n' "$rust" "$node" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.release.outputs.node }}
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: ${{ steps.release.outputs.rust }}
+          targets: wasm32-wasip1
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/update-signer -> target
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --manifest-path desktop/update-signer/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path desktop/update-signer/Cargo.toml
+      - run: cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml --bins --examples
+      - run: cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml --target wasm32-wasip1
+      - name: The signer as the release runs it (desktop/update-signer/sign.test.sh)
+        run: |
+          set -euo pipefail
+          wasm=$CARGO_TARGET_DIR/wasm32-wasip1/release/droppen-update-signer.wasm
+          DROPPEN_UPDATE_SIGNER_WASM=$wasm DROPPEN_UPDATE_SIGNER_SHA256=$(shasum -a 256 "$wasm" | cut -d' ' -f1) \
+            desktop/update-signer/sign.test.sh "$CARGO_TARGET_DIR/release/examples/updater-accepts" "$CARGO_TARGET_DIR/release/droppen-update-signer"
 
   # The desktop app itself (`desktop/src-tauri`, Tauri) on Linux, so that it
   # keeps building there: its macOS-only paths are gated, and what Linux does

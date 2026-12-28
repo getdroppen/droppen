@@ -2,7 +2,7 @@
  * The device that shows a join code (`features/cloud/phone-join.tsx`): from
  * making it to the phone that scanned it being in the account — or not.
  *
- *   make → (prove it is you) → waiting → scanned → confirm → added
+ *   make → (prove it is you) → waiting → scanned → confirm → added → (the phone is in)
  *
  * Every {@link POLL_MS}, and at once as the hub says a device registered, it
  * asks where the code stands (`GET /v1/join-codes/{id}`). Once a device
@@ -13,6 +13,15 @@
  * signed before the person compared the check code on both screens and said
  * they match ({@link JoinOffer.add}); then it is added as after any pairing
  * (`CloudAccount.pairDevice`).
+ *
+ * A phone that waits is mostly locked, and one that is locked says nothing. So
+ * no silence of it ends anything before the time does: it is said that it does
+ * not answer ({@link GONE_MS}), beside what to do. Where the hub no longer has
+ * the pairing it opened, it stopped waiting, or the hub was restarted: that is
+ * said for the person to look, and turns nobody away. A question the hub did
+ * not answer says nothing of the phone at all. And signed in is not yet in:
+ * that is said once the phone itself signed in with its keys, which the
+ * account's devices tell (`arrive`).
  *
  * "Not mine" ({@link JoinOffer.reject}) takes back the code, the sign-in it
  * gave and the device that registered with it, in one call. A device that
@@ -36,21 +45,29 @@
 import { copy, forgetJoinCode, formatJoinCode, generateJoinCode, type JoinCode, joinPairingCode, joinToken, PairingError } from "@/lib/e2e";
 import type { CloudAccount } from "./account";
 import { onPageResume } from "@/lib/page-resume";
-import { type HubApi, HubApiError, hubErrorKind, isNetworkError, type PairingSummary, type Proof } from "./api";
+import { type HubApi, HubApiError, hubErrorKind, type PairingSummary, type Proof } from "./api";
 import { appWebOrigin } from "./hosts";
 import { JOIN_PATH } from "@/lib/join-boot";
 import { type JoinCodeStatus, joinCodesOff, joinCodeStatus, makeJoinCode, noteJoinCodes, rejectJoinCode } from "./join-codes";
 import type { JoinGuard, JoinHold } from "./join-guard";
 import { freshLimit, type MeStore } from "./me";
 import { abandonCandidate, type Candidate, CodeRun, DELIVERY_TIMEOUT_MS } from "./pairing";
+import { heldFor, mayPass, Pauses } from "./patience";
 import { DEVICES_KEY, type LimitHit, limitOf } from "./plan";
 
 /** How often the hub is asked where the code stands. */
 export const POLL_MS = 2_000;
 /** A phone that took the code and is not here yet: after this long, another code is offered beside waiting on. */
 export const SLOW_MS = 20_000;
-/** How long the pairing of a device that registered is looked for, and its answer waited for: past it, the phone went away. */
+/** A device that registered and whose check code is not here after this long: it is said not to answer. From then on it is asked after every {@link LATER_MS}. */
 const GONE_MS = 60_000;
+const LATER_MS = 6_000;
+/** While the codes are compared, so many polls to one look whether the phone still waits (`look`). */
+const LOOK_EVERY = 4;
+/** Signed in, and not in after this long: what to do is said. It is asked after every {@link ARRIVE_MS} until then, every {@link LATE_MS} after, and past the phone's own wait only as the page is back. */
+const ARRIVE_BY_MS = 60_000;
+const ARRIVE_MS = 2_000;
+const LATE_MS = 15_000;
 /** So many polls missed in a row before it is said. */
 const OFFLINE_AFTER = 2;
 /** A page nobody looks at asks this many times less often. */
@@ -77,12 +94,13 @@ export type JoinOfferState =
   | { kind: "prove"; error: unknown }
   /** `link` is what the QR code says; `endsMs`: when it stops working, in this page's clock. */
   | { kind: "waiting"; link: string; endsMs: number; offline: boolean }
-  /** Used by a phone, whose check code is not here yet. */
-  | { kind: "scanned"; slow: boolean; offline: boolean }
-  /** The person's to decide. `limit`, `error`: why adding it did not go through just now. */
-  | { kind: "confirm"; fingerprint: string; limit: LimitHit | null; error: unknown }
+  /** Used by a phone, whose check code is not here yet. `gone`: it has not answered for a while. */
+  | { kind: "scanned"; slow: boolean; gone: boolean; offline: boolean }
+  /** The person's to decide. `left`: the phone may wait no more. `limit`, `error`: why adding it did not go through just now. */
+  | { kind: "confirm"; fingerprint: string; left: boolean; limit: LimitHit | null; error: unknown }
   | { kind: "adding"; fingerprint: string }
-  | { kind: "added"; device: string }
+  /** Signed into the account. `phone`: whether it has been heard of since, with its keys; `late`, not for a while. */
+  | { kind: "added"; device: string; phone: "coming" | "late" | "in" }
   /** `offline`: the hub was not reached; tried once more as soon as it is. */
   | { kind: "rejecting"; offline: boolean }
   | { kind: "rejectFailed"; error: unknown }
@@ -99,7 +117,7 @@ export type JoinOfferState =
 export interface JoinOfferDeps {
   account: Pick<CloudAccount, "account" | "api" | "session" | "fingerprint" | "pairDevice" | "chain">;
   link: { onControl(fn: (message: Record<string, unknown>) => void): () => void };
-  me?: Pick<MeStore, "refresh" | "plan" | "soon"> | null;
+  me?: Pick<MeStore, "refresh" | "plan" | "soon" | "view"> | null;
   guard?: JoinGuard | null;
   pollMs?: number;
   slowMs?: number;
@@ -121,6 +139,12 @@ interface Shown {
   readonly link: string;
   id: string;
   device: string | null;
+  /** The pairing its device opened, and when it had not yet: the hub keeps it for {@link DELIVERY_TIMEOUT_MS} from some time after. */
+  opened: string | null;
+  notBeforeMs: number;
+  /** Polls since the codes are there to compare. */
+  polls: number;
+  left: boolean;
   /** Set while its device's keys are being checked, and after. */
   run: CodeRun | null;
   pairing: boolean;
@@ -131,6 +155,11 @@ interface Shown {
   misses: number;
   retryMs: number;
   slow: ReturnType<typeof setTimeout> | null;
+  /** How much longer its device has to answer before it is said not to (`null`: not asked yet), and what stops the count ({@link JoinOffer.count}). */
+  quietMs: number | null;
+  halt: () => void;
+  /** The waits between two asks for its keys. */
+  pauses: Pauses;
   /** When the step it is at ends, in this page's clock, and the timer for it ({@link JoinOffer.overdue}). */
   untilMs: number;
   ends: ReturnType<typeof setTimeout> | null;
@@ -142,21 +171,6 @@ interface Shown {
   /** Asked for while a poll was out: another follows at once. */
   again: boolean;
 }
-
-/** The phone went away: no pairing of its device came, or no answer in it. */
-class PhoneGone extends Error {
-  constructor() {
-    super("the phone went away before it was done");
-    this.name = "PhoneGone";
-  }
-}
-
-function passing(error: unknown): boolean {
-  const kind = hubErrorKind(error);
-  return isNetworkError(error) || kind === "unavailable" || kind === "rate";
-}
-
-const waitOf = (error: unknown): number => (error instanceof HubApiError ? (error.retryAfterMs ?? 0) : 0);
 
 /** `ms` from now (`null`: no time of its own), or `signal` aborted, or what `early` is handed called: whichever comes first. */
 function pause(ms: number | null, signal: AbortSignal, early?: (wake: () => void) => void): Promise<void> {
@@ -185,6 +199,8 @@ export class JoinOffer {
   private making = false;
   private closed = false;
   private readonly offs: (() => void)[];
+  /** Whether the phone just added came in is being asked. */
+  private arriving: { over: AbortController; wake: () => void } | null = null;
   private readonly page: NonNullable<JoinOfferDeps["page"]>;
 
   constructor(private readonly deps: JoinOfferDeps) {
@@ -199,6 +215,7 @@ export class JoinOffer {
 
   /** The hub is asked at once: now, or as a question that is out is answered or fails. */
   private askNow(): void {
+    this.arriving?.wake();
     if (!this.shown) return;
     this.shown.again = true;
     this.shown.wake();
@@ -233,6 +250,7 @@ export class JoinOffer {
   async start(proof?: Proof): Promise<void> {
     if (this.making || this.closed || this.state.kind === "adding") return;
     this.making = true;
+    this.arriving?.over.abort();
     // One still open goes first: the new one ends it at the hub anyway, if it comes to be made.
     if (this.shown) this.takeBack(this.shown);
     this.settle();
@@ -290,6 +308,10 @@ export class JoinOffer {
       link: `${appWebOrigin()}${JOIN_PATH}#${formatJoinCode(code)}`,
       id,
       device: null,
+      opened: null,
+      notBeforeMs: this.now(),
+      polls: 0,
+      left: false,
       run: null,
       pairing: false,
       candidate: null,
@@ -297,6 +319,9 @@ export class JoinOffer {
       misses: 0,
       retryMs: 0,
       slow: null,
+      quietMs: null,
+      halt: () => undefined,
+      pauses: new Pauses(),
       untilMs: Number.POSITIVE_INFINITY,
       ends: null,
       hold: this.deps.guard?.begin() ?? null,
@@ -304,6 +329,7 @@ export class JoinOffer {
       wake: () => undefined,
       again: false,
     };
+    shown.over.signal.addEventListener("abort", () => (shown.halt(), shown.pauses.end()));
     this.shown = shown;
     this.until(shown, expiresInMs);
     this.set({ kind: "waiting", link: shown.link, endsMs: shown.untilMs, offline: false });
@@ -339,7 +365,7 @@ export class JoinOffer {
   private waitMs(shown: Shown): number | null {
     const { state } = this;
     if (state.kind === "rejectFailed" || state.kind === "adding" || (state.kind === "rejecting" && !state.offline)) return null;
-    const every = (this.deps.pollMs ?? POLL_MS) * (this.page.hidden() ? HIDDEN_FACTOR : 1);
+    const every = (state.kind === "scanned" && state.gone ? LATER_MS : (this.deps.pollMs ?? POLL_MS)) * (this.page.hidden() ? HIDDEN_FACTOR : 1);
     return Math.max(shown.retryMs, backedOff(every, shown.misses, state.kind === "rejecting" ? REJECT_BACKOFF_MS : BACKOFF_MS));
   }
 
@@ -360,13 +386,14 @@ export class JoinOffer {
   private async check(shown: Shown): Promise<void> {
     if (this.overdue(shown)) return;
     const covered = this.deps.guard?.asking() ?? [];
+    const at = this.now();
     let status: JoinCodeStatus;
     try {
       status = await joinCodeStatus(this.api, this.token, shown.id);
     } catch (error) {
       if (shown.over.signal.aborted) return;
       shown.misses++;
-      shown.retryMs = waitOf(error);
+      shown.retryMs = heldFor(error);
       if (shown.hold) this.deps.guard?.missed(shown.hold);
       this.missed(shown, error);
       return;
@@ -375,8 +402,38 @@ export class JoinOffer {
     shown.misses = 0;
     shown.retryMs = 0;
     if (status.device !== null) shown.device = status.device;
+    else shown.notBeforeMs = at;
     if (shown.hold) this.deps.guard?.answered(shown.hold, covered, status.device);
     this.stands(shown, status);
+    if (this.state.kind === "confirm" && !shown.over.signal.aborted && ++shown.polls % LOOK_EVERY === 0) await this.look(shown);
+  }
+
+  /**
+   * Whether the hub says that the phone's pairing is gone. Not where it does
+   * not say, nor once the pairing may have lapsed by itself, which a phone that
+   * has answered pays no heed to.
+   */
+  private async left(shown: Shown): Promise<boolean> {
+    const sure = this.now() < shown.notBeforeMs + DELIVERY_TIMEOUT_MS;
+    if (shown.left || !sure) return shown.left;
+    try {
+      return (await this.api.pairings(this.token)).every((p) => p.id !== shown.opened);
+    } catch (error) {
+      console.warn("join code: not known whether the phone still waits:", error);
+      return false;
+    }
+  }
+
+  /** While the codes are compared: say so if the phone may wait no more. */
+  private async look(shown: Shown): Promise<void> {
+    if (shown.left || !(await this.left(shown))) return;
+    if (shown.over.signal.aborted || this.state.kind !== "confirm") return;
+    shown.left = true;
+    if (shown.device !== null && this.deps.account.chain?.deviceRecord(shown.device)) {
+      // In the account: by a try from here whose answer was lost, and it went on with its keys; or by another device, whose doing it is.
+      return this.state.error !== null ? this.added(shown, shown.device) : this.finish(shown, { kind: "inChain", device: shown.device });
+    }
+    this.set({ ...this.state, left: true });
   }
 
   private stands(shown: Shown, status: JoinCodeStatus): void {
@@ -418,12 +475,34 @@ export class JoinOffer {
       return this.switchedOff(shown);
     }
     const { state } = this;
-    if (!passing(error)) {
+    if (!mayPass(error)) {
       if (state.kind === "waiting" || state.kind === "scanned") this.finish(shown, { kind: "failed", error });
       return;
     }
     if (this.overdue(shown)) return;
-    if (shown.misses >= OFFLINE_AFTER && (state.kind === "waiting" || state.kind === "scanned")) this.set({ ...state, offline: true });
+    if (shown.misses < OFFLINE_AFTER || (state.kind !== "waiting" && state.kind !== "scanned")) return;
+    shown.halt();
+    this.set({ ...state, offline: true });
+  }
+
+  /**
+   * The time its device has to answer in goes on, until {@link Shown.halt}:
+   * it is said not to answer once that is up. It stands still while this
+   * device does not reach the hub, for then nothing is known of the other.
+   */
+  private count(shown: Shown): void {
+    if (shown.quietMs === null) return;
+    const left = shown.quietMs;
+    const from = this.now();
+    const timer = setTimeout(() => {
+      if (this.shown === shown && this.state.kind === "scanned") this.set({ ...this.state, slow: true, gone: true });
+    }, left);
+    (timer as { unref?: () => void }).unref?.();
+    shown.halt = () => {
+      clearTimeout(timer);
+      shown.quietMs = Math.max(0, left - Math.max(0, this.now() - from));
+      shown.halt = () => undefined;
+    };
   }
 
   private switchedOff(shown: Shown): void {
@@ -434,12 +513,14 @@ export class JoinOffer {
   private scanned(shown: Shown): void {
     const { state } = this;
     if (state.kind === "scanned") {
-      if (state.offline) this.set({ ...state, offline: false });
-      return;
+      if (!state.offline) return;
+      this.set({ ...state, offline: false });
+      if (!state.gone) this.count(shown);
+      return shown.pauses.wake();
     }
     if (state.kind !== "waiting") return;
     this.until(shown, SCANNED_MS);
-    this.set({ kind: "scanned", slow: false, offline: false });
+    this.set({ kind: "scanned", slow: false, gone: false, offline: false });
     shown.slow = setTimeout(() => {
       if (this.shown === shown && this.state.kind === "scanned") this.set({ ...this.state, slow: true });
     }, this.deps.slowMs ?? SLOW_MS);
@@ -455,33 +536,49 @@ export class JoinOffer {
     /** The device answered the run: what fails now is what it answered. */
     let answered = false;
     const { api } = this;
+    // The phone is locked, or will never come: which of them is not known. It is said, and waited for until this step's own time is up.
+    shown.quietMs = this.deps.goneMs ?? GONE_MS;
+    this.count(shown);
+    /** Between two asks after it: longer once it was said not to answer. */
+    const spare = () => (this.state.kind === "scanned" && this.state.gone ? LATER_MS : 0);
+    /** Between two asks: none once this is over, and less as the hub is reached again. */
+    const rest = async (ms: number, held = 0) => {
+      signal.throwIfAborted();
+      await shown.pauses.pause(ms, held);
+      signal.throwIfAborted();
+    };
     try {
-      const pairing = await this.pairingOf(shown, device);
+      const pairing = await this.pairingOf(device, signal, (misses, held) => rest(Math.max(spare(), backedOff(this.deps.pollMs ?? 1000, misses)), held));
+      shown.opened = pairing.id;
       // The device takes one run only: a request that did not get through is sent again, not the run given up.
       const steady = async <T>(call: () => Promise<T>): Promise<T> => {
         for (let misses = 0; ; misses++) {
           try {
             return await call();
           } catch (error) {
-            if (signal.aborted || !passing(error)) throw error;
-            await pause(Math.max(backedOff(this.deps.pollMs ?? 1000, misses), waitOf(error)), signal);
-            signal.throwIfAborted();
+            if (signal.aborted || !mayPass(error)) throw error;
+            await rest(backedOff(this.deps.pollMs ?? 1000, misses), heldFor(error));
           }
         }
       };
-      const since = this.now();
+      // The phone waits for its keys from when it answered: no earlier than the last time it had not.
+      let since = this.now();
       const run = new CodeRun({
         api: {
           postPairingMessage: (...args) => steady(() => api.postPairingMessage(...args)),
           pairingMessages: async (...args) => {
+            if (!answered && spare() > 0) await rest(spare());
+            signal.throwIfAborted();
+            const at = this.now();
             const messages = await steady(() => api.pairingMessages(...args));
             answered ||= messages.some((m) => m.from === "responder");
+            if (!answered) since = at;
             return messages;
           },
         },
         token: this.token,
         account: this.deps.account.account,
-        timeoutMs: this.deps.goneMs ?? GONE_MS,
+        timeoutMs: SCANNED_MS,
         ...(this.deps.pollMs === undefined ? {} : { pollMs: this.deps.pollMs }),
       });
       shown.run = run;
@@ -490,7 +587,7 @@ export class JoinOffer {
       shown.candidate = candidate;
       if (this.state.kind !== "scanned") return;
       this.until(shown, since + (this.deps.confirmMs ?? CONFIRM_MS) - this.now());
-      this.set({ kind: "confirm", fingerprint: candidate.fingerprint, limit: null, error: null });
+      this.set({ kind: "confirm", fingerprint: candidate.fingerprint, left: false, limit: null, error: null });
     } catch (error) {
       if (signal.aborted) return;
       console.warn("join code: the phone's keys did not come:", error);
@@ -499,34 +596,31 @@ export class JoinOffer {
       await this.check(shown);
       if (signal.aborted || this.state.kind !== "scanned") return;
       if (joinCodesOff(error) && !(error instanceof HubApiError && error.status === 404)) return this.switchedOff(shown);
-      if (error instanceof PairingError || error instanceof PhoneGone || (error instanceof HubApiError && error.status === 404)) {
+      if (error instanceof PairingError || (error instanceof HubApiError && error.status === 404)) {
         this.takeBack(shown);
         return this.finish(shown, { kind: "over", why: "lost" });
       }
       this.takeBack(shown);
       this.finish(shown, { kind: "failed", error });
+    } finally {
+      shown.halt();
     }
   }
 
   /** The pairing `device` opened: it does so right after it registered, once it has verified the account's chain. */
-  private async pairingOf(shown: Shown, device: string): Promise<PairingSummary> {
-    const { signal } = shown.over;
-    const every = this.deps.pollMs ?? 1000;
-    let misses = 0;
-    for (let waited = 0; ; waited += every) {
-      let left = 0;
+  private async pairingOf(device: string, signal: AbortSignal, rest: (misses: number, held: number) => Promise<void>): Promise<PairingSummary> {
+    for (let misses = 0; ; ) {
+      let held = 0;
       try {
         const found = (await this.api.pairings(this.token)).find((p) => p.device === device);
         if (found) return found;
-        if (waited >= (this.deps.goneMs ?? GONE_MS)) throw new PhoneGone();
         misses = 0;
       } catch (error) {
-        if (signal.aborted || !passing(error)) throw error;
+        if (signal.aborted || !mayPass(error)) throw error;
         misses++;
-        left = waitOf(error);
+        held = heldFor(error);
       }
-      await pause(Math.max(left, backedOff(every, misses)), signal);
-      signal.throwIfAborted();
+      await rest(misses, held);
     }
   }
 
@@ -545,7 +639,7 @@ export class JoinOffer {
         // Nobody is left to try: it waits like any device that registered, and is said as one.
         return this.settle(shown);
       }
-      this.set({ kind: "confirm", fingerprint, limit: why.limit ?? null, error: why.error ?? null });
+      this.set({ kind: "confirm", fingerprint, left: shown.left, limit: why.limit ?? null, error: why.error ?? null });
       // What the hub said of the code meanwhile was let pass.
       if (!this.overdue(shown)) shown.wake();
     };
@@ -553,6 +647,11 @@ export class JoinOffer {
       if (!this.deps.account.chain?.deviceRecord(candidate.device)) {
         const hit = await freshLimit(this.deps.me, DEVICES_KEY, (error) => console.warn("cloud: /v1/me before adding a phone:", error));
         if (hit) return again({ limit: hit });
+        // Gone, and nobody said so yet: the person looks at the phone once more before it is signed in. One the hub does not tell of is no reason: adding it says what is wrong, if anything is.
+        if (!shown.left && (await this.left(shown))) {
+          shown.left = true;
+          return again({});
+        }
         // The hub took its time to say so.
         if (this.now() >= shown.untilMs) return again({});
       }
@@ -563,8 +662,51 @@ export class JoinOffer {
       const hit = limitOf(error);
       return again(hit ? { limit: hit } : { error });
     }
-    this.finish(shown, { kind: "added", device: candidate.device });
-    this.deps.me?.soon();
+    this.added(shown, candidate.device);
+  }
+
+  private added(shown: Shown, device: string): void {
+    this.finish(shown, { kind: "added", device, phone: "coming" });
+    if (this.closed) return this.deps.me?.soon();
+    void this.arrive(device);
+  }
+
+  /**
+   * Until the phone is in: it signed in to `/v1/client`, which a page does
+   * once it holds the account's keys, and which the hub notes on the device's
+   * row. Anything it does before leaves none there.
+   */
+  private async arrive(device: string): Promise<void> {
+    const over = new AbortController();
+    const arriving = { over, wake: () => {} };
+    this.arriving = arriving;
+    const from = this.now();
+    for (let misses = 0; !over.signal.aborted; ) {
+      let held = 0;
+      try {
+        if (await this.arrived(device)) return this.set({ kind: "added", device, phone: "in" });
+        misses = 0;
+      } catch (error) {
+        misses++;
+        held = heldFor(error);
+        console.warn("join code: not known yet whether the phone is in:", error);
+      }
+      if (over.signal.aborted) return;
+      const waited = this.now() - from;
+      const late = waited >= ARRIVE_BY_MS;
+      // Not where the hub did not say so just now: it may be this device that is offline.
+      if (late && misses === 0 && this.state.kind === "added" && this.state.phone === "coming") this.set({ ...this.state, phone: "late" });
+      const every = (late ? LATE_MS : Math.min(this.deps.pollMs ?? ARRIVE_MS, ARRIVE_BY_MS - waited)) * (this.page.hidden() ? HIDDEN_FACTOR : 1);
+      await pause(waited >= DELIVERY_TIMEOUT_MS ? null : Math.max(held, backedOff(every, misses)), over.signal, (wake) => (arriving.wake = wake));
+    }
+  }
+
+  private async arrived(device: string): Promise<boolean> {
+    const { me } = this.deps;
+    if (me) await me.refresh();
+    const view = me ? me.view : await this.api.me(this.token);
+    const row = view?.devices.find((d) => d.id === device);
+    return row !== undefined && (row.online === true || row.lastSeenMs !== null);
   }
 
   /** "Not mine", or not wanted after all. */
@@ -587,7 +729,7 @@ export class JoinOffer {
       if (error instanceof HubApiError && error.status === 409 && error.code === "in_chain") return this.finish(shown, { kind: "inChain", device: shown.device });
       if (hubErrorKind(error) === "joinCodesOff") return this.switchedOff(shown);
       // Offline: the poll goes on, less and less often, and its first answer tries once more (`stands`).
-      if (!again && passing(error)) {
+      if (!again && mayPass(error)) {
         shown.misses = Math.max(shown.misses, 1);
         this.set({ kind: "rejecting", offline: true });
         return shown.wake();
@@ -644,6 +786,7 @@ export class JoinOffer {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.arriving?.over.abort();
     for (const off of this.offs) off();
     this.listeners.clear();
     if (!this.making) this.forgetFresh();

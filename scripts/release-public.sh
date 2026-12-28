@@ -8,7 +8,7 @@
 # runs this with --prebuilt; run by hand, it is the release Mac's fallback.
 #
 #   scripts/release-public.sh <version> [--ref <git-ref>] [--out <dir>] [--snapshot] [--no-linux] [--keep-work]
-#                             [--prebuilt <dir>] [--no-linux-smoke]
+#                             [--prebuilt <dir>] [--no-linux-smoke] [--no-macos-smoke]
 #                             [--web-dist <dir> --site-dist <dir>] [--notices <file>]
 #
 #   <version>   the release tag, e.g. v0.2.119. It must match the server
@@ -31,6 +31,10 @@
 #   --no-linux-smoke  leave the Linux smoke tests (Docker) to the caller:
 #               release.yml runs .github/scripts/smoke-linux.sh on Linux
 #               runners, on the binaries unpacked from both tarballs
+#   --no-macos-smoke  leave the macOS smoke tests to the caller: release.yml's
+#               job that builds a server for macOS runs smoke-macos.sh on it
+#               there. The universal binary is then held to those two, slice
+#               by slice and byte for byte (step 7)
 #   --web-dist  the web app as built elsewhere, from the same ref (the one
 #               the --prebuilt binaries embed): its manifest is written from
 #               it, and it is not built again
@@ -39,6 +43,10 @@
 #               manifest lists its pages too (docs/web-integrity.md)
 #   --notices   THIRD_PARTY_NOTICES as scripts/third-party-notices.sh wrote it
 #               for this version elsewhere (release.yml: a job of its own)
+#
+# Needs a Mac, or with --prebuilt, --web-dist, --notices, --no-linux-smoke and
+# --no-macos-smoke, which leave nothing here that builds or runs a program for
+# macOS, a Linux machine with llvm-lipo.
 #
 # Needs: Node as in .nvmrc, rustup, cargo-about 0.9.2
 # (`cargo install --locked cargo-about@0.9.2 --features cli`), and for Linux
@@ -66,7 +74,8 @@
 #      licence that is unknown or not on the allow-list;
 #   6. smoke-tests every slice this Mac can run (.github/scripts/smoke-macos.sh)
 #      and both Linux binaries on Debian 10 in Docker (smoke-linux.sh);
-#   7. fuses a universal binary with lipo and packages universal, aarch64 and
+#   7. fuses a universal binary with lipo, checks that each slice taken out of
+#      it again is the single-architecture binary, and packages universal, aarch64 and
 #      x86_64 macOS tarballs, and x86_64 and aarch64 Linux ones:
 #        droppen-<version>-<os>-<arch>.tar.gz      `droppen`, `remote-hand-server`
 #                                                  (a hard link: one file, stored once)
@@ -136,6 +145,7 @@ SNAPSHOT=0
 LINUX=1
 PREBUILT=""
 LINUX_SMOKE=1
+MACOS_SMOKE=1
 WEB_DIST=""
 SITE_DIST=""
 NOTICES_FROM=""
@@ -148,6 +158,7 @@ while [ $# -gt 0 ]; do
     --no-linux) LINUX=0; shift ;;
     --prebuilt) PREBUILT=${2:?--prebuilt needs a directory}; shift 2 ;;
     --no-linux-smoke) LINUX_SMOKE=0; shift ;;
+    --no-macos-smoke) MACOS_SMOKE=0; shift ;;
     --web-dist) WEB_DIST=${2:?--web-dist needs a directory}; shift 2 ;;
     --site-dist) SITE_DIST=${2:?--site-dist needs a directory}; shift 2 ;;
     --notices) NOTICES_FROM=${2:?--notices needs a file}; shift 2 ;;
@@ -178,8 +189,17 @@ ABOUT_VERSION=0.9.2
 # source as it is today, and the closed Hub's repository after the split).
 FORBIDDEN=("Kilerd/remote-hand" "getdroppen/hub")
 
-[ "$(uname -s)" = Darwin ] || die "this builds macOS binaries and needs a Mac"
-for tool in git cargo rustup lipo shasum tar node npx file; do
+TOOLS=(git cargo rustup lipo shasum tar node npx file)
+if ! on_mac; then
+  # Everything that builds or runs a program for macOS must have been done on
+  # a Mac, and the caller must say so, option by option: nothing is skipped
+  # here because this happens not to be a Mac.
+  [ -n "$PREBUILT" ] && [ -n "$WEB_DIST" ] && [ -n "$NOTICES_FROM" ] \
+    || die "this builds macOS binaries and needs a Mac (or --prebuilt, --web-dist and --notices)"
+  [ "$MACOS_SMOKE" = 0 ] || die "the macOS smoke tests need a Mac (or pass --no-macos-smoke, once they have passed on one)"
+  TOOLS=(git llvm-lipo shasum tar gzip node file)
+fi
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || die "missing $tool"
 done
 if [ -n "$PREBUILT" ]; then
@@ -359,10 +379,9 @@ fi
 # every tarball, below ("tarball checks"): byte for byte these.
 bin_of() { echo "$WORK/target/$1/release/$SERVER_NAME"; }
 check_binary() { # path
-  local bin=$1 kind
-  if LC_ALL=C grep -aqF "$HOME/" "$bin"; then
-    die "$bin: still names paths under $HOME ($(LC_ALL=C grep -aoF "$HOME/" "$bin" | wc -l | tr -d ' ') times)"
-  fi
+  local bin=$1 kind home
+  home=$(builder_home "$bin")
+  [ -z "$home" ] || die "$bin: still names paths under $home ($(LC_ALL=C grep -aoF "$home" "$bin" | wc -l | tr -d ' ') times)"
   for needle in "${FORBIDDEN[@]}"; do
     if LC_ALL=C grep -aqF "$needle" "$bin"; then die "$bin: names $needle"; fi
   done
@@ -399,7 +418,8 @@ if [ -n "$NOTICES_FROM" ]; then
   cp "$NOTICES_FROM" "$NOTICES"
   [ "$(head -n 1 "$NOTICES")" = "THIRD_PARTY_NOTICES for Droppen $VERSION (droppen-server $CRATE_VERSION+g$REV)" ] \
     || die "--notices: $NOTICES_FROM is not the THIRD_PARTY_NOTICES of $VERSION (droppen-server $CRATE_VERSION+g$REV)"
-  if LC_ALL=C grep -qF "$HOME/" "$NOTICES"; then die "THIRD_PARTY_NOTICES names paths under $HOME"; fi
+  home=$(builder_home "$NOTICES")
+  [ -z "$home" ] || die "THIRD_PARTY_NOTICES names paths under $home"
 else
   # The licence and notices tooling from this checkout, like INSTALL.txt
   # below; the dependency graph and node_modules from the ref.
@@ -413,6 +433,19 @@ lipo -create -output "$WORK/dist/universal/$SERVER_NAME" "$(bin_of aarch64-apple
 cp "$(bin_of aarch64-apple-darwin)" "$WORK/dist/aarch64/"
 cp "$(bin_of x86_64-apple-darwin)" "$WORK/dist/x86_64/"
 lipo -info "$WORK/dist/universal/$SERVER_NAME"
+# The universal binary holds exactly the two above, each unchanged: what is
+# true of them (the smoke tests, run on a Mac) is true of its slices.
+case "$(lipo -archs "$WORK/dist/universal/$SERVER_NAME")" in
+  "arm64 x86_64" | "x86_64 arm64") ;;
+  *) die "the universal binary is not arm64 and x86_64: $(lipo -archs "$WORK/dist/universal/$SERVER_NAME")" ;;
+esac
+for target in "${TARGETS[@]}"; do
+  case "$target" in aarch64-*) slice=arm64 ;; *) slice=${target%%-*} ;; esac
+  lipo -thin "$slice" -output "$WORK/dist/slice-$slice" "$WORK/dist/universal/$SERVER_NAME"
+  cmp "$WORK/dist/slice-$slice" "$(bin_of "$target")" || die "the universal binary's $slice slice is not the $target binary"
+  rm "$WORK/dist/slice-$slice"
+done
+echo "ok: the universal binary's slices are the two single-architecture binaries, byte for byte"
 
 say "smoke tests"
 can_run() { # arch
@@ -423,7 +456,12 @@ can_run() { # arch
     universal) true ;;
   esac
 }
-for arch in universal aarch64 x86_64; do
+MACOS_SMOKE_ARCHES=(universal aarch64 x86_64)
+if [ "$MACOS_SMOKE" = 0 ]; then
+  MACOS_SMOKE_ARCHES=()
+  echo "skip: the macOS smoke tests (--no-macos-smoke: the caller ran them on the binaries it hands over)"
+fi
+for arch in ${MACOS_SMOKE_ARCHES[@]+"${MACOS_SMOKE_ARCHES[@]}"}; do
   bin="$WORK/dist/$arch/$SERVER_NAME"
   if ! can_run "$arch"; then echo "skip: this Mac cannot run the $arch slice"; continue; fi
   version=$("$bin" --version)
@@ -448,11 +486,13 @@ CONTENTS_NEW="\`droppen\` and \`remote-hand-server\` in this archive are one fil
 # package <binary> <os> <arch> <group> <INSTALL template>. Members by name, not
 # `.`: the archive holds `droppen`, not `./droppen`. COPYFILE_DISABLE keeps
 # `._*` AppleDouble files out, --no-xattrs the macOS attributes GNU tar warns
-# about on Linux, and the owner is root rather than whoever ran this. The
+# about on Linux, and the owner is root rather than whoever ran this. GNU tar
+# spells the owner differently, has no AppleDouble files to keep out, and is
+# told to write the plain ustar headers macOS's tar writes here. The
 # supervisor resolves `<data>/bin/remote-hand-server`, so that hard link inside
 # the archive is load-bearing.
 package() {
-  local bin=$1 os=$2 arch=$3 group=$4 template=$5 new
+  local bin=$1 os=$2 arch=$3 group=$4 template=$5 new owner
   new=$WORK/pkg/$NEW_NAME-$os-$arch
   mkdir -p "$new"
   cp "$bin" "$new/$NEW_NAME"
@@ -464,7 +504,12 @@ package() {
   sed -e "s/@ARCH@/${arch}/" -e "s/@CONTENTS@/${CONTENTS_NEW}/" "$template" > "$new/INSTALL.txt"
   cp "$LICENSE_FILE" "$new/LICENSE"
   cp "$NOTICES" "$new/THIRD_PARTY_NOTICES"
-  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname "$group" \
+  if on_mac; then
+    owner=(--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname "$group")
+  else
+    owner=(--format=ustar --no-xattrs --owner=root:0 --group="$group:0")
+  fi
+  COPYFILE_DISABLE=1 tar "${owner[@]}" \
     -czf "$STAGE/$NEW_NAME-${VERSION}-${os}-${arch}.tar.gz" -C "$new" "$NEW_NAME" "$LEGACY_NAME" INSTALL.txt LICENSE THIRD_PARTY_NOTICES
 }
 for template in INSTALL.txt.in INSTALL-linux.txt.in; do
@@ -539,7 +584,8 @@ done
 say "smoke tests: the unpacked droppen"
 # The program run by its new name, from the new tarball; the old tarball's is
 # byte for byte the binary smoke-tested above.
-for arch in universal aarch64 x86_64; do
+[ "$MACOS_SMOKE" = 1 ] || echo "skip: for macOS (--no-macos-smoke); each is byte for byte a binary the caller tested, or holds the two (checked above)"
+for arch in ${MACOS_SMOKE_ARCHES[@]+"${MACOS_SMOKE_ARCHES[@]}"}; do
   bin="$UNPACKED/$NEW_NAME-${VERSION}-macos-$arch/$NEW_NAME"
   if ! can_run "$arch"; then echo "skip: this Mac cannot run the $arch slice"; continue; fi
   version=$("$bin" --version)
