@@ -241,7 +241,7 @@ test("the screen goes away with a request out that is never answered: nothing of
   await n.phone.startCode();
   await n.pass(3 * SECOND);
   n.hangs((r) => r === "GET /v1/mailbox");
-  await n.pass(4 * SECOND);
+  await n.pass(10 * SECOND);
   assert.equal(n.listening(), 1);
   const said: unknown[] = [];
   n.phone.onTrouble((trouble) => said.push(trouble));

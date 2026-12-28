@@ -592,6 +592,26 @@ test("the phone's pairing asked for over a connection that never answers: said, 
   }
 });
 
+test("the phone's pairing opened, and the phone asleep before it heard so: that one is used, for the other device is at it already", async (t) => {
+  const n = await both(t);
+  const fetch = n.hub.fetch;
+  let answer = () => {};
+  n.hub.fetch = async (input, init) => {
+    const res = await fetch(input, init);
+    if (init?.method === "POST" && String(input).endsWith("/v1/pairings")) await new Promise<void>((r) => (answer = r));
+    return res;
+  };
+  await n.phone.join();
+  await n.pass(10 * SECOND, () => [...n.hub.pairings.values()].at(-1)?.messages.length === 1);
+  await n.pass(4 * SECOND);
+  await n.phoneNet(null);
+  await n.pass(SECOND);
+  answer();
+  await n.pass(10 * SECOND, () => n.offer.state.kind === "confirm");
+  assert.equal(n.offer.state.kind, "confirm");
+  assert.equal(n.heard.filter((r) => r === "POST /v1/pairings").length, 1);
+});
+
 test("a phone that stopped, its word to the hub never answered: told again, and its sign-in ends all the same", async (t) => {
   const n = await compared(t);
   let once = true;

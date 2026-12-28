@@ -219,7 +219,6 @@ export class JoinOffer {
     if (!this.shown) return;
     this.shown.again = true;
     this.shown.wake();
-    this.shown.pauses.wake();
   }
 
   onState(fn: (s: JoinOfferState) => void): () => void {
@@ -542,7 +541,7 @@ export class JoinOffer {
     this.count(shown);
     /** Between two asks after it: longer once it was said not to answer. */
     const spare = () => (this.state.kind === "scanned" && this.state.gone ? LATER_MS : 0);
-    /** Between two asks: none once this is over, and less as the page is back. */
+    /** Between two asks: none once this is over, and less as the hub is reached again. */
     const rest = async (ms: number, held = 0) => {
       signal.throwIfAborted();
       await shown.pauses.pause(ms, held);

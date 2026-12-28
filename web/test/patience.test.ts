@@ -190,15 +190,16 @@ test("no answer at all, as over a connection that went with the network: asked a
 
 test("one better not asked twice: as the page is back, its answer has a moment to be there — however late its own time was up", async (t) => {
   const c = clock(t);
-  for (const slept of [5_000, 600_000]) {
+  for (const [slept, first] of [[5_000, "its page"], [600_000, "its page"], [600_000, "its timers"]] as const) {
     for (const there of [true, false]) {
       let asked = 0;
       let answer = (_: string) => {};
       const got = keepTrying(() => (asked++, asked === 1 ? new Promise<string>((r) => (answer = r)) : Promise.resolve("the second")), { everyMs: 1_000, mostMs: 5_000, page: c.page, spareMs: 3_000 });
       await flush();
-      const what = `${slept} ms, ${there ? "there" : "lost"}`;
-      // Its timers stood still: they are run as it wakes, whatever comes first.
+      const what = `${slept} ms, ${first} first, ${there ? "there" : "lost"}`;
+      // Its timers stood still, and are run as it wakes: before its page is told, or after.
       t.mock.timers.setTime(Date.now() + slept);
+      if (first === "its timers") await c.pass(1);
       await c.back();
       assert.equal(asked, 1, what);
       if (there) answer("the first");
