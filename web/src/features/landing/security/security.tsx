@@ -6,8 +6,10 @@ import { CaretDownIcon, InfoIcon, XIcon } from "@phosphor-icons/react";
 import { useEventListener } from "usehooks-ts";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { cn } from "@/lib/cn";
+import { PLAN_TABLE } from "@/lib/hub/plan";
 import { cjkTracking, DocumentHead, MailLink, PASSIVE, PublicLayout, Section, SectionHead, SECURITY_EMAIL, SUBHEAD, TextLink, usePageMeta } from "../page-kit";
 import { RepoLink } from "./repo-link";
+import { ThreatsSection } from "./threats-section";
 import "../copy";
 import "./security-copy";
 
@@ -35,7 +37,7 @@ import "./security-copy";
  * host), a full device (its admin), the content key (`MK`).
  */
 
-export const SECURITY_UPDATED = "2026-12-26";
+export const SECURITY_UPDATED = "2026-12-28";
 
 /** Re-exported from the shared kit to keep it out of this lazy chunk. */
 export { SECURITY_EMAIL };
@@ -103,9 +105,9 @@ function Formula({ block }: { block: keyof typeof FORMULA_BLOCKS }) {
 }
 
 /** Below xl the 44px contents bar sits under the 56px header; an anchor stops below both. */
-const sectionScroll = "max-xl:scroll-mt-[6.5rem]";
+export const sectionScroll = "max-xl:scroll-mt-[6.5rem]";
 
-function Head(props: ComponentProps<typeof SectionHead>) {
+export function Head(props: ComponentProps<typeof SectionHead>) {
   return <SectionHead {...props} className={cn("[&>p]:text-base [&>p]:text-pretty [&>p]:cjk-wrap", props.className)} />;
 }
 
@@ -223,12 +225,12 @@ function Items({ items, small }: { items: string[]; small: boolean }) {
   );
 }
 
-function P({ children }: { children: ReactNode }) {
+export function P({ children }: { children: ReactNode }) {
   const Block = hasLines(children) ? "div" : "p";
   return <Block className="max-w-[46em] text-base text-pretty text-muted cjk-wrap">{linked(children)}</Block>;
 }
 
-function List({ items }: { items: ReactNode[] }) {
+export function List({ items }: { items: ReactNode[] }) {
   return (
     <ul className="flex max-w-[46em] flex-col gap-2">
       {items.map((item, i) => (
@@ -254,7 +256,7 @@ function Chip({ children }: { children: ReactNode }) {
   return <span className={cn("inline-flex shrink-0 items-center rounded-sm bg-fg px-1.5 py-0.5 text-xs leading-4 font-semibold tracking-wider text-bg uppercase", cjkTracking)}>{children}</span>;
 }
 
-function Topic({ id, n, title, children, wide = false }: { id?: string; n: string; title: string; children: ReactNode; wide?: boolean }) {
+export function Topic({ id, n, title, children, wide = false }: { id?: string; n: string; title: string; children: ReactNode; wide?: boolean }) {
   const anchor = id ?? `t${n.replace(".", "-")}`;
   if (wide) {
     return (
@@ -322,7 +324,7 @@ function Comparison({ left, right }: { left: { title: string; items: string[] };
 }
 
 /** Five-column tables need more width; narrow layouts stack each row's cells. */
-function Table({ label, heads, rows }: { label: string; heads: string[]; rows: string[][] }) {
+export function Table({ label, heads, rows }: { label: string; heads: string[]; rows: string[][] }) {
   const wide = heads.length >= 5;
   const grid = wide
     ? "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.3fr)_minmax(0,1fr)]"
@@ -485,7 +487,7 @@ function Definitions() {
 
 type TocEntry = { id: (typeof SECURITY_SECTIONS)[number]; title: string; line: string; chip?: string };
 
-function sectionLabel(t: TFunction, id: TocId): string {
+export function sectionLabel(t: TFunction, id: TocId): string {
   const at = SECURITY_SECTIONS.indexOf(id) + 1;
   const { title } = tocEntries(t).find((entry) => entry.id === id)!;
   return `${String(at).padStart(2, "0")} · ${title}`;
@@ -796,10 +798,11 @@ function OverviewSection() {
               title: t("What it sees"),
               items: [
                 t("**Your account** (Hub):\n- the e-mail address and whether it is verified\n- a password hash or your passkeys' public keys\n- which provider made each (from its AAGUID) and the name you gave it\n- the plan and the invite it came with\n- the usage it is counted on (bytes stored and transferred)"),
-                t("A record of the last 30 days' **changes to how you sign in**: which change, from which device, and the passkey's name (Hub)."),
+                t("A record of **changes to how you sign in** (which change, from which device, and the passkey's name), and when a sign-in link was used. Devices show the last 30 days; older entries are deleted when the next one is written, or with your account (Hub)."),
+                t("For a **sign-in link** or a **QR code that lets a phone join**: when it was made and used, and which device registered with it, until 2 days after it ran out (Hub)."),
                 t("The **IP address** of every request and connection (Hub)."),
                 t("What **kind of device** each browser or phone is, as a short name such as “iPhone · Safari” made from its User-Agent; it does not keep the User-Agent itself (Hub)."),
-                t("Each device's **random id and public keys**, when it joined and was last seen, when a device that runs AI went online or offline, which relays it is on and its round trip to each (a rough location), and the version and protocol features it declares (Hub)."),
+                t("Each device's **random id and public keys**, when it joined and was last seen, how it first signed in, when a device that runs AI went online or offline, which relays it is on and its round trip to each (a rough location), and the version and protocol features it declares (Hub)."),
                 t("**The device chain**: which devices belong to the account, which of them run AI, and which device added which."),
                 t("Which device that runs AI is the account's **main device**."),
                 t("From the relays' metering reports, **how many bytes** each account's channels carried in each minute. The **sizes and timing** of a single channel's traffic, which is not padded (when you work, how much output there is, the rhythm of typing in a terminal), are seen by the relay that carries it ([[section 07|threats]])."),
@@ -939,6 +942,7 @@ function KeysSection() {
         <Topic n="3.2" title={t("Adding a device")}>
           <List
             items={[
+              t("A device you already have can show a **QR code for your phone's camera**. The code carries a one-time secret and your account key's fingerprint, after the link's #, which browsers do not send to a server. Droppen Hub gets only a value made from the secret, so it can let the phone ask to join but **cannot stand in for it**. The phone checks the account against the fingerprint, both screens show the same **check code**, and nothing is added until you confirm that they match. Anyone else who scans it while it works sees your e-mail address and, if they join with it before you do, your account (such as its plan and recent changes to how you sign in) and its list of devices until you turn them away, or for about a day if you do nothing. They see no session, and nobody is added unless you confirm that the check codes match. It works once, for 5 minutes (Hub)."),
               t("A new browser or phone shows a **QR code**, or text to paste, with its public keys and a one-time secret. A device you already have reads it, you **compare fingerprints**, and it signs the addition and delivers the keys under a MAC made with that secret."),
               t("Without a camera, an **8-digit code** instead runs CPace over X25519 through Droppen Hub: **one guess per run**, enforced at both ends, and the code is spent after one try."),
               t("A device that runs AI joins with a **one-time code** from a full device. It proves it knows the code's secret over its own two public keys, and the full device signs exactly those keys into the chain. Droppen Hub sees only values derived from the secret (a lookup token and the proof), never the secret, so it **cannot enroll a device of its own**."),
@@ -962,7 +966,7 @@ function KeysSection() {
           <P>{t("With every browser and phone lost and no recovery words, **nobody can decrypt** the copies Droppen Hub stores, us included. You can still sign in, but no device is left to add a new one, and starting the account over is not offered yet. Each device that runs AI **pinned its account key and genesis** and refuses any other: a new genesis, made by you, by someone with your password or mailbox, or by Droppen Hub, is accepted by that device only once you add the device again, on the device itself.")}</P>
         </Topic>
         <Topic n="3.6" title={t("Passkeys, today")}>
-          <P>{t("A passkey **signs you in** to Droppen Hub: it gives the same short sign-in session a password does (Hub): 15 minutes, enough to see the account and its devices, read the chain and register this browser's device key. Everything else needs a **device session**, signed by a device key, and what a device may do is **decided by the chain**: a device the chain does not list gets only ciphertext. Adding or removing a passkey and setting, changing or removing the password take a full device and a fresh passkey or the current password, and each such change shows on your other full devices.")}</P>
+          <P>{t("A passkey **signs you in** to Droppen Hub: it gives the same short sign-in session a password does (Hub): 15 minutes, enough to see the account and its devices, read the chain and register this browser's device key. Everything else needs a **device session**, signed by a device key, and what a device may do is **decided by the chain**: a device the chain does not list gets only ciphertext. Adding or removing a passkey and setting, changing or removing the password take a full device and a fresh passkey or the current password, and each such change shows on your other full devices. A link sent by e-mail signs in the same way, for whoever forgot the password (Hub): it works once, for 15 minutes, registers one browser at most, and changes neither the password nor your passkeys. A browser that signed in and is still waiting for confirmation can see your account and its list of devices for about a day before the unconfirmed registration expires (Hub), but sees no session. **Signing in alone opens no session in a new browser. A browser that signed out but still has its keys is still a device of your account: it shows your sessions as soon as it signs in again, by a link too.** If you give a browser away, remove it in my devices.")}</P>
           <P>{t("A passkey can also let a new browser **ask to join**: when you add one on a full device it does, unless you untick that (it needs a passkey that supports PRF); the passkey you signed up with does only once you switch it on. That puts a **passkey slot** on the chain: a key derived from the passkey's PRF output, which only that passkey can produce. A new browser that signs in with the passkey derives the same key, checks the slot on the chain, and adds itself as a pending, limited device, which every device announces. It gets no key until a full device pairs with it, by its 8-digit code or QR code, and approves exactly the keys on its screen; then it becomes a full device and receives the user key through the pairing. Any full device can remove it instead. A passkey **holds no encryption key and unlocks none**: a slot only lets a device ask.")}</P>
         </Topic>
         <Note>{t("**Not live**: a **passkey letting a new device in** without a full device's approval.\n**In testing**: **renewing the identity key of a device that runs AI in place** ([[section 06|renewal]]).")}</Note>
@@ -1026,6 +1030,7 @@ function OfflineSection() {
         <Topic n="5.4" title={t("When keys change")}>
           <P>{t("Each content key epoch has its **own stream names** once one of your devices has told the device that runs AI that it reads them (every current app does). After a rotation the device that runs AI moves its index and status to the new names at once, and its sessions within six hours, in random order, or at once when the rotation re-encrypts. With re-encryption it rebuilds its streams from its own transcripts under the new key, and Droppen Hub is asked to delete the old ciphertext. Drafts still being written are **never stored**: they are sent only to live readers, signed by the device that runs AI and accepted only under the current epoch.")}</P>
         </Topic>
+        <Note>{t("Copies hold the session list, device status (such as its name, system and versions, some settings, and your AI accounts' names, e-mail addresses and quotas), and recent sessions started through Droppen (including command output and any file contents or diffs shown in them); interactive terminals are end-to-end encrypted too, but no copy of them is kept. Droppen Hub has no key to open them, and keeps the last {{free}} days on Free or {{pro}} on Pro (Hub). There is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub.", { free: PLAN_TABLE.free!.retentionDays, pro: PLAN_TABLE.pro!.retentionDays })}</Note>
     </Section>
   );
 }
@@ -1119,71 +1124,6 @@ function RenewalSection() {
             }}
           />
           <P>{t("Renewal protects what comes after it. It **cannot take back** what a copy already had:\n- that device's transcripts and files\n- credentials stored on it such as AI and SSH logins\n- earlier content keys and the ciphertext under them\nNor can it **remove a backdoor** left on the device, which needs checking or reinstalling. Droppen Hub sees which device renewed and when.")}</P>
-        </Topic>
-    </Section>
-  );
-}
-
-function ThreatsSection() {
-  const { t } = useTranslation();
-  const heads = [t("Who"), t("Can"), t("Cannot")];
-  const rows = [
-    [
-      t("Droppen Hub, or whoever runs or compels it"),
-      t("- **See the metadata in [[section 01|overview]]**\n- **Serve a modified page** on droppen.app itself, or through our GitHub or Cloudflare accounts, which build and host my.droppen.app (last row; [[7.1|t7-1]])\n- **Serve a modified installer** (droppen.app/install.sh comes from the Hub, and the release key it checks downloads with is written inside that script, so whoever replaces the script replaces the check; /.well-known/droppen-build comes from the same Hub and proves nothing against it; [[7.1|t7-1]])\n- **Point a download button at another file** (the buttons go through droppen.app/dl/…, which redirects to GitHub)\n- **Publish a signed release or update of their own**, if they also control our GitHub account and its release keys\n- **Refuse service**\n- **Delete data**\n- **Delay the newest records or chain entries**\n- **Analyse traffic**"),
-      t("Through the protocol alone:\n- **decrypt content**\n- **forge commands** (only devices on the chain are admitted, and the first message asks for nothing)\n- **add a device of its own**\n- **slip in keys** (they are sender-authenticated and committed on the chain)\n- **forge or quietly change records** (signed heads)\n- **take over a device that runs AI with a new genesis** (it pinned the account key)\n- **change an installed desktop app or its updates from Droppen Hub** (the Mac app and the AppImage take updates from GitHub and check them against a key built into the app)"),
-    ],
-    [t("A Droppen relay"), t("- See **ids, IP addresses, and the sizes and timing** of the channels it carries\n- **Drop them**"), t("- **Read or change them**\n- **Splice two sessions together** (the prologue binds both ids)")],
-    [t("The network, or a STUN server"), t("See **IP addresses, and the sizes and timing** of traffic."), t("- **Read signalling or content**\n- **Sit in the middle of a direct path** (both DTLS fingerprints are bound into its handshake)")],
-    [t("A stolen phone or browser"), t("Until you remove it, a full browser or phone can:\n- **read all history** (its user key opens every content key in the keyring)\n- **control your devices that run AI**\n- **sign chain entries** such as adding a device of its own (which every device announces) or removing your other devices\nA limited one reads and controls only the devices that let it in."), t("After removal:\n- **sign entries**\n- **open channels**\n- **read anything sealed under the new keys**\n- **forge records with old stream keys**\n(against a Hub that withholds the removal, see [[2.6|t2-6]])")],
-    [
-      t("A stolen device that runs AI, or a program running as its user"),
-      t("**Anything you can do on that device**, including reading its identity seed and acting as it, and **control the devices that run AI that let it in**, until it is removed or added again."),
-      t("- **Read streams of devices that never let it control them**\n- **Sign chain entries or hold the user key** (it is never a full device)"),
-    ],
-    [t("A stolen password or passkey"), t("- **Use the service and see the account and its devices**\n- **Register devices of its own**, which cannot join without a full device\n- With a passkey that may let devices join, **add one as a pending device**, which every device announces"), t("**Read or delete data**, or **take over a device**: a sign-in session sees only the account, its devices and the chain, and a device the chain does not list as active gets only ciphertext.")],
-    [
-      t("Stolen recovery words and password"),
-      t("**Hold the keys to all history at once**. A device that joins with the words is pending: an honest Droppen Hub does not serve it the stored copies until it is approved or activates itself (Hub); a compromised Hub can serve them at once ([[3.4|t3-4]])."),
-      t("**Control a device that runs AI or sign entries** for **24 hours** unless a full device approves; meanwhile every device warns, and any full device can veto."),
-    ],
-    [
-      t("A modified web page"),
-      t("Cloudflare builds my.droppen.app and www.droppen.app from GitHub main and hosts them; Droppen Hub serves older app paths on droppen.app. Served to you once, a modified page can do anything this browser can:\n- **read all history** (its user key opens every content key in the keyring)\n- **control your devices that run AI**\n- **sign chain entries** such as adding a device of its own (which every device announces, [[2.7|t2-7]])\n- since code on the same origin can unseal what the page stores, **export this browser's private keys and user keys**"),
-      t("**Change the code of the local web app or the desktop app**, which load no code from Droppen Hub or Cloudflare."),
-    ],
-  ];
-  return (
-    <Section id="threats" seam="right" className={sectionScroll}>
-        <Head
-          label={sectionLabel(t, "threats")}
-          title={t("Who could attack, and what each of them can do.")}
-          lead={t("The design assumes Droppen Hub may be malicious, or compelled. Here is what each position can and cannot do, as the protocol stands today.")}
-        />
-        <Table label={t("Threat model")} heads={heads} rows={rows} />
-        <Topic n="7.1" title={t("The web-delivery gap")}>
-          <P>{t("Cloudflare builds **my.droppen.app** and **www.droppen.app** from this repository's main branch on GitHub and hosts them ([[docs/web-deploy.md]]). End-to-end encryption protects your data from Droppen Hub, but **not from a page changed at Cloudflare, GitHub or Droppen Hub, or by anyone with access to our accounts there, us included**: such a page can do anything this browser can. WebCrypto's non-extractable keys **do not stop code on the same origin**: such code can unseal the stored device key and user keys just as the real page does, and send them anywhere.")}</P>
-          <P>{t("**www.droppen.app** shows this page and the other public ones: the same build as my.droppen.app, which never reads or stores a key there. Both are rebuilt from main on every change, so they can be newer than the latest release: to check them, build the same commit. **api.droppen.app** is the canonical address devices that run AI and relays connect to; droppen.app is the Hub's own address, still answers older installs, redirects public pages to www.droppen.app and serves an attested release on older app paths. A browser set up at droppen.app before the app moved to my.droppen.app either moves its keys to my.droppen.app once, from one page to the other inside the browser, or is added again as a new device; in both cases the keys never pass through the Hub.")}</P>
-          <List
-            items={[
-              t("Each release carries **web-manifest.json**, the SHA-256 of every file of its web app, and since v0.2.127 a **signed attestation** of it, both made by the release workflow ([[.github/workflows/release.yml]]); the page's Content-Security-Policy allows only its own scripts. A script, [[scripts/verify-web.mjs]], compares what my.droppen.app, www.droppen.app and droppen.app serve with the latest release's manifest by default, and fails a page served without a sufficient Content-Security-Policy ([[docs/web-integrity.md]] says how)."),
-              t("A check **cannot see a page served once, to one person**, nor clean a browser that already cached a bad one."),
-              t("For high assurance, use the **desktop app**, signed with Apple's Developer ID and notarised on macOS (attested releases on Linux), or the **local web app** that the droppen program serves from its own binary: neither loads code from Droppen Hub or Cloudflare."),
-            ]}
-          />
-          <P>{t("**Installing without trusting Droppen Hub**: droppen.app/install.sh comes from the Hub, and the release key it checks downloads with is written inside it. To take the Hub out of the install or upgrade, fetch the script and its Sigstore bundle from the GitHub release, verify them with gh attestation verify, and run that copy ([[Install without trusting Droppen Hub|docs/install.md#install-without-trusting-droppen-hub]]). This trusts GitHub, Sigstore and this repository's release workflow instead.")}</P>
-        </Topic>
-        <Topic n="7.2" title={t("Limits we know of")}>
-          <List
-            items={[
-              t("**Metadata and traffic analysis**: padding hides a stored record's size within its bucket; it hides neither when you work nor, on a live channel, how much output there is or the rhythm of your typing."),
-              t("**A Hub that withholds a removal** can keep a removed device in control for up to 7 days, and longer if it also freezes every other full device on the same head until one of them notices ([[section 2.6|t2-6]])."),
-              t("On a device that runs AI, the **identity seed is a file** that any program running as its user can read. Keeping it in the system keychain comes later."),
-              t("The pairing code's **Elligator 2 map is not constant-time**; the code is single-use and spent after one try."),
-              t("**Notifications sent through Bark**, if you set it up, go to Bark's server unencrypted."),
-              t("**Internal security reviews only**; no external audit yet."),
-            ]}
-          />
         </Topic>
     </Section>
   );

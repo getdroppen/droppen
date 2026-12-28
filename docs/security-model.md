@@ -43,9 +43,11 @@ how to check them.
   by e-mail lets a browser register as a device; what it may read is decided by
   the chain, which a device already in the account, or your recovery words, has
   to add it to. Someone who can read your mail can therefore sign in with a link
-  and wait there, and every device of the account is told so; they cannot
-  read a session, add a passkey, or change the password without the current
-  one or one of your passkeys. A browser that signed out keeps its device keys
+  and wait there, and every device of the account is told so; while waiting for
+  confirmation, that browser can see your account and its list of devices for
+  about a day before the unconfirmed registration expires, but it cannot read a
+  session, add a passkey, or change the password without the current one or one
+  of your passkeys. A browser that signed out keeps its device keys
   and stays in the account: signed in again, by whichever way, it opens your
   sessions at once. Whoever has both that browser and your mailbox can do the
   same, so remove a browser you gave away in my devices. The token in such a
@@ -59,11 +61,15 @@ how to check them.
   more. The two devices prove to each other that they have the secret, the phone
   stops if the account it is served is not the one in the code, and nothing is
   added before you have compared the check code on both screens and confirmed
-  it. That last step is yours alone: someone who scanned the code before you did
-  gets as far as that question, with another check code. A code works once,
-  within 5 minutes. The phone's page takes it off the address as it opens, but
-  the browser may have noted the address as it was opened in its own history
-  ([passkeys.md](passkeys.md), §3.11, in Chinese).
+  it. That last step is yours alone: anyone else who scans the code while it
+  works sees your e-mail address and, if they join with it before you do, your
+  account (such as its plan and recent changes to how you sign in) and its list
+  of devices until you turn them away, or for about a day if you do nothing.
+  They see no session, and nobody is added unless you confirm that the check
+  codes match. A code works once, within 5 minutes. The phone's page
+  takes it off the address as it opens, but the browser may have noted the
+  address as it was opened in its own history ([passkeys.md](passkeys.md),
+  §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts
@@ -76,11 +82,13 @@ how to check them.
     its AAGUID, and the name you gave it), the plan (and the invite it came
     with, if any), and the usage it is counted on (bytes stored and
     transferred);
-  - a record of the last 30 days' changes to how you sign in: which change,
-    from which device, and the passkey's name; and that a link sent by e-mail
-    signed someone in;
-  - for a sign-in link you ask for: that it was asked for, sent and used, when,
-    and which device registered with it, until some days after it ran out;
+  - a record of changes to how you sign in (which change, from which device,
+    and the passkey's name), and when each link sent by e-mail was used. Devices
+    show the last 30 days; older entries are deleted when the next one is
+    written, or with your account;
+  - for a sign-in link you ask for: when it was asked for, sent and used, and
+    the id of the device it added (holding no link, e-mail address, IP address
+    or browser information), until 2 days after it ran out;
   - the IP address of every request and connection (its rate limits are keyed
     on it);
   - the User-Agent of every request, of which it keeps only a short name for
@@ -91,9 +99,11 @@ how to check them.
     secret, which device made it, when, and which device registered with it, for
     2 days after it ran out;
   - each device's and computer's random id and public keys, when it was
-    registered and last seen, when a computer went online or offline, which
-    relays it is on and its round trip to each (a rough location), and the
-    version and protocol features the local program declares;
+    registered and last seen, how it first signed in (such as by a link or a QR
+    code; kept until you delete your account for devices that joined), when a
+    computer went online or offline, which relays it is on and its round trip to
+    each (a rough location), and the version and protocol features the local
+    program declares;
   - the device chain: which devices belong to the account, which of them run
     AI, which device added which, and which computer is the account's main
     device;

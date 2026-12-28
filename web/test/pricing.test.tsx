@@ -451,6 +451,8 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
     "never more than 12 months after you last joined: older entries are deleted automatically.",
     `To be taken off, write to ${PRIVACY_EMAIL} from that address and we will delete it.`,
     "Your sessions and terminals are encrypted on your devices, and only your devices hold the keys.",
+    "If you ask for a sign-in link: when it was asked for, sent and used, and the id of the device it added. This record holds no link, e-mail address, IP address or browser information, and is deleted 2 days after the link runs out",
+    "Changes to how you sign in (what happened, when, from which device, and the passkey's name), and when each sign-in link was used. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device that joined we also keep how it first signed in, such as by a link or a QR code, until you delete your account",
     "Which of your devices are online, when they connect and from which IP address",
     `What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to ${PROVIDER_LOG_DAYS} days) and the web server in front of the Guangzhou relay do (see below)`,
     "What is said in a session, or typed and shown in a terminal",
@@ -475,7 +477,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
   }
   assert.doesNotMatch(words, /in padded sizes|gone at once and for good|nobody, us included, can bring it back|internal plan|3650/);
   assert.doesNotMatch(words, /a matter of minutes/, "the ids are kept as long as the address's hash, not minutes");
-  assert.equal(PRIVACY_UPDATED, "2026-12-26");
+  assert.equal(PRIVACY_UPDATED, "2026-12-28");
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL}"`));
   assert.equal(primaries(html), 0, "nothing to do here but read");
   const cn = text(drawPrivacy("zh-CN"));
@@ -518,7 +520,8 @@ test("the privacy notice names the providers that run parts of the service, wher
     "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates.",
     "Browser notifications go from your own device straight to your browser's push service (Apple, Google, Microsoft or Mozilla), encrypted for that browser. If you set up Bark, they also go to Bark's server, which can read them. Neither passes through our servers.",
     // The retention of each public plan, as the hub's plans have it (`lib/hub/plan.ts`).
-    `The encrypted copies of your sessions: the last ${PLAN_TABLE.free!.retentionDays} days on Free and ${PLAN_TABLE.pro!.retentionDays} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.`,
+    `The encrypted copies of your sessions: the last ${PLAN_TABLE.free!.retentionDays} days on Free and ${PLAN_TABLE.pro!.retentionDays} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status (such as its name, system and versions, some settings, and your AI accounts' names, e-mail addresses and quotas); interactive terminals are end-to-end encrypted too, but no copy of them is kept. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.`,
+    "When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. If that device joins your account, its own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device.",
     `An account whose e-mail address was never verified, and that never added a device, is deleted after ${UNVERIFIED_ACCOUNT_DAYS} days.`,
   ]) {
     assert.ok(words.includes(line), `missing: ${line}`);

@@ -468,7 +468,7 @@ that closes the connection (4400).
 | 4403 | removed from the account (device or machine), revoked (relay), or a retired relay; a host's device role while its identity key is being renewed, or an isolated host's agent connection (`rotation_pending`); the account suspended or deleted (`account_suspended`, `account_deleted`; on a relay, the account-wide `revoke` of a deleted account) | hub, relay |
 | 4409 | the enrollment was already completed | hub (`/v1/agent`) |
 | 4419 | the ticket ran out and was not renewed | relay |
-| 4429 | too many attempts (enrollment, relay registration), or over the account's connections on a relay | hub, relay |
+| 4429 | too many attempts (enrollment, relay registration), over the device's or account's open connections on the hub (`too_many_connections`), or over the account's connections on a relay | hub, relay |
 
 **Channel `CLOSE` codes** (inside `CLOSE` frames, per channel; the
 connection stays):
@@ -512,5 +512,6 @@ Codes 4408 and 4412 from the agent are end to end: the hub and relays pass
 | `unknown_enrollment` | — | no such code, or expired or used: try another |
 | `enrollment_gone` | 4409 | |
 | `too_many_attempts` | 4429 | |
+| `too_many_connections` | 4429 | a device or account has reached its limit of simultaneous open connections; new connections are refused while existing ones stay up |
 | `chain_unavailable`, `unavailable` | 1011 | |
 | `bad_attestation` | — | an `ATTEST` the hub refused |

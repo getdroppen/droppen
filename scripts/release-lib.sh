@@ -11,6 +11,10 @@
 # MIN_FREE_GB, KEEP_WORK, WATCHED (and LINUX_PID, for the Linux build),
 # TARGETS, SRC, COMMIT_TIME. Every function prints, exits and returns exactly
 # as the copy it replaces did.
+#
+# release.yml also runs the steps that only read and repack what a Mac built
+# on Linux (its stage, desktop, verify and publish jobs); on_mac, lipo,
+# plist_value and builder_home are where the two differ.
 
 say() { printf '\n== %s\n' "$*"; }
 
@@ -19,6 +23,65 @@ die() { printf '%s: %s\n' "$RELEASE_DIE_NAME" "$*" >&2; exit 1; }
 # The usage text: the comment block at the top of the script, from its second
 # line to the line matching $1 (which is dropped), without the leading "# ".
 release_usage() { sed -n "2,${1:-/^set -euo/}p" "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+on_mac() { [ "$(uname -s)" = Darwin ]; }
+
+# Off a Mac, `lipo` is LLVM's, which takes the options used here (-create,
+# -thin, -archs, -info, -verify_arch) and writes the same bytes. release.yml
+# takes it from .github/release-tools.lock; nothing else stands in for it.
+# (Its -archs ends in a space, Apple's does not.)
+if ! on_mac; then
+  lipo() { if [ "${1:-}" = -archs ]; then llvm-lipo "$@" | sed 's/ $//'; else llvm-lipo "$@"; fi; }
+fi
+
+# A top-level value of a property list, by the key's whole name (true or false
+# for a boolean); fails when there is none.
+plist_value() { # file, key
+  if on_mac; then
+    plutil -extract "${2//./\\.}" raw "$1"
+  else
+    python3 -I -c '
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    value = plistlib.load(f).get(sys.argv[2])
+if value is None:
+    sys.exit(f"{sys.argv[1]} has no {sys.argv[2]}")
+print(str(value).lower() if isinstance(value, bool) else value)
+' "$1" "$2"
+  fi
+}
+
+# The first builder's home directory that file $1 still names, or nothing:
+# this machine's, and those of GitHub's macOS and Linux runners, because the
+# job that checks a program may not be the kind of machine that built it.
+builder_home() {
+  local home
+  # (No home, or `/`, is nobody's: it would be in every file.)
+  for home in "${HOME%/}/" /Users/runner/ /home/runner/; do
+    [ "$home" != / ] || continue
+    if LC_ALL=C grep -aqF "$home" "$1"; then
+      printf '%s\n' "$home"
+      return 0
+    fi
+  done
+}
+
+# Whether program $1 is, by its own text, version $2 built from commit $3 of
+# repository $4: `<version>+g<short commit>`, as the server is built to say.
+# For a program this machine cannot run. The commit is compared as a commit:
+# git's short form is as long as the clone that made it needed. What follows
+# it in the file may look like more of it, so what counts is how far it is
+# this commit, and whether that much of it names this commit alone.
+names_commit() { # file, version, commit, repository
+  local text n
+  while IFS= read -r text; do
+    n=40
+    while [ "$n" -ge 7 ] && [ "${text:0:n}" != "${3:0:n}" ]; do n=$((n - 1)); done
+    [ "$n" -ge 7 ] || continue
+    [ "$(git -C "$4" rev-parse --verify --quiet "${3:0:n}^{commit}" 2>/dev/null)" != "$3" ] || return 0
+  done < <(LC_ALL=C grep -aoE "${2//./\\.}\+g[0-9a-f]{7,40}" "$1" | sed 's/^.*+g//' | LC_ALL=C sort -u)
+  return 1
+}
 
 free_gb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'; }
 

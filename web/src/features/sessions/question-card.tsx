@@ -11,6 +11,7 @@ import { isImeKeydown } from "@/lib/ime";
 import {
   answerBody,
   answersOnTap,
+  beatenQuestionText,
   EMPTY_DRAFT,
   effectiveQuestion,
   questionIsOpen,
@@ -36,6 +37,7 @@ import {
   releaseDecision,
   sendDecision,
   takeDecision,
+  useBeatenDecision,
   useDecided,
   useDecisionInFlight,
   useDecisionTurnedDown,
@@ -174,6 +176,7 @@ function RequestCard({
   const unconfirmed = useDecisionUnconfirmed(target);
   // Said by whichever card of the request is drawn, not only the one that sent it.
   const turnedDown = useDecisionTurnedDown(target);
+  const beaten = useBeatenDecision<SessionQuestion>(target);
   const local = useDecided<SessionQuestion>(target);
   // What the session's own state lists: settled may be an answer the device takes back, open again is it taken back.
   const listedOpen = record === undefined ? null : questionIsOpen(record.state);
@@ -218,6 +221,10 @@ function RequestCard({
           route(target),
           (error) => settledQuestionOf(error) !== null,
         );
+      } catch (error) {
+        const settled = settledQuestionOf(error);
+        if (settled) noteRefused(target, settled);
+        throw error;
       } finally {
         release();
       }
@@ -229,10 +236,6 @@ function RequestCard({
       const storage = browserStorage();
       if (storage && draftKey) removeRequestDraft(storage, draftKey);
       confirmDecision(target, question);
-    },
-    // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
-    onError: (error, { target }) => {
-      if (settledQuestionOf(error)) noteRefused(target);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
@@ -276,6 +279,7 @@ function RequestCard({
       busy={busy}
       held={held}
       unconfirmed={unconfirmed}
+      beaten={beaten ? beatenQuestionText(beaten.record, t, beaten.ownDoubt) : null}
       error={refusal}
       onDraft={setStoredDraft}
       onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
@@ -308,6 +312,7 @@ export function QuestionCardView({
   busy = false,
   held = false,
   unconfirmed = null,
+  beaten = null,
   error = null,
   onDraft = () => {},
   onSubmit,
@@ -324,6 +329,8 @@ export function QuestionCardView({
   held?: boolean;
   /** An answer went unanswered and is not known to have gone ([`Unconfirmed`]): nothing is sent until it is. */
   unconfirmed?: Unconfirmed | null;
+  /** Notice shown when another device already settled this question first. */
+  beaten?: string | null;
   /** Why the last attempt failed, when it did not fail by losing a race. */
   error?: string | null;
   onDraft?: (next: QuestionDraft) => void;
@@ -397,6 +404,13 @@ export function QuestionCardView({
       ) : (
         <div className="text-xs leading-5 whitespace-pre-wrap">{item.detail ?? item.text}</div>
       )}
+      <div role="status" aria-live="polite">
+        {!open && question !== null && entries.length > 0 && beaten && (
+          <p data-question-beaten="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+            {beaten}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

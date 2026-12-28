@@ -1,33 +1,41 @@
 import { useMutation } from "@tanstack/react-query";
-import { CircleNotchIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo } from "react";
+import { CircleNotchIcon, ShieldWarningIcon, XIcon } from "@phosphor-icons/react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useInterval } from "usehooks-ts";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
+import { countdownTick, ROTATION_NOTICE_SECONDS } from "@/features/accounts/session-rotation";
 import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { usePaneVisible } from "@/lib/pane-visibility";
 import {
+  clearSessionBeatenDecisions,
   confirmDecision,
   DecisionRefusedOpen,
   DecisionTimedOut,
   DecisionUnconfirmed,
+  dismissBeatenDecision,
   lookAgain,
   noteRecord,
   noteRefused,
   releaseDecision,
   sendDecision,
   takeDecision,
+  useBeatenDecision,
   useDecided,
   useDecisionInFlight,
   useDecisionTurnedDown,
   useDecisionUnconfirmed,
+  useSessionBeatenDecisions,
   type DecisionRoute,
   type DecisionTarget,
   type Unconfirmed,
 } from "./decision-flight";
 import {
   alwaysAllowNote,
+  beatenPermissionText,
   effectivePermission,
   hasRejectOption,
   permissionOptionLabel,
@@ -55,6 +63,64 @@ export interface PermissionHold {
   retry?: () => void;
 }
 
+/** Auto-dismiss timing for beaten-permission notices (tests override for speed). */
+export const beatenNoticeTiming = { seconds: ROTATION_NOTICE_SECONDS, tickMs: 1000 };
+
+function BeatenPermissionNotice({
+  requestId,
+  record,
+  ownDoubt,
+  onDismiss,
+}: {
+  requestId: string;
+  record: SessionPermission;
+  ownDoubt: boolean;
+  onDismiss?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [left, setLeft] = useState(() => beatenNoticeTiming.seconds);
+  const [held, setHeld] = useState(false);
+  const paneVisible = usePaneVisible();
+
+  useInterval(() => {
+    const visible = document.visibilityState === "visible";
+    setLeft((n) => countdownTick(n, { visible, held: false }));
+  }, onDismiss && !held && paneVisible ? beatenNoticeTiming.tickMs : null);
+
+  useEffect(() => {
+    if (left === 0) onDismiss?.();
+  }, [left, onDismiss]);
+
+  return (
+    <div
+      data-permission-beaten={requestId}
+      data-signal="warn"
+      onPointerEnter={() => setHeld(true)}
+      onPointerLeave={() => setHeld(false)}
+      className="relative flex items-center gap-2 overflow-hidden rounded-md border border-border bg-warn/7 px-3.5 py-2 text-2xs leading-4 text-warn-fg"
+    >
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
+      <span className="min-w-0 flex-1 break-words">
+        <span className="font-medium">{beatenPermissionText(record, t, ownDoubt)}</span>
+        {record.title && <span className="ml-1.5 font-mono text-muted">{record.title}</span>}
+      </span>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label={t("dismiss")}
+          title={held ? t("dismiss") : t("closes by itself in {{n}} s", { n: left })}
+          onClick={onDismiss}
+          onFocus={() => setHeld(true)}
+          onBlur={() => setHeld(false)}
+          className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-sm px-1 font-mono text-2xs tabular-nums text-muted hover:bg-hover hover:text-fg pointer-coarse:-my-2.5 pointer-coarse:-mr-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11 max-md:-my-2.5 max-md:-mr-2 max-md:min-h-11 max-md:min-w-11"
+        >
+          {held ? <XIcon className="size-3" /> : <span data-countdown="">{left}</span>}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Every pending tool permission prompt for the current session, docked above
  * the composer so it is immediately actionable on phone and desktop alike.
@@ -73,9 +139,42 @@ export function PendingPermissions({
   /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
   hold?: PermissionHold | null;
 }) {
-  if (permissions.length === 0) return null;
+  const { t } = useTranslation();
+  const machine = useMachine();
+  const beatenAll = useSessionBeatenDecisions<SessionPermission>(machine, "permission", session);
+  const pendingIds = useMemo(() => new Set(permissions.map((p) => p.requestId)), [permissions]);
+  const beaten = useMemo(() => beatenAll.filter((entry) => !pendingIds.has(entry.requestId)), [beatenAll, pendingIds]);
+  // Clear beaten permission notices when switching away from or leaving the session.
+  useEffect(() => {
+    if (!session) return;
+    const current = { source: session.source, id: session.id };
+    return () => clearSessionBeatenDecisions(machine, "permission", current);
+  }, [machine, session?.source, session?.id]);
+  const dismiss = useCallback(
+    (requestId: string) => {
+      if (!session) return;
+      dismissBeatenDecision({ machine, kind: "permission", source: session.source, id: session.id, requestId });
+    },
+    [machine, session?.source, session?.id],
+  );
+  const active = permissions.length > 0 || beaten.length > 0;
   return (
-    <div data-permissions-dock="" className="flex flex-col gap-2 px-4 pt-2 max-md:px-2">
+    <div data-permissions-dock="" className={active ? "flex flex-col gap-2 px-4 pt-2 max-md:px-2" : undefined}>
+      {/* Keep role="status" around only the static notice sentences so the ticking countdown button never causes screen readers to re-announce every second. */}
+      <div role="status" aria-live="polite" data-permissions-status="" className="sr-only">
+        {beaten.map(({ requestId, record, ownDoubt }) => (
+          <span key={requestId}>{beatenPermissionText(record, t, ownDoubt)}</span>
+        ))}
+      </div>
+      {beaten.map(({ requestId, record, ownDoubt }) => (
+        <BeatenPermissionNotice
+          key={requestId}
+          requestId={requestId}
+          record={record}
+          ownDoubt={ownDoubt}
+          onDismiss={session ? () => dismiss(requestId) : undefined}
+        />
+      ))}
       {permissions.map((permission) => (
         <PermissionCard key={permission.requestId} record={permission} source={source ?? session?.source} session={session} hold={hold} />
       ))}
@@ -112,6 +211,7 @@ export function PermissionCard({
   const unconfirmed = useDecisionUnconfirmed(target);
   // Said by whichever card of the request is drawn, not only the one that sent it.
   const turnedDown = useDecisionTurnedDown(target);
+  const beaten = useBeatenDecision<SessionPermission>(target);
   const local = useDecided<SessionPermission>(target);
   // What the session's own state lists: decided may be a decision the device takes back, pending again is it taken back.
   const listedOpen = record.state === "pending";
@@ -135,28 +235,31 @@ export function PermissionCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to decide travels with the decision: never the card's props at the time it lands.
-    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) =>
-      decision.kind === "look"
-        ? lookAgain(target, route(target))
-        : sendDecision(
-            target,
-            async (signal) => {
-              const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
-                params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
-                body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
-                signal,
-              });
-              if (res.error || !res.data) throw new ApiError(res.error);
-              return res.data.permission;
-            },
-            route(target),
-            (error) => settledPermissionOf(error) !== null,
-          ),
-    onSuccess: (settled, { target }) => confirmDecision(target, settled),
-    // A refusal naming the permission decided may name a moment the device takes back: see `noteRefused`.
-    onError: (error, { target }) => {
-      if (settledPermissionOf(error)) noteRefused(target);
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) => {
+      if (decision.kind === "look") return lookAgain(target, route(target));
+      try {
+        return await sendDecision(
+          target,
+          async (signal) => {
+            const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
+              params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
+              body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
+              signal,
+            });
+            if (res.error || !res.data) throw new ApiError(res.error);
+            return res.data.permission;
+          },
+          route(target),
+          (error) => settledPermissionOf(error) !== null,
+        );
+      } catch (error) {
+        // Recorded in mutationFn so it still lands if the card already unmounted on a live state update.
+        const settled = settledPermissionOf(error);
+        if (settled) noteRefused(target, settled);
+        throw error;
+      }
     },
+    onSuccess: (settled, { target }) => confirmDecision(target, settled),
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
@@ -186,6 +289,7 @@ export function PermissionCard({
       busy={busy}
       hold={hold}
       unconfirmed={unconfirmed}
+      beaten={beaten ? beatenPermissionText(beaten.record, t, beaten.ownDoubt) : null}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}
@@ -217,6 +321,7 @@ export function PermissionCardView({
   busy = false,
   hold = null,
   unconfirmed = null,
+  beaten = null,
   error = null,
   onSelect,
   onCancel,
@@ -230,6 +335,8 @@ export function PermissionCardView({
   hold?: PermissionHold | null;
   /** A decision went unanswered and is not known to have gone ([`Unconfirmed`]): none is made until it is. */
   unconfirmed?: Unconfirmed | null;
+  /** Notice shown when another device already settled this permission first. */
+  beaten?: string | null;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -376,6 +483,13 @@ export function PermissionCardView({
         {error && (
           <p data-signal="failed" className="font-mono text-2xs leading-4 break-words text-danger">
             {t("send failed:")} {error}
+          </p>
+        )}
+      </div>
+      <div role="status" aria-live="polite">
+        {!open && permission.state !== "pending" && beaten && (
+          <p data-permission-beaten={permission.requestId} data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+            {beaten}
           </p>
         )}
       </div>

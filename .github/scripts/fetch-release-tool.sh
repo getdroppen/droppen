@@ -9,7 +9,10 @@
 # <tool>      cargo-about or tauri-cli, in the version the source pins
 #             (cargo-about: ABOUT_VERSION in scripts/release-public.sh;
 #             tauri-cli: TAURI_CLI_VERSION in desktop/build.sh), which the
-#             lock must name; or one of the AppImage tools tauri-cli's bundler
+#             lock must name; or llvm-lipo, which the lock alone pins: the one
+#             program of LLVM's own release archive that joins and splits
+#             universal binaries, for the jobs that do it off a Mac
+#             (x86_64-unknown-linux-gnu only); or one of the AppImage tools tauri-cli's bundler
 #             runs to make the Linux app's AppImage, which the lock alone
 #             pins, in one version for both platforms and never a rolling
 #             tag (`continuous`):
@@ -37,7 +40,7 @@
 # repository, release or name) is refused, whatever its hash.
 set -euo pipefail
 
-USAGE='usage: fetch-release-tool.sh <cargo-about|tauri-cli|linuxdeploy|apprun|appimage-runtime> <dest> [<platform>]'
+USAGE='usage: fetch-release-tool.sh <cargo-about|tauri-cli|llvm-lipo|linuxdeploy|apprun|appimage-runtime> <dest> [<platform>]'
 TOOL=${1:?$USAGE}
 DEST=${2:?$USAGE}
 PLATFORM=${3:-aarch64-apple-darwin}
@@ -54,6 +57,7 @@ upstream_url() { # tool, version, platform
     cargo-about:aarch64-apple-darwin | cargo-about:x86_64-apple-darwin | cargo-about:x86_64-unknown-linux-musl) printf 'https://github.com/EmbarkStudios/cargo-about/releases/download/%s/cargo-about-%s-%s.tar.gz\n' "$2" "$2" "$3" ;;
     tauri-cli:*-apple-darwin) printf 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v%s/cargo-tauri-%s.zip\n' "$2" "$3" ;;
     tauri-cli:*-unknown-linux-gnu) printf 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v%s/cargo-tauri-%s.tgz\n' "$2" "$3" ;;
+    llvm-lipo:x86_64-unknown-linux-gnu) printf 'https://github.com/llvm/llvm-project/releases/download/llvmorg-%s/LLVM-%s-Linux-X64.tar.zst\n' "$2" "$2" ;;
     linuxdeploy:*-unknown-linux-gnu) printf 'https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-%s/linuxdeploy-%s.AppImage\n' "$2" "$arch" ;;
     apprun:*-unknown-linux-gnu) printf 'https://github.com/tauri-apps/binary-releases/releases/download/apprun-%s/AppRun-%s\n' "$2" "$arch" ;;
     appimage-runtime:*-unknown-linux-gnu) printf 'https://github.com/AppImage/type2-runtime/releases/download/%s/runtime-%s\n' "$2" "$arch" ;;
@@ -65,7 +69,7 @@ case "$TOOL" in
   cargo-about) PINNED=$(sed -n 's/^ABOUT_VERSION=//p' "$ROOT/scripts/release-public.sh") ;;
   tauri-cli) PINNED=$(sed -n 's/^TAURI_CLI_VERSION=//p' "$ROOT/desktop/build.sh") ;;
   # Pinned by the lock alone.
-  linuxdeploy | apprun | appimage-runtime) PINNED="" ;;
+  llvm-lipo | linuxdeploy | apprun | appimage-runtime) PINNED="" ;;
   *) die "not a tool of .github/release-tools.lock" ;;
 esac
 [ -z "$PINNED" ] || [[ "$PINNED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cannot read the version the source pins (got '$PINNED')"
@@ -96,6 +100,7 @@ WANT_URL=$(upstream_url "$TOOL" "$VERSION" "$PLATFORM") || die "upstream publish
 case "$TOOL" in
   cargo-about) PROGRAM=cargo-about ;;
   tauri-cli) PROGRAM=cargo-tauri ;;
+  llvm-lipo) PROGRAM=llvm-lipo ;;
   linuxdeploy) PROGRAM=linuxdeploy-$VERSION-$ARCH.AppImage ;;
   apprun) PROGRAM=AppRun-$ARCH ;;
   appimage-runtime) PROGRAM=runtime-$ARCH ;;
@@ -116,6 +121,12 @@ case "$TOOL:$FILE" in
   cargo-about:*.tar.gz) tar -xzf "$FILE" -C "$WORK/x" "$TOOL-$VERSION-$PLATFORM/$PROGRAM"; FOUND=$WORK/x/$TOOL-$VERSION-$PLATFORM/$PROGRAM ;;
   tauri-cli:*.tgz) tar -xzf "$FILE" -C "$WORK/x" "$PROGRAM"; FOUND=$WORK/x/$PROGRAM ;;
   tauri-cli:*.zip) unzip -q "$FILE" "$PROGRAM" -d "$WORK/x"; FOUND=$WORK/x/$PROGRAM ;;
+  # zstd takes a window that large only when told to; the archive's was
+  # checked against the lock above.
+  llvm-lipo:*.tar.zst)
+    command -v zstd >/dev/null || die "missing zstd, to unpack it"
+    zstd -dc --long=30 "$FILE" | tar -xf - -C "$WORK/x" "LLVM-$VERSION-Linux-X64/bin/$PROGRAM"
+    FOUND=$WORK/x/LLVM-$VERSION-Linux-X64/bin/$PROGRAM ;;
   linuxdeploy:* | apprun:* | appimage-runtime:*) FOUND=$FILE ;;
   *) die "$(basename "$URL") is not a file this script unpacks" ;;
 esac

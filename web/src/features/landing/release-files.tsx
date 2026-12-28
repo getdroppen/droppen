@@ -48,7 +48,7 @@ export function DownloadButton({ file, mark, label, testId, fallback, menu }: {
   mark: ReactNode;
   label: string;
   testId: string;
-  fallback?: { href: string; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void };
+  fallback?: { href: string; target?: string; rel?: string; onClick?: (event: MouseEvent<HTMLAnchorElement>) => void };
   menu?: (anchor: RefObject<HTMLDivElement | null>) => ReactNode;
 }) {
   const group = useRef<HTMLDivElement>(null);

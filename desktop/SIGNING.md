@@ -469,8 +469,11 @@ without `--linux` the manifest is the Mac's alone, byte for byte as before.
     published release has one: it is for the releases before the first app
     with the updater.
   - It also carries that release's `Droppen-<version>.dmg` forward, which must
-    be the version the carried `latest.json` announces (and stapled): the
-    download page's button goes to the latest release for the DMG.
+    be the version the carried `latest.json` announces, the file that
+    release's `SHA256SUMS` lists, and stapled: the download page's button goes
+    to the latest release for the DMG. That `SHA256SUMS` must be attested by
+    `release.yml`'s run on that release's tag. When that release has no
+    attestation (it was made by hand), only a Mac can carry its DMG.
   - When the carried `latest.json` offers the AppImages, it carries the Linux
     app's files forward too, from the same release: both AppImages, both
     `.deb`s, both `LIBRARIES-<arch>.txt` and the sources tar, all of the
@@ -503,8 +506,10 @@ without `--linux` the manifest is the Mac's alone, byte for byte as before.
   version that is not newer than the latest release. It goes on without a
   latest release only when GitHub says there is none (404); any other failure
   to ask stops it.
-- **The desktop app is published from a Mac:** `--desktop` checks the DMG's
-  notarisation ticket with `xcrun stapler`, and refuses to run anywhere else.
+- **A Mac has accepted every DMG that is published:** on a Mac, `--desktop`
+  checks the DMG's notarisation ticket with `xcrun stapler`. Anywhere else it
+  takes only the DMG whose sha256 `--notarised-dmg` names: the one `release`
+  in `release.yml` puts out once stapler and Gatekeeper have accepted it.
 - **`latest.json` is uploaded last, and the release becomes the latest only
   after it.** `scripts/publish-release.sh` creates the release as a draft
   (invisible, and never GitHub's "latest"), uploads the server's files, the

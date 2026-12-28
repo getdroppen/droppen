@@ -115,6 +115,16 @@ export function useHubClockSkew(link: HubLink | null | undefined): ClockSkewInfo
   return useSyncExternalStore(subscribe, getSnapshot, returnNull);
 }
 
+/** Whether the hub link was last refused with `error.code === "too_many_connections"`. */
+export function useHubTooManyConnections(link: HubLink | null | undefined): boolean {
+  const subscribe = useCallback(
+    (notify: () => void) => (typeof link?.onTooManyConnections === "function" ? link.onTooManyConnections(notify) : noopUnsubscribe),
+    [link],
+  );
+  const getSnapshot = useCallback(() => link?.tooManyConnections ?? false, [link]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnFalse);
+}
+
 /** Latest HTTP `clock_skew` refusal observed on `account`'s session renewals (`null` when clear). */
 export function useAccountClockSkew(account: string | null | undefined): ClockSkewInfo | null {
   const getSnapshot = useCallback(() => (account ? accountClockSkew(account) : null), [account]);

@@ -57,7 +57,7 @@ export interface AccountMembershipDeps {
     build: (chain: ChainState) => Promise<Action[]>,
     opts?: { overHeld?: boolean; asV3?: boolean; beforePublish?: (base: ChainState) => void },
   ): Promise<Entry[]>;
-  appendWaitingFor(host: string, build: (chain: ChainState) => Promise<Action[]>, wait?: { forMs: number; everyMs: number }): Promise<Entry[]>;
+  appendWaitingFor(host: string, build: (chain: ChainState) => Promise<Action[]>, wait?: { forMs: number; everyMs: number }, signal?: AbortSignal): Promise<Entry[]>;
   heldUserKey(id: string): boolean;
   ensureUserKey(): Promise<number | null>;
   noUserKey(): AccountError;

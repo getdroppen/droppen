@@ -28,7 +28,7 @@ import {
 import { CommandLine, FaqAccordion, PublicLayout, Section, SectionHead, SUBHEAD, TextLink, usePageMeta } from "./page-kit";
 import { AppWindow, ProductShot } from "./product-tour";
 import { DownloadButton, fileFacts, useLatestRelease } from "./release-files";
-import { AppleMark } from "./brand-marks";
+import { AppleMark, LinuxMark } from "./brand-marks";
 import { type Platform, PLATFORMS, PlatformMark, PlatformMenu } from "./platform-menu";
 import { publicLink, SECURITY_PATH } from "./route";
 
@@ -71,10 +71,12 @@ const SERVER_TAB: Record<Platform, { label: string; requirement: string; linger:
 function AppDownload({
   availability,
   release,
+  linuxPrimary = false,
   onSelectPlatform,
 }: {
   availability: Availability;
   release: LatestRelease | null | undefined;
+  linuxPrimary?: boolean;
   onSelectPlatform?: (platform: Platform) => void;
 }) {
   const { t } = useTranslation();
@@ -92,6 +94,39 @@ function AppDownload({
       </div>
     );
   }
+  const desktopLoginNote = (
+    <p data-testid="desktop-local-login-note" className="text-xs leading-5 text-muted">
+      {t("The desktop app creates its own local login and signs in for you (it does not ask you to set a local password). To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app. To make your own local login, open Settings → Access on that browser page.")}
+    </p>
+  );
+  if (linuxPrimary && availability.linux) {
+    return (
+      <div className="flex flex-col gap-2">
+        <DownloadButton
+          mark={<LinuxMark className="size-4 shrink-0" />}
+          testId="app-download"
+          label={t("Download for Linux")}
+          fallback={{ href: release?.releasesPage ?? RELEASES_URL, target: "_blank", rel: "noopener noreferrer" }}
+          menu={(anchor) => <PlatformMenu anchor={anchor} current="linux" onSelectPlatform={onSelectPlatform} />}
+        />
+        <p className="text-xs leading-5 text-muted">
+          {release && (
+            <span data-testid="app-file-facts" className="font-semibold text-faint">
+              v{release.version} ·{" "}
+            </span>
+          )}
+          {t("AppImage and .deb · x86_64 or aarch64 · glibc 2.35+")}
+        </p>
+        <p className="text-xs leading-5 text-muted">
+          {t("Headless server or terminal?")}{" "}
+          <TextLink href="#server" data-testid="linux-cli-jump">
+            {t("Command-line install")}
+          </TextLink>
+        </p>
+        {desktopLoginNote}
+      </div>
+    );
+  }
   const dmg = release?.files.macos;
   const facts = release && dmg ? fileFacts(release, dmg) : null;
   return (
@@ -101,7 +136,7 @@ function AppDownload({
         mark={<AppleMark className="size-4 shrink-0" />}
         testId="app-download"
         label={t("Download for Mac")}
-        menu={(anchor) => <PlatformMenu anchor={anchor} onSelectPlatform={onSelectPlatform} />}
+        menu={(anchor) => <PlatformMenu anchor={anchor} current="macos" onSelectPlatform={onSelectPlatform} />}
       />
       <p className="text-xs leading-5 text-muted">
         {facts && (
@@ -117,6 +152,7 @@ function AppDownload({
           {t("download from the latest GitHub release")}
         </TextLink>
       </p>
+      {desktopLoginNote}
       {!availability.appSignIn && (
         <p data-testid="app-sign-in-soon" className="text-xs leading-5 text-muted">
           {t("Using it from your phone: signing in to Droppen from the app is coming in an update. Until then, the app runs Droppen on this Mac.")}
@@ -129,10 +165,12 @@ function AppDownload({
 function Hero({
   availability,
   release,
+  linuxPrimary,
   onSelectPlatform,
 }: {
   availability: Availability;
   release: LatestRelease | null | undefined;
+  linuxPrimary?: boolean;
   onSelectPlatform?: (platform: Platform) => void;
 }) {
   const { t } = useTranslation();
@@ -143,7 +181,7 @@ function Hero({
           <h1 className="max-w-[18em] text-5xl leading-display font-normal tracking-tight text-balance text-fg cjk-wrap md:cjk-keep max-md:text-4xl">
             {t("Download Droppen")}
           </h1>
-          <AppDownload availability={availability} release={release} onSelectPlatform={onSelectPlatform} />
+          <AppDownload availability={availability} release={release} linuxPrimary={linuxPrimary} onSelectPlatform={onSelectPlatform} />
         </div>
         <div className="w-full max-w-[38rem] justify-self-end max-lg:justify-self-center">
           <AppWindow>
@@ -186,7 +224,14 @@ function serverSteps(t: TFunction, linger: boolean): Step[] {
     },
     {
       title: t("Install it"),
-      body: t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account."),
+      body: (
+        <span className="flex flex-col gap-2">
+          <span>{t("Replace <code> with the one-time code. Passing DROPPEN_CODE installs Droppen and joins your account in one step; leave DROPPEN_CODE out to install locally with no account.")}</span>
+          <span data-testid="cli-local-password-note">
+            {t("During install, the script creates a local login using your system user name (or DROPPEN_USER) and asks you to set a password for this device's local page (or generates one if there is no terminal). It protects only Droppen on this device and is separate from your Droppen account.")}
+          </span>
+        </span>
+      ),
       action: <CommandLine command={codeInstallCommand("<code>")} testId="install-command" />,
     },
     {
@@ -300,6 +345,9 @@ function BrowserSection() {
       <span id="phone" aria-hidden="true" className="block scroll-mt-14" />
       <div className={cn(COLUMN, "py-12 max-md:py-10")}>
         <SectionHead title={t("Use it on any other device")} lead={t("Nothing to install: any browser works.")} className="pb-7" />
+        <p data-testid="phone-qr-note" className="mx-6 mb-5 max-w-[44rem] text-sm leading-6 text-muted max-md:mx-4">
+          {t("A device already signed in can show a QR code in my devices → add a device so your phone joins with one scan, or set up any browser below:")}
+        </p>
         <div className="mx-6 max-md:mx-4">
           <Steps testId="phone-steps" items={steps} />
         </div>
@@ -513,6 +561,11 @@ export default function DownloadPage({
   const latest = useLatestRelease(release);
   const arch = useBrowserCpu({ ask: os === "linux" && onLinux && !hints, cpu, hints });
   const [serverTab, setServerTab] = useState<Platform>(() => serverTabForOs(os));
+  const [linuxPrimary, setLinuxPrimary] = useState(() => os === "linux");
+  const selectPlatform = useCallback((platform: Platform) => {
+    setServerTab(platform);
+    setLinuxPrimary(platform === "linux");
+  }, []);
 
   return (
     <PublicLayout
@@ -522,7 +575,7 @@ export default function DownloadPage({
       mainData={{ "data-os": os, "data-detected": detected ?? undefined }}
       hashFallback={() => sectionOf(explicit)}
     >
-      <Hero availability={availability} release={latest} onSelectPlatform={setServerTab} />
+      <Hero availability={availability} release={latest} linuxPrimary={linuxPrimary} onSelectPlatform={selectPlatform} />
       <ServerSection availability={availability} tab={serverTab} onTabChange={setServerTab} arch={onLinux ? arch : null} release={latest} />
       <BrowserSection />
       <Manage availability={availability} />
