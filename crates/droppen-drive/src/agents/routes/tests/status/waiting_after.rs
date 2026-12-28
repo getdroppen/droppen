@@ -11,6 +11,26 @@ use droppen_instance::db::scope::{AGENT_STATUS, AGENT_STATUS_ALL, AGENT_STATUS_L
 
 const SEC: i64 = 1_000;
 
+/// Poll until `AGENT_STATUS_PENDING` has no rows left (up to 5s).
+async fn wait_pending_empty(paths: &Paths) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if store::db(paths).kv_scope(AGENT_STATUS_PENDING).is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pending deliveries did not drain in time: {:?}",
+            store::db(paths).kv_scope(AGENT_STATUS_PENDING)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn count_request(cfg: &Arc<Mutex<HarnessConfig>>, who: &str, req: &str) -> usize {
+    sent_to(cfg, who).iter().filter(|m| m.contains(&format!("request-id=\"{req}\""))).count()
+}
+
 /// 1. Three subscribers on the same session with 15s, 60s, and default (2m):
 /// each receives the same pending prompt once at its own threshold.
 #[tokio::test]
@@ -211,10 +231,10 @@ async fn retrying_subscriber_does_not_block_another_subscriber_on_same_prompt() 
     for id in ["worker", "alice", "bob"] {
         add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
     }
-    state
-        .drive
-        .agent_status
-        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(120), Duration::from_millis(120)]);
+    state.drive.agent_status.set_timings(
+        Duration::from_secs(5),
+        vec![Duration::from_millis(300), Duration::from_millis(300), Duration::from_millis(500)],
+    );
 
     subscribe_with_wait(&state, "alice", "claude/worker", &["waiting"], Some(15))
         .await
@@ -236,7 +256,7 @@ async fn retrying_subscriber_does_not_block_another_subscriber_on_same_prompt() 
     status::tick(&state.drive, t0 + 15 * SEC).await;
     assert_eq!((sent_to(&cfg, "alice").len(), sent_to(&cfg, "bob").len()), (0, 0));
 
-    // Delivery recovers; BEFORE Alice's 120ms retry fires, Bob hits 60s and receives immediately.
+    // Delivery recovers; BEFORE Alice's 300ms retry fires, Bob hits 60s and receives immediately.
     cfg.lock().unwrap().fail_send = false;
     status::tick(&state.drive, t0 + 60 * SEC).await;
     assert_eq!(sent_to(&cfg, "bob").len(), 1, "bob receives immediately while alice is retrying");
@@ -247,8 +267,8 @@ async fn retrying_subscriber_does_not_block_another_subscriber_on_same_prompt() 
     assert_eq!(alice_sent.len(), 1, "alice gets 1 receipt after retry");
     assert_eq!(sent_to(&cfg, "bob").len(), 1, "bob stays at 1 receipt");
 
-    // Further ticks do not duplicate either subscriber.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Once pending rows drain, further ticks do not duplicate either subscriber.
+    wait_pending_empty(&state.paths).await;
     status::tick(&state.drive, t0 + 120 * SEC).await;
     assert_eq!((sent_to(&cfg, "alice").len(), sent_to(&cfg, "bob").len()), (1, 1));
 }
@@ -733,7 +753,16 @@ async fn retrying_waiting_receipt_does_not_duplicate_under_concurrent_ticks() {
         state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
         state.drive.agent_status.set_timings(
             Duration::from_secs(5),
-            vec![Duration::from_millis(2 + (n % 5) as u64), Duration::from_millis(5)],
+            vec![
+                Duration::from_millis(2 + (n % 5) as u64),
+                Duration::from_millis(5),
+                Duration::from_millis(10),
+                Duration::from_millis(20),
+                Duration::from_millis(50),
+                Duration::from_millis(100),
+                Duration::from_millis(200),
+                Duration::from_millis(500),
+            ],
         );
         subscribe(&state, &who, &format!("claude/{worker}"), &["waiting"]).await.expect("sub");
 
@@ -746,14 +775,22 @@ async fn retrying_waiting_receipt_does_not_duplicate_under_concurrent_ticks() {
         status::tick(&state.drive, t0 + 20 * SEC).await;
         cfg.lock().unwrap().fail_send = false;
 
-        let until = std::time::Instant::now() + Duration::from_millis(25);
-        while std::time::Instant::now() < until {
+        // Tick concurrently while the retry finishes until the first receipt lands
+        // and the pending row drains, then run extra ticks to verify no duplicate.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while count_request(&cfg, &who, &req) == 0 || !store::db(&state.paths).kv_scope(AGENT_STATUS_PENDING).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "round {n}: waiting receipt never settled (got={})",
+                count_request(&cfg, &who, &req)
+            );
+            status::tick(&state.drive, t0 + 30 * SEC).await;
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..4 {
             status::tick(&state.drive, t0 + 30 * SEC).await;
         }
-        let got = sent_to(&cfg, &who)
-            .iter()
-            .filter(|m| m.contains(&format!("request-id=\"{req}\"")))
-            .count();
+        let got = count_request(&cfg, &who, &req);
         assert_eq!(got, 1, "round {n}: expected exactly 1 waiting receipt, got {got}");
         assert!(perms.close(&req, PermissionState::Cancelled, t0 + 40 * SEC));
         subscribe(&state, &who, &format!("claude/{worker}"), &[]).await.expect("unsub");
@@ -769,10 +806,10 @@ async fn legacy_in_flight_pending_retry_blocks_duplicate_waiting_delivery_on_tic
         add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
     }
     state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(120)));
-    state
-        .drive
-        .agent_status
-        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(120), Duration::from_millis(120)]);
+    state.drive.agent_status.set_timings(
+        Duration::from_secs(5),
+        vec![Duration::from_millis(300), Duration::from_millis(300), Duration::from_millis(500)],
+    );
     subscribe_with_wait(&state, "alice", "claude/worker", &["waiting"], Some(15))
         .await
         .expect("alice 15s");
@@ -819,7 +856,7 @@ async fn legacy_in_flight_pending_retry_blocks_duplicate_waiting_delivery_on_tic
     status::restore(&state.drive).await;
     assert_eq!(sent_to(&cfg, "alice").len(), 0);
 
-    // Delivery recovers; tick() before the 120ms retry fires must NOT launch a parallel WaitingFor.
+    // Delivery recovers; tick() before the 300ms retry fires must NOT launch a parallel WaitingFor.
     cfg.lock().unwrap().fail_send = false;
     status::tick(&state.drive, t0 + 120 * SEC).await;
     assert_eq!(
@@ -829,7 +866,8 @@ async fn legacy_in_flight_pending_retry_blocks_duplicate_waiting_delivery_on_tic
     );
 
     let delivered = until_sent(&cfg, "alice", 1).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait_pending_empty(&state.paths).await;
+    status::tick(&state.drive, t0 + 180 * SEC).await;
     assert_eq!(delivered.len(), 1);
     assert_eq!(sent_to(&cfg, "alice").len(), 1, "exactly 1 receipt after legacy retry completes");
 }
@@ -947,10 +985,15 @@ async fn same_millisecond_two_prompts_late_retry_does_not_clobber_newer_marker()
         add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
     }
     state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
-    state
-        .drive
-        .agent_status
-        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(120), Duration::from_millis(120)]);
+    state.drive.agent_status.set_timings(
+        Duration::from_secs(5),
+        vec![
+            Duration::from_millis(50),
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+            Duration::from_millis(500),
+        ],
+    );
     for who in ["alice", "bob"] {
         subscribe(&state, who, "claude/worker", &["waiting"]).await.expect("sub");
     }
@@ -968,14 +1011,131 @@ async fn same_millisecond_two_prompts_late_retry_does_not_clobber_newer_marker()
     cfg.lock().unwrap().fail_send = false;
     assert!(perms.close("p1", PermissionState::Cancelled, t0 + 21 * SEC));
     status::tick(&state.drive, t0 + 30 * SEC).await;
-
-    let count_req = |who: &str, req: &str| sent_to(&cfg, who).iter().filter(|m| m.contains(&format!("request-id=\"{req}\""))).count();
-    assert_eq!((count_req("alice", "p2"), count_req("bob", "p2")), (1, 1));
+    assert_eq!((count_request(&cfg, "alice", "p2"), count_request(&cfg, "bob", "p2")), (1, 1));
 
     // Wait for p1's late retries to finish; they must not overwrite p2's marker.
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    wait_pending_empty(&state.paths).await;
+    assert_eq!((count_request(&cfg, "alice", "p1"), count_request(&cfg, "bob", "p1")), (1, 1));
     for i in 0..4 {
         status::tick(&state.drive, t0 + (40 + i * 10) * SEC).await;
     }
-    assert_eq!((count_req("alice", "p2"), count_req("bob", "p2")), (1, 1), "p2 never sent twice");
+    assert_eq!(
+        (count_request(&cfg, "alice", "p2"), count_request(&cfg, "bob", "p2")),
+        (1, 1),
+        "p2 never sent twice"
+    );
+}
+
+/// Legacy marker without `waitingReceivers` on a permission prompt opened in the same
+/// millisecond as a still-open question with a lexicographically smaller id must not loop
+/// across ticks after upgrade.
+#[tokio::test]
+async fn legacy_marker_same_ms_permission_and_question_does_not_loop() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
+    subscribe(&state, "alice", "claude/worker", &["waiting"]).await.expect("sub");
+
+    let t0 = now_ms();
+    let host = &state.drive.injections.host;
+    store::db(&state.paths).kv_set(AGENT_STATUS_LAST, "claude/worker", &format!(r#"{{"waiting":"z","waitingAt":{t0}}}"#));
+    assert!(host.permissions().open(&make_perm_spec("z", "worker", "Bash: z"), t0));
+    assert!(host.questions().open("a", "worker", None, &make_question("a?"), t0));
+
+    for i in 0..5 {
+        status::tick(&state.drive, t0 + (20 + 10 * i) * SEC).await;
+    }
+    assert_eq!(count_request(&cfg, "alice", "a"), 1, "question `a` sent once, not looped");
+    assert_eq!(count_request(&cfg, "alice", "z"), 0);
+
+    assert!(host.questions().close("a", QuestionState::Cancelled, t0 + 65 * SEC));
+    for i in 0..5 {
+        status::tick(&state.drive, t0 + (70 + 10 * i) * SEC).await;
+    }
+    assert_eq!(count_request(&cfg, "alice", "a"), 1);
+    assert_eq!(count_request(&cfg, "alice", "z"), 1);
+}
+
+/// When a permission prompt and a question open in the exact same millisecond,
+/// `Prompts::oldest` breaks ties by `request_id` (matching `all_pending` and `LastReceipt`).
+#[tokio::test]
+async fn same_millisecond_permission_and_question_oldest_follows_request_id_order() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
+    subscribe(&state, "alice", "claude/worker", &["waiting"]).await.expect("sub");
+
+    let t0 = now_ms();
+    let host = &state.drive.injections.host;
+    assert!(host.permissions().open(&make_perm_spec("z", "worker", "Bash: z"), t0));
+    assert!(host.questions().open("a", "worker", None, &make_question("a?"), t0));
+
+    for i in 0..5 {
+        status::tick(&state.drive, t0 + (20 + 10 * i) * SEC).await;
+    }
+    assert_eq!(count_request(&cfg, "alice", "a"), 1, "lexicographically earlier `a` picked first");
+    assert_eq!(count_request(&cfg, "alice", "z"), 0, "`z` waits until `a` closes");
+
+    assert!(host.questions().close("a", QuestionState::Cancelled, t0 + 65 * SEC));
+    for i in 0..3 {
+        status::tick(&state.drive, t0 + (70 + 10 * i) * SEC).await;
+    }
+    assert_eq!(count_request(&cfg, "alice", "a"), 1);
+    assert_eq!(count_request(&cfg, "alice", "z"), 1);
+}
+
+/// Out-of-range `waitingAfterSeconds` persisted on disk (below 10s or above 86400s)
+/// are ignored on read for both single-session rows and `"*"` rows, falling back to default.
+#[tokio::test]
+async fn out_of_range_disk_waiting_after_seconds_falls_back_to_default() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["w_low", "w_high", "w_wc", "alice", "wc_low", "wc_high"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(120)));
+
+    let db = store::db(&state.paths);
+    db.kv_set(
+        AGENT_STATUS,
+        "claude/w_low",
+        r#"{"subscribers":{"claude/alice":["waiting"]},"waitingAfterSeconds":{"claude/alice":5}}"#,
+    );
+    db.kv_set(
+        AGENT_STATUS,
+        "claude/w_high",
+        r#"{"subscribers":{"claude/alice":["waiting"]},"waitingAfterSeconds":{"claude/alice":90000}}"#,
+    );
+    db.kv_set(AGENT_STATUS_ALL, "claude/wc_low", r#"{"events":["waiting"],"waitingAfterSeconds":5}"#);
+    db.kv_set(
+        AGENT_STATUS_ALL,
+        "claude/wc_high",
+        r#"{"events":["waiting"],"waitingAfterSeconds":90000}"#,
+    );
+    state.drive.agent_status.invalidate();
+
+    let t0 = now_ms();
+    let perms = state.drive.injections.host.permissions();
+    assert!(perms.open(&make_perm_spec("p-low", "w_low", "Bash: low"), t0));
+    assert!(perms.open(&make_perm_spec("p-high", "w_high", "Bash: high"), t0));
+    assert!(perms.open(&make_perm_spec("p-wc", "w_wc", "Bash: wc"), t0));
+
+    // At 10s and 119s: neither 5s override fires (fell back to 120s default).
+    for s in [10, 119] {
+        status::tick(&state.drive, t0 + s * SEC).await;
+        assert_eq!(count_request(&cfg, "alice", "p-low"), 0, "row 5s ignored at {s}s");
+        assert_eq!(count_request(&cfg, "alice", "p-high"), 0, "row 90000s ignored at {s}s");
+        assert_eq!(count_request(&cfg, "wc_low", "p-wc"), 0, "wildcard 5s ignored at {s}s");
+        assert_eq!(count_request(&cfg, "wc_high", "p-wc"), 0, "wildcard 90000s ignored at {s}s");
+    }
+
+    // At 120s: all four fire at the server default (proving 90000s was also ignored).
+    status::tick(&state.drive, t0 + 120 * SEC).await;
+    assert_eq!(count_request(&cfg, "alice", "p-low"), 1);
+    assert_eq!(count_request(&cfg, "alice", "p-high"), 1);
+    assert_eq!(count_request(&cfg, "wc_low", "p-wc"), 1);
+    assert_eq!(count_request(&cfg, "wc_high", "p-wc"), 1);
 }

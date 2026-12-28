@@ -134,9 +134,13 @@ impl LastReceipt {
     /// Whether `(at, request_id)` precedes the currently recorded waiting prompt
     /// in `all_pending`'s `(created_ms ASC, request_id ASC)` order.
     fn is_older_waiting(&self, request_id: &str, at: i64) -> bool {
-        match self.waiting.as_deref() {
-            Some(current) => (at, request_id) < (self.waiting_at, current),
-            None => at < self.waiting_at,
+        // Legacy markers (`waiting_receivers` is `None`) came from versions that
+        // picked permission prompts ahead of questions at the same millisecond,
+        // so compare only `created_ms` to avoid looping on a lexicographically
+        // smaller still-open question after upgrade.
+        match (self.waiting.as_deref(), &self.waiting_receivers) {
+            (Some(current), Some(_)) => (at, request_id) < (self.waiting_at, current),
+            _ => at < self.waiting_at,
         }
     }
 
