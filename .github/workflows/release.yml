@@ -41,10 +41,16 @@ name: release
 # chance to fail that has nothing to do with the release.
 # - `mac-build` compiles and links against Apple's SDK, seals each app ad hoc
 #   and starts each server once. One job per architecture does all of it,
-#   and one of them tries the updater's signer on a Mac.
+#   and one of them tries the updater's signer on a Mac and, after its last
+#   upload, runs the checks only a Mac can make (.github/scripts/mac-checks.sh).
 # - `release` signs, notarises and staples with Apple's tools, and asks
 #   Gatekeeper.
 # Everything else reads, repacks or checks files, and runs on Linux.
+#
+# `mac-checks` stops a release whose checks did not all pass, before anything
+# is signed. It runs on Linux, and on a Mac only when somebody re-runs the
+# failed jobs after such a failure: it then runs those checks again, and
+# nothing is built again.
 #
 #   meta ─┬─ web ──────────────┬─ mac-build (aarch64, x86_64) ──┬─ stage ─┬─ smoke-linux ─┐
 #         ├─ tools ─ notices ──┤                                │         └─ desktop ─────┤
@@ -53,6 +59,7 @@ name: release
 #   (server-linux takes only the web build. mac-build takes tauri-cli and the
 #   app's notices too; stage and desktop take llvm-lipo from tools; desktop
 #   takes stage's universal server and fuses mac-build's two apps.
+#   mac-checks, beside stage, stands between mac-build and release.
 #   desktop-linux, only for a release with the Linux app, takes
 #   server-linux's servers and notices' Linux notices:
 #   it is .github/workflows/desktop-linux.yml, the build, smoke and sources
@@ -115,12 +122,10 @@ jobs:
     permissions:
       contents: read
       # An RC is admitted from an open pull request to main, and its second
-      # summary step reads the pull request's checks; any other release looks
-      # up macos-nightly.yml's runs. Read only: no secret, no write, as
-      # everywhere but `publish`.
+      # summary step reads the pull request's checks. Read only: no secret,
+      # no write, as everywhere but `publish`.
       pull-requests: read
       checks: read
-      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       plain: ${{ steps.meta.outputs.plain }}
@@ -365,18 +370,6 @@ jobs:
               echo "ok: $GITHUB_SHA is on main"
               ;;
           esac
-      # The web app must build to the same bytes on macOS as here on Linux.
-      # macos-nightly.yml's web-reproducible-macos checks it, and
-      # docs/releasing.md has it run on the commit before the tag. A commit
-      # whose newest verdict is a failure is not released, nor one GitHub
-      # cannot be asked about; one without a verdict is the approver's to
-      # judge, from the run's summary.
-      - name: The web app's macOS build of this commit (.github/scripts/release-web-macos.sh)
-        if: github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && !contains(steps.meta.outputs.version, '-'))
-        env:
-          PUBLISH: ${{ steps.meta.outputs.publish }}
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/release-web-macos.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PUBLISH"
       # For an RC, a picture for the approver: the pull request, or the commit
       # on main, what its checks say, and whether the branch touches what signs
       # and publishes. Never fatal: this informs the approval, the admission
@@ -471,8 +464,7 @@ jobs:
   # embed: the same commands as the hub's Docker stage and CI's
   # `web-reproducible`, which checks that the build is reproducible. stage
   # stages this very build (not a second one) and checks its manifest. That
-  # a macOS build gives the same bytes is macos-nightly.yml's to check
-  # (web-reproducible-macos; `meta` looks at its result).
+  # a macOS build gives the same bytes, `mac-build` checks.
   web:
     needs: meta
     runs-on: ubuntu-latest
@@ -748,6 +740,16 @@ jobs:
   # its sha256 put out and the artifact uploaded before anything of the app's
   # build is even downloaded. `stage` and `desktop` fuse the two
   # architectures.
+  #
+  # Last, on the aarch64 one, the checks only a Mac can make
+  # (.github/scripts/mac-checks.sh). They run npm packages and test
+  # dependencies that nothing before them ran, so they come after the last
+  # upload, in a directory of their own, and nothing they leave is taken from
+  # here: `stage` and `desktop` accept only the tars whose sha256 the two
+  # packing steps had already put out, and `mac-checks` goes by the outcome
+  # GitHub recorded for each step, not by anything a check wrote. A check that
+  # fails does not fail this job, whose artifacts are good for a re-run; it
+  # stops the release in `mac-checks`.
   mac-build:
     needs: [meta, web, tools, notices, signer]
     runs-on: macos-latest
@@ -767,6 +769,8 @@ jobs:
       server_sha_x86_64: ${{ steps.server.outputs.sha_x86_64 }}
       app_sha_aarch64: ${{ steps.app.outputs.sha_aarch64 }}
       app_sha_x86_64: ${{ steps.app.outputs.sha_x86_64 }}
+      mac_checks: ${{ matrix.key == 'aarch64' && format('web-reproducible={0} install-launchd={1} fs-guard={2}', steps.web-reproducible.outcome, steps.install-launchd.outcome, steps.fs-guard.outcome) || '' }}
+      mac_checks_attempt: ${{ matrix.key == 'aarch64' && github.run_attempt || '' }}
     env:
       TARGET: ${{ matrix.target }}
       KEY: ${{ matrix.key }}
@@ -888,6 +892,118 @@ jobs:
           path: ${{ runner.temp }}/desktop-app-${{ matrix.key }}.tar
           if-no-files-found: error
           retention-days: 3
+      # From here on, nothing is made that a later job takes (above).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.key == 'aarch64'
+        continue-on-error: true
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.key == 'aarch64'
+        continue-on-error: true
+        with:
+          name: web-site
+          path: ${{ runner.temp }}/dl/web-site
+      - name: Check that the web app builds to the same bytes here
+        id: web-reproducible
+        if: matrix.key == 'aarch64'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          WEB_SHA: ${{ needs.web.outputs.sha }}
+          SITE_SHA: ${{ needs.web.outputs.site_sha }}
+        run: .github/scripts/mac-checks.sh web-reproducible "$RUNNER_TEMP/dl/web-dist/web-dist.tar" "$WEB_SHA" "$RUNNER_TEMP/dl/web-site/web-site.tar" "$SITE_SHA"
+      - name: Check install.sh's launchd service with the server built here
+        id: install-launchd
+        if: matrix.key == 'aarch64'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          SERVER_SHA: ${{ steps.server.outputs.sha_aarch64 }}
+        run: .github/scripts/mac-checks.sh install-launchd "$RUNNER_TEMP/server-$TARGET.tar" "$SERVER_SHA"
+      - name: Check the file guard and the process handling on macOS
+        id: fs-guard
+        if: matrix.key == 'aarch64'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: .github/scripts/mac-checks.sh fs-guard
+
+  # Whether the checks at the end of `mac-build` passed
+  # (.github/scripts/mac-checks-verdict.sh). `release` needs this job, so
+  # nothing is signed, notarised or published before all three have.
+  #
+  # The first time it only reads their outcomes, on Linux. After a failure,
+  # *Re-run failed jobs* starts this job again and leaves `mac-build` and its
+  # artifacts as they are; the outcomes are then an earlier attempt's, so this
+  # one takes a Mac and runs again the checks that did not pass, on this run's
+  # source and artifacts. Cancelled without a step, it got no Mac.
+  mac-checks:
+    needs: [web, mac-build]
+    runs-on: >-
+      ${{ (needs.mac-build.outputs.mac_checks == 'web-reproducible=success install-launchd=success fs-guard=success'
+      || (needs.mac-build.outputs.mac_checks_attempt || '1') == github.run_attempt) && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the checks said (.github/scripts/mac-checks-verdict.sh)
+        id: verdict
+        env:
+          RESULTS: ${{ needs.mac-build.outputs.mac_checks }}
+          CHECKED: ${{ needs.mac-build.outputs.mac_checks_attempt }}
+        run: .github/scripts/mac-checks-verdict.sh first "$RESULTS" "$CHECKED" "$GITHUB_RUN_ATTEMPT"
+      # The rest is for a re-run only, on a Mac.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.verdict.outputs.again != ''
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(steps.verdict.outputs.again, 'web-reproducible')
+        with:
+          name: web-dist
+          path: ${{ runner.temp }}/dl/web-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(steps.verdict.outputs.again, 'web-reproducible')
+        with:
+          name: web-site
+          path: ${{ runner.temp }}/dl/web-site
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(steps.verdict.outputs.again, 'install-launchd')
+        with:
+          name: server-aarch64-apple-darwin
+          path: ${{ runner.temp }}/dl/server
+      - name: Check again that the web app builds to the same bytes here
+        id: web-reproducible
+        if: ${{ !cancelled() && contains(steps.verdict.outputs.again, 'web-reproducible') }}
+        timeout-minutes: 15
+        env:
+          WEB_SHA: ${{ needs.web.outputs.sha }}
+          SITE_SHA: ${{ needs.web.outputs.site_sha }}
+        run: .github/scripts/mac-checks.sh web-reproducible "$RUNNER_TEMP/dl/web-dist/web-dist.tar" "$WEB_SHA" "$RUNNER_TEMP/dl/web-site/web-site.tar" "$SITE_SHA"
+      - name: Check again install.sh's launchd service with the server mac-build made
+        id: install-launchd
+        if: ${{ !cancelled() && contains(steps.verdict.outputs.again, 'install-launchd') }}
+        timeout-minutes: 10
+        env:
+          SERVER_SHA: ${{ needs.mac-build.outputs.server_sha_aarch64 }}
+        run: .github/scripts/mac-checks.sh install-launchd "$RUNNER_TEMP/dl/server/server-aarch64-apple-darwin.tar" "$SERVER_SHA"
+      - name: Check again the file guard and the process handling on macOS
+        id: fs-guard
+        if: ${{ !cancelled() && contains(steps.verdict.outputs.again, 'fs-guard') }}
+        timeout-minutes: 30
+        run: .github/scripts/mac-checks.sh fs-guard
+      # A check that was asked for and did not run is not a pass.
+      - name: What they said this time
+        if: ${{ !cancelled() && steps.verdict.outputs.again != '' }}
+        env:
+          AGAIN: ${{ steps.verdict.outputs.again }}
+          RESULTS: web-reproducible=${{ steps.web-reproducible.outcome }} install-launchd=${{ steps.install-launchd.outcome }} fs-guard=${{ steps.fs-guard.outcome }}
+        run: .github/scripts/mac-checks-verdict.sh again "$AGAIN" "$RESULTS"
 
   # The Linux server binaries (glibc 2.28): scripts/build-linux-in-container.sh
   # in scripts/build-linux.sh's image, pinned by digest, with the source where
@@ -1199,13 +1315,14 @@ jobs:
   # from an artifact, no third-party build tool, no cache, no write token and
   # no OIDC token (those are `publish`'s).
   release:
-    needs: [meta, stage, smoke-linux, desktop, desktop-linux, signer, manifest-tool]
+    needs: [meta, mac-checks, stage, smoke-linux, desktop, desktop-linux, signer, manifest-tool]
     # On main (a dry run) or a `v*` tag only: anywhere else the environment
     # would refuse it anyway. (Nothing here takes the manifest tool; a run
     # that `verify` cannot finish is not worth an approval.)
     if: >-
       ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.meta.result == 'success' && needs.stage.result == 'success'
+      && needs.mac-checks.result == 'success'
       && needs.smoke-linux.result == 'success' && needs.signer.result == 'success'
       && needs.manifest-tool.result == 'success'
       && (needs.meta.outputs.desktop != 'true' || needs.desktop.result == 'success')
