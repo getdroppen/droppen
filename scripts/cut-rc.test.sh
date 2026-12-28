@@ -59,10 +59,11 @@ begin() {
   SHA=$(git rev-parse HEAD)
 }
 
-# pr json: number, state, headRefOid, base ref, head repository
+# A pull request as GitHub's REST API gives it, the fields the script reads and
+# those beside them: number, state, head commit, base ref, head repository.
 pr_json() {
-  printf '{"number":%s,"state":"%s","headRefOid":"%s","base":{"ref":"%s"},"head":{"repo":{"full_name":"%s"}},"html_url":"https://github.com/getdroppen/droppen/pull/%s"}' \
-    "$1" "$2" "$3" "$4" "$5" "$1"
+  printf '{"number":%s,"state":"%s","html_url":"https://github.com/getdroppen/droppen/pull/%s","head":{"label":"getdroppen:feat","ref":"feat","sha":"%s","repo":{"full_name":"%s"}},"base":{"label":"getdroppen:%s","ref":"%s","sha":"2222222222222222222222222222222222222222","repo":{"full_name":"getdroppen/droppen"}}}' \
+    "$1" "$2" "$1" "$3" "$5" "$4" "$4"
 }
 # The one qualifying pull request for the current commit.
 good_pr() { pr_json 7 open "$SHA" main getdroppen/droppen; }

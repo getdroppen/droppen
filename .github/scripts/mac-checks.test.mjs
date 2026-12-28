@@ -366,6 +366,23 @@ test("release.yml and the verdict name the same checks, and only their outcomes 
   assert.equal("continue-on-error" in gate, false);
 });
 
+test("a release builds the web app with a pinned pnpm, or not at all", () => {
+  const meta = jobsOf(RELEASE).meta.steps;
+  const from = meta.indexOf("          pnpm=$(sed ");
+  const script = `set -euo pipefail\n${meta.slice(from, meta.indexOf("\n          fi\n", from) + 13)}\necho "pnpm=$pnpm"\n`;
+  const cwd = mkdtempSync(join(TMP, "meta-"));
+  const run = (manager) => {
+    writeFileSync(join(cwd, "package.json"), manager);
+    return spawnSync("bash", ["-c", script], { cwd, encoding: "utf8" });
+  };
+  assert.equal(run('{ "packageManager": "pnpm@10.6.3" }').stdout, "pnpm=10.6.3\n");
+  for (const manager of ["{}", '{ "packageManager": "pnpm@" }', '{ "packageManager": "pnpm@latest" }']) {
+    const got = run(manager);
+    assert.equal(got.status, 1, manager);
+    assert.match(got.stdout, /^::error::package\.json's packageManager pins no pnpm version/);
+  }
+});
+
 /** The steps of a job, each as its text. */
 const steps = (job) => job.steps.split(/\n(?= {6}- )/).slice(1);
 

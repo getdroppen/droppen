@@ -69,7 +69,7 @@ sha=$(git rev-parse HEAD)
 # and have this very commit as its head: an RC from a commit the branch has
 # already moved past would not be the reviewed one.
 prs=$(REPO=$repo SHA=$sha gh api --paginate "repos/$repo/pulls?state=open&head=$owner:$branch&per_page=100" \
-  --jq '.[] | select(.state == "open" and .base.ref == "main" and .head.repo.full_name == env.REPO and .headRefOid == env.SHA) | [.number, .html_url] | @tsv') \
+  --jq '.[] | select(.state == "open" and .base.ref == "main" and .head.repo.full_name == env.REPO and .head.sha == env.SHA) | [.number, .html_url] | @tsv') \
   || die "cannot read the pull requests of $repo (gh auth status?)"
 first=$(printf '%s\n' "$prs" | head -n 1)
 [ -n "$first" ] \

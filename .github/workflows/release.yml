@@ -307,6 +307,11 @@ jobs:
             fi
           fi
           pnpm=$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' package.json)
+          # npm takes `pnpm@`, in `web`, for whatever is newest.
+          if ! [[ "$pnpm" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::package.json's packageManager pins no pnpm version ('$pnpm')"
+            exit 1
+          fi
           {
             echo "version=$version"
             echo "plain=$plain"
