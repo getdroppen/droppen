@@ -472,7 +472,7 @@ test("the product showcase shows the product: three screens in their frames, in 
   // Three screens, and only the caption of the one on screen is written: the server render
   // opens the first, so its headline and body are there and the other two are not.
   const entries = [
-    ["sessions", "需要你的会话，跨电脑汇总。", "把多台 Mac 和 Linux 电脑接入同一个账号。在问你、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。"],
+    ["sessions", "需要你的会话，跨电脑汇总。", "把多台 Mac 和 Linux 电脑接入同一个账号。等你回应、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。"],
     ["split", "左边代码，右边终端。", "AI 会话与终端并排运行。在同一窗口查看代码改动、测试日志和命令输出，不必切换应用。"],
     ["phone", "离开电脑，在手机上接手。", "在手机浏览器里打开 droppen.app。会话即时同步，等你处理的排在「需要你」的最前面。"],
   ] as const;

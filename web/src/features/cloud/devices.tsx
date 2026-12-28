@@ -672,7 +672,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
     : [usageNode, ...devicesNodes, needsNode];
   return (
     <>
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 px-6 pt-8 pb-2 max-md:px-4 max-md:pt-6">
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 px-6 pt-8 pb-2 max-md:px-4 max-md:pt-6 max-md:pb-6">
         <div className="flex min-w-0 flex-col gap-1.5">
           {/* Summary first: what the account has, before anything generic. */}
           <h1 data-testid="devices-title" className="text-[32px] leading-[1.1] font-semibold tracking-[-0.03em] text-fg max-md:text-[28px]">
