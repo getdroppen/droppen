@@ -17,7 +17,7 @@ use super::super::routes::is_driven_readable_session;
 use super::super::store;
 use super::super::token::AgentsCaller;
 use super::delivery::{flight_subject, one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot, SEND_PREFIX};
-use super::store::{forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard, HELD_PREFIX};
+use super::store::{effective_waiting_after, forget_held, persist_held, prune_rows, Held, WatchStore, Watcher, Watching, Wildcard, HELD_PREFIX};
 use super::{
     classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, WatchIndex, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS,
     EXIT_ECHO_WINDOW_MS, INDEX_REFRESH_TICKS, PRUNE_EVERY_TICKS, ROTATION_POLL, STALE_INPUT,
@@ -308,8 +308,9 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
             poller.report_exit(&subject, &found, now).await;
         }
     }
-    if let Some(after) = drive.agent_status.settings().waiting_after {
-        poller.report_waits(&watched, &wildcard, &pending, after, now).await;
+    if !pending.is_empty() {
+        let default_after = drive.agent_status.settings().waiting_after;
+        poller.report_waits(&watched, &wildcard, &pending, default_after, now).await;
     }
     poller.flush_held(now).await;
 }
@@ -361,7 +362,7 @@ impl StatusPoller<'_> {
     async fn exit_subjects(&self, watched: &Watching, wildcard: &Wildcard) -> BTreeSet<String> {
         let drive = self.0;
         let mut subjects: BTreeSet<String> = watched.keys().cloned().collect();
-        if !wildcard.values().any(|events| events.contains(&StatusEvent::Exit)) {
+        if !wildcard.values().any(|sub| sub.events.contains(&StatusEvent::Exit)) {
             return subjects;
         }
         let previously_alive: Vec<String> = drive.agent_status.tracker().alive.keys().cloned().collect();
@@ -802,13 +803,24 @@ impl StatusPoller<'_> {
         send_receipts(drive, Slot::Exit(now), notice, receivers, &drove).await;
     }
 
-    async fn report_wait(&self, source: Source, id: &str, subject: &str, found: &[Watcher], pending: &Pending, now: i64) {
+    async fn report_wait(&self, source: Source, id: &str, subject: &str, due: &[String], pending: &Pending, now: i64) {
         let drive = self.0;
-        let receivers = receivers_of(found, StatusEvent::Waiting);
-        if receivers.is_empty() {
-            return;
-        }
-        if WatchStore(&drive.paths).read_last(subject).waiting.as_deref() == Some(pending.request_id.as_str()) {
+        let last = WatchStore(&drive.paths).read_last(subject);
+        let legacy_flight = Slot::Waiting(pending.request_id.clone(), pending.created_ms).flight(subject);
+        let to_send: Vec<String> = {
+            let tracker = drive.agent_status.tracker();
+            if tracker.in_flight.contains(&legacy_flight) {
+                return;
+            }
+            due.iter()
+                .filter(|receiver| {
+                    let flight = Slot::WaitingFor(pending.request_id.clone(), pending.created_ms, (*receiver).clone()).flight(subject);
+                    !last.waiting_notified(&pending.request_id, receiver) && !tracker.in_flight.contains(&flight)
+                })
+                .cloned()
+                .collect()
+        };
+        if to_send.is_empty() {
             return;
         }
         let facts = Facts::read(drive, source, id).await;
@@ -818,34 +830,44 @@ impl StatusPoller<'_> {
             request_id: Some(pending.request_id.clone()),
             ..Notice::new(StatusEvent::Waiting, subject, facts, pending.created_ms, now)
         };
-        let slot = Slot::Waiting(pending.request_id.clone(), pending.created_ms);
         let drove = self.polled_drove(subject);
-        send_receipts(drive, slot, notice, receivers, &drove).await;
+        for receiver in to_send {
+            let slot = Slot::WaitingFor(pending.request_id.clone(), pending.created_ms, receiver.clone());
+            send_receipts(drive, slot, notice.clone(), vec![receiver], &drove).await;
+        }
     }
 
-    async fn report_waits(&self, watched: &Watching, wildcard: &Wildcard, prompts: &Prompts, after: Duration, now: i64) {
+    async fn report_waits(&self, watched: &Watching, wildcard: &Wildcard, prompts: &Prompts, default_after: Option<Duration>, now: i64) {
         let drive = self.0;
-        let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
         for (subject, found) in watched {
             let Some(parsed) = AgentsCaller::parse(subject) else { continue };
             let Some(pending) = prompts.oldest(drive, parsed.source(), parsed.id()) else {
                 continue;
             };
-            if now.saturating_sub(pending.created_ms) < after_ms || drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
+            let elapsed_ms = now.saturating_sub(pending.created_ms);
+            let due = due_waiting_receivers(found, default_after, elapsed_ms);
+            if due.is_empty() || drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
                 continue;
             }
-            self.report_wait(parsed.source(), parsed.id(), subject, found, pending, now).await;
+            self.report_wait(parsed.source(), parsed.id(), subject, &due, pending, now).await;
         }
-        if !wildcard.values().any(|events| events.contains(&StatusEvent::Waiting)) {
+        let min_wildcard_ms = wildcard
+            .values()
+            .filter(|sub| sub.events.contains(&StatusEvent::Waiting))
+            .filter_map(|sub| effective_waiting_after(None, sub.waiting_after_seconds, default_after))
+            .map(|secs| i64::from(secs) * 1_000)
+            .min();
+        let Some(min_wildcard_ms) = min_wildcard_ms else {
             return;
-        }
+        };
         let pending_ids: BTreeSet<&str> = prompts.permissions.keys().chain(prompts.questions.keys()).map(String::as_str).collect();
         for id in pending_ids {
             for source in drive.providers.sources() {
                 let Some(pending) = prompts.oldest(drive, source, id) else {
                     continue;
                 };
-                if now.saturating_sub(pending.created_ms) < after_ms {
+                let elapsed_ms = now.saturating_sub(pending.created_ms);
+                if elapsed_ms < min_wildcard_ms {
                     continue;
                 }
                 let subject = key_of(source, id);
@@ -853,10 +875,21 @@ impl StatusPoller<'_> {
                     continue;
                 }
                 let found = WatchStore(&drive.paths).watchers_of(&subject, wildcard);
-                self.report_wait(source, id, &subject, &found, pending, now).await;
+                let due = due_waiting_receivers(&found, default_after, elapsed_ms);
+                if !due.is_empty() {
+                    self.report_wait(source, id, &subject, &due, pending, now).await;
+                }
             }
         }
     }
+}
+
+fn due_waiting_receivers(found: &[Watcher], default_after: Option<Duration>, elapsed_ms: i64) -> Vec<String> {
+    found
+        .iter()
+        .filter(|w| w.waiting_after_ms(default_after).is_some_and(|after_ms| elapsed_ms >= after_ms))
+        .map(|w| w.receiver.clone())
+        .collect()
 }
 
 /// [`DEPTH_FADES_AFTER`] in milliseconds.
@@ -880,6 +913,10 @@ struct Prompts {
 }
 
 impl Prompts {
+    fn is_empty(&self) -> bool {
+        self.permissions.is_empty() && self.questions.is_empty()
+    }
+
     fn pending(drive: &Drive) -> Prompts {
         let mut prompts = Prompts::default();
         for prompt in drive.injections.host.permissions().all_pending() {

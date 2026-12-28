@@ -16,9 +16,11 @@
 //!   process closed for being idle, a process restarted under the same
 //!   session handle (Turbo's `session/load`), and an archived session's
 //!   process are not news;
-//! * has been waiting on a permission prompt or a question for longer than
-//!   `[agents] status_waiting_threshold_minutes` (legacy
-//!   `status_waiting_minutes`, default 5; `0` disables `waiting`).
+//! * has been waiting on a permission prompt or a question past the watcher's
+//!   threshold — per-session `waitingAfterSeconds`, else the watcher's `"*"`
+//!   `waitingAfterSeconds`, else `[agents] status_waiting_threshold_minutes`
+//!   (legacy `status_waiting_minutes`, default 5; `0` disables the default,
+//!   while subscriptions with an explicit `waitingAfterSeconds` still fire).
 //!
 //! The receipt travels the ordinary delivery path, so it wakes the receiver
 //! exactly as a cross-session message does.
@@ -92,9 +94,9 @@
 //!
 //! A turn's end is keyed by the transcript's length, which every turn moves, so
 //! the same ending reported twice is sent once; a pending prompt once per
-//! request; an exit once per process, and not at all when the failed turn just
-//! said the process died. A key is written once its receipt is settled —
-//! handed over, refused for good, or out of its bounded retries
+//! request and receiver; an exit once per process, and not at all when the
+//! failed turn just said the process died. A key is written once its receipt is
+//! settled — handed over, refused for good, or out of its bounded retries
 //! ([`RETRY_AFTER`]) — never while it is held, and never over a newer one.
 //!
 //! Nothing is lost to a restart: the keys, the held `turn_end`s (with their
@@ -146,6 +148,11 @@ use store::{Held, Watching, Wildcard};
 
 /// How often [`watch`] looks for exits, long waits and settled `turn_end`s.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Shortest per-subscription `waiting` threshold in seconds (matches [`POLL_INTERVAL`]).
+pub const MIN_WAITING_AFTER_SECONDS: u32 = 10;
+/// Longest per-subscription `waiting` threshold in seconds (24 hours, matching
+/// [`droppen_http::config::MAX_AGENT_STATUS_MINUTES`]).
+pub const MAX_WAITING_AFTER_SECONDS: u32 = droppen_http::config::MAX_AGENT_STATUS_MINUTES * 60;
 /// What a receipt says it is from: not a session, so never a ref.
 pub const STATUS_SENDER: &str = "droppen";
 /// When a receipt that could not be handed over is tried again, after the first
@@ -633,7 +640,8 @@ impl StatusReceipts {
         held.max_depth = settings.status_receipt_max_depth();
     }
 
-    /// How long a prompt waits before a `waiting` receipt; `None` turns them off.
+    /// Default wait before a `waiting` receipt; `None` disables default
+    /// `waiting` receipts while explicit per-subscription thresholds still fire.
     pub fn set_waiting_after(&self, after: Option<Duration>) {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).waiting_after = after;
     }
@@ -797,7 +805,7 @@ use super::store::AgentSessionMeta;
 #[cfg(test)]
 use delivery::{first_line, one_line, short_duration, Facts, HeldFor, LoopLimited, Notice};
 #[cfg(test)]
-use store::{watchers, WatchRow, Watcher};
+use store::{effective_waiting_after, watchers, LastReceipt, WatchRow, Watcher, WildcardSub};
 
 #[cfg(test)]
 mod tests;
