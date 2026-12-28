@@ -7,7 +7,7 @@ import { DocumentHead, MailLink, PRIVACY_EMAIL, PublicLayout, usePageMeta } from
 import { SECURITY_PATH } from "./route";
 
 /** When the notice last changed, as the page says it. */
-export const PRIVACY_UPDATED = "2026-12-26";
+export const PRIVACY_UPDATED = "2026-12-28";
 
 /** How long droppen.app keeps a deleted account's address hash (droppen.app's `SIGNUP_CONFIG.deletion`). */
 const DELETED_EMAIL_HOLD_DAYS = SIGNUP_CONFIG.deletion?.emailHoldDays ?? 0;
@@ -77,6 +77,8 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What our servers can see"),
           items: [
             t("Your e-mail address, and when you sign in"),
+            t("If you ask for a sign-in link: when it was asked for, sent and used, and the id of the device it added. This record holds no link, e-mail address, IP address or browser information, and is deleted 2 days after the link runs out"),
+            t("Changes to how you sign in (what happened, when, from which device, and the passkey's name), and when each sign-in link was used. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device that joined we also keep how it first signed in, such as by a link or a QR code, until you delete your account"),
             t("Which of your devices are online, when they connect and from which IP address"),
             t("What kind of device each one is and which browser, as a short name such as “iPhone · Chrome” made from its User-Agent; Droppen itself does not keep the User-Agent, though our hosting provider's edge logs (for up to {{days}} days) and the web server in front of the Guangzhou relay do (see below)", { days: PROVIDER_LOG_DAYS }),
             t("How much data moves and when. What we store is padded to fixed sizes; live connections are not, so while our servers carry one they see its timing, its volume and the rhythm of typing in a terminal: roughly when you are working"),
@@ -105,7 +107,7 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
           title: t("What is deleted"),
           items: [
             t("You can delete your account yourself, in its settings. Deleting removes it from our live systems at once, and you cannot undo it."),
-            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions and terminals, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address."),
+            t("Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail and sign-in links sent to your address."),
             t("Your address also leaves the waitlist, if it was on it."),
           ],
         }}
@@ -136,10 +138,11 @@ export default function PrivacyPage({ signedIn = false }: { signedIn?: boolean }
         right={{
           title: t("How long we keep it"),
           items: [
-            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
+            t("The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status (such as its name, system and versions, some settings, and your AI accounts' names, e-mail addresses and quotas); interactive terminals are end-to-end encrypted too, but no copy of them is kept. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.", {
               free: PLAN_TABLE.free!.retentionDays,
               pro: PLAN_TABLE.pro!.retentionDays,
             }),
+            t("When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. If that device joins your account, its own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device."),
             t("An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.", { days: UNVERIFIED_ACCOUNT_DAYS }),
           ],
         }}

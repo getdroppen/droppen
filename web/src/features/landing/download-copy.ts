@@ -79,6 +79,12 @@ const LINES: readonly CopyRow[] = [
     "將 <code> 替換為一次性註冊碼。帶上 DROPPEN_CODE 會一步完成安裝並加入帳號；去掉 DROPPEN_CODE 則僅本地安裝、不需要帳號。",
     "<code> をワンタイムコードに置き換えて実行します。DROPPEN_CODE を付けるとインストールと同時にアカウントへ参加します。アカウントなしでローカルにだけ入れる場合は DROPPEN_CODE を省いて実行してください。",
   ],
+  [
+    "During install, the script creates a local login using your system user name (or DROPPEN_USER) and asks you to set a password for this device's local page (or generates one if there is no terminal). It protects only Droppen on this device and is separate from your Droppen account.",
+    "安装时，脚本会用你的系统用户名（或 DROPPEN_USER）创建本地登录，并让你为这台设备的本地页面设一个密码（无终端时自动生成）。它只保护这台设备上的 Droppen，和 Droppen 账号是两回事。",
+    "安裝時，腳本會用你的系統使用者名稱（或 DROPPEN_USER）建立本地登入，並讓你為這台裝置的本地頁面設一個密碼（無終端機時自動產生）。它只保護這台裝置上的 Droppen，和 Droppen 帳號是兩回事。",
+    "インストール時にスクリプトがシステムのユーザー名（または DROPPEN_USER）でローカルログインを作り、このデバイスのローカルページ用パスワードの設定を求めます（ターミナルがない場合は自動生成します）。これはこのデバイス上の Droppen だけを保護するもので、Droppen アカウントとは別です。",
+  ],
 
   ["Check it is online", "确认在线", "確認在線", "オンラインを確認"],
   [
@@ -128,6 +134,12 @@ const LINES: readonly CopyRow[] = [
     "控制端无需安装应用：任何现代浏览器均可直接访问。",
     "控制端無需安裝應用程式：任何現代瀏覽器均可直接存取。",
     "操作側にアプリのインストールは不要：モダンブラウザからそのまま利用できます。",
+  ],
+  [
+    "A device already signed in can show a QR code in my devices → add a device so your phone joins with one scan, or set up any browser below:",
+    "已登录的设备可以在「我的设备 → 添加设备」里显示二维码，手机一扫就能进；或者按下面两步在任意浏览器里登录：",
+    "已登入的裝置可以在「我的裝置 → 新增裝置」裡顯示 QR 碼，手機一掃就能進；或者按下面兩步在任意瀏覽器裡登入：",
+    "サインイン済みのデバイスで「マイデバイス → デバイスを追加」から QR コードを表示すれば、スマートフォンで読み取るだけで参加できます。ほかのブラウザで設定する場合は以下の手順です：",
   ],
 
   ["Manage your installation", "管理安装", "管理安裝", "インストールの管理"],
@@ -267,6 +279,20 @@ const LINES: readonly CopyRow[] = [
   ],
 
   ["Download for Mac", "下载 Mac 版", "下載 Mac 版", "Mac 版をダウンロード"],
+  ["Download for Linux", "下载 Linux 版", "下載 Linux 版", "Linux 版をダウンロード"],
+  [
+    "AppImage and .deb · x86_64 or aarch64 · glibc 2.35+",
+    "AppImage 和 .deb · x86_64 或 aarch64 · glibc 2.35+",
+    "AppImage 與 .deb · x86_64 或 aarch64 · glibc 2.35+",
+    "AppImage・.deb · x86_64 または aarch64 · glibc 2.35+",
+  ],
+  ["Headless server or terminal?", "无屏服务器或命令行？", "無螢幕伺服器或指令行？", "ヘッドレスサーバーやコマンドライン？"],
+  [
+    "The desktop app creates its own local login and signs in for you (it does not ask you to set a local password). To use it in a browser, choose Open in Browser in its menu-bar or tray menu, or in Settings → Desktop app. To make your own local login, open Settings → Access on that browser page.",
+    "桌面应用会自动创建本地登录并为你登录（不会让你设本地密码）。要在浏览器里使用，请在菜单栏或托盘菜单、或「设置 → 桌面 App」中选择「在浏览器中打开」；要自行创建本地登录，请在那张浏览器页面里打开「设置 → 访问」。",
+    "桌面應用程式會自動建立本地登入並為你登入（不會讓你設本地密碼）。要在瀏覽器裡使用，請在選單列或系統匣選單、或「設定 → 桌面應用程式」中選擇「在瀏覽器中打開」；要自行建立本地登入，請在那張瀏覽器頁面裡開啟「設定 → 存取」。",
+    "デスクトップアプリは独自のローカルログインを自動作成してサインインします（ローカルパスワードの設定は求めません）。ブラウザで使うには、メニューバーかトレイのメニュー、または「設定 → デスクトップアプリ」から「ブラウザで開く」を選びます。独自のローカルログインを作るには、そのブラウザページで「設定 → アクセス」を開いてください。",
+  ],
   [
     "macOS 13 or later · Apple silicon and Intel",
     "需要 macOS 13 及以上 · 支持 Apple 芯片和 Intel",

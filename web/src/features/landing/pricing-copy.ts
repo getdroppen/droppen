@@ -286,6 +286,18 @@ const LINES: readonly CopyRow[] = [
   ["What our servers can see", "我们的服务器看得到", "我們的伺服器看得到", "私たちのサーバーに見えるもの"],
   ["Your e-mail address, and when you sign in", "你的邮箱地址，以及登录时间", "你的電子郵件地址，以及登入時間", "メールアドレスとログインの時刻"],
   [
+    "If you ask for a sign-in link: when it was asked for, sent and used, and the id of the device it added. This record holds no link, e-mail address, IP address or browser information, and is deleted 2 days after the link runs out",
+    "你要过登录链接时：什么时候要的、寄出的、用掉的，以及它添加的设备编号。这条记录里没有链接、邮箱地址、IP 地址和浏览器信息，链接过期 2 天后删除",
+    "你要過登入連結時：什麼時候要的、寄出的、用掉的，以及它新增的裝置編號。這筆紀錄裡沒有連結、電子郵件地址、IP 位址和瀏覽器資訊，連結過期 2 天後刪除",
+    "サインインリンクを依頼したとき：依頼・送信・使用の時刻と、それで追加されたデバイスの ID。この記録にはリンク、メールアドレス、IP アドレス、ブラウザの情報は含まれず、リンクの期限が切れて 2 日後に削除されます",
+  ],
+  [
+    "Changes to how you sign in (what happened, when, from which device, and the passkey's name), and when each sign-in link was used. Your devices show the last 30 days; older entries are deleted when the next one is written, or with your account. For each device that joined we also keep how it first signed in, such as by a link or a QR code, until you delete your account",
+    "登录方式的变化（发生了什么、什么时候、在哪台设备上、通行密钥的名字），以及每次登录链接的使用时间。你的设备上显示最近 30 天的；更早的在写入下一条时删除，或随账号一起删除。每台加入过的设备还会记下它最初是怎么登录的，例如用链接或二维码，直到你删除账号",
+    "登入方式的變化（發生了什麼、什麼時候、在哪台裝置上、通行金鑰的名字），以及每次登入連結的使用時間。你的裝置上顯示最近 30 天的；更早的在寫入下一筆時刪除，或隨帳號一起刪除。每台加入過的裝置還會記下它最初是怎麼登入的，例如用連結或 QR 碼，直到你刪除帳號",
+    "サインイン方法の変更（何がいつ、どのデバイスから起きたか、およびパスキーの名前）と、各サインインリンクが使われた時刻。デバイスには直近 30 日分が表示されますが、それより古い記録は次の一件が書き込まれるとき、またはアカウント削除時に削除されます。参加した各デバイスについて、リンクや QR コードなど最初にどの方法でサインインしたかも、アカウントを削除するまで保持します",
+  ],
+  [
     "Which of your devices are online, when they connect and from which IP address",
     "你的哪些设备在线、何时连接、从哪个 IP 地址",
     "你的哪些裝置在線、何時連線、從哪個 IP 位址",
@@ -366,10 +378,16 @@ const LINES: readonly CopyRow[] = [
   ],
   ["How long we keep it", "保存多久", "保存多久", "保管期間"],
   [
-    "The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.",
-    "你会话的加密副本：免费版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。适用于你的具体天数显示在账号的方案页上。设备离线超过这个天数，它的副本会被删除。",
-    "你工作階段的加密副本：免費版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。適用於你的具體天數顯示在帳號的方案頁上。裝置離線超過這個天數，它的副本會被刪除。",
-    "セッションの暗号化コピー：無料プランは直近 {{free}} 日分、Pro は {{pro}} 日分を保管します。ご自身に適用される日数はアカウントのプラン画面に表示されます。それより長くオフラインのデバイスは、そのコピーが削除されます。",
+    "The encrypted copies of your sessions: the last {{free}} days on Free and {{pro}} on Pro. Each copy holds recent sessions started through Droppen (including command output and any file contents or diffs shown in them), the session list and device status (such as its name, system and versions, some settings, and your AI accounts' names, e-mail addresses and quotas); interactive terminals are end-to-end encrypted too, but no copy of them is kept. Droppen has no key to open these copies, and there is currently no switch to turn this off: if you do not want a device's sessions copied, do not add it to an account. To stop, open Settings → Access → Droppen → Disconnect this device on that device, where you can also delete its encrypted copy on Droppen Hub. Your account's plan page shows the number that applies to you. A device offline for longer than that has its copy deleted.",
+    "你会话的加密副本：免费版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。副本保存的是最近通过 Droppen 启动的会话（含命令输出、会话中出现的文件内容和改动）、会话列表和设备状态（例如设备名、系统和版本、部分设置，以及 AI 账号的名称、邮箱和额度）；交互式终端同样端到端加密，但不留副本。Droppen 没有打开这些副本的钥匙，目前也没有开关可以关闭这项上传：如果不想保存某台设备的会话，请不要把这台设备加入账号。想停止上传，请在该设备上打开「设置 → 访问 → Droppen → 断开这台设备」，并可同时删除它在 Droppen Hub 上的加密副本。适用于你的具体天数显示在账号的方案页上。设备离线超过这个天数，它的副本会被删除。",
+    "你工作階段的加密副本：免費版保存最近 {{free}} 天，Pro 保存 {{pro}} 天。副本儲存的是最近透過 Droppen 啟動的工作階段（含指令輸出、工作階段中出現的檔案內容和變更）、工作階段清單和裝置狀態（例如裝置名稱、系統和版本、部分設定，以及 AI 帳號的名稱、電子郵件地址和額度）；互動式終端機同樣端對端加密，但不留副本。Droppen 沒有打開這些副本的金鑰，目前也沒有開關可以關閉這項上傳：如果不想儲存某台裝置的工作階段，請不要把這台裝置加入帳號。想停止上傳，請在該裝置上開啟「設定 → 存取 → Droppen → 中斷這台裝置」，並可同時刪除它在 Droppen Hub 上的加密副本。適用於你的具體天數顯示在帳號的方案頁上。裝置離線超過這個天數，它的副本會被刪除。",
+    "セッションの暗号化コピー：無料プランは直近 {{free}} 日分、Pro は {{pro}} 日分を保管します。コピーに含まれるのは、最近 Droppen から開始したセッション（コマンド出力や、セッション内に現れたファイル内容・差分を含む）、セッション一覧、デバイスの状態（デバイス名、OS やバージョン、一部の設定、AI アカウントの名前・メールアドレス・使用枠など）です。対話型ターミナルもエンドツーエンドで暗号化されますが、コピーは保存されません。Droppen はこれらのコピーを開く鍵を持たず、現在これをオフにするスイッチもありません。デバイスのセッションを保存したくない場合は、そのデバイスをアカウントに追加しないでください。コピーを止めるには、そのデバイスで「設定 → アクセス → Droppen → このデバイスの接続を解除」を開いてください。そこで Droppen Hub 上の暗号化コピーも削除できます。ご自身に適用される日数はアカウントのプラン画面に表示されます。それより長くオフラインのデバイスは、そのコピーが削除されます。",
+  ],
+  [
+    "When you show a QR code that lets a phone join, we keep a record of it: a keyed digest of the value made from the code's secret, which of your devices showed it, the times, and the id of the device that registered with it. It holds no secret, IP address or browser information, is deleted automatically 2 days after the code runs out, and goes with your account if you delete that. If that device joins your account, its own record keeps that it first signed in by a QR code until you delete your account, even after you remove the device.",
+    "你显示让手机加入的二维码时，我们会留一条记录：由码里的秘密算出的值的带钥摘要、是哪台设备显示的、时间，以及用它登记的设备编号。记录里没有秘密、IP 地址和浏览器信息，在码过期 2 天后自动删除；删除账号时一并删除。如果该设备加入了你的账号，它自身的记录会保留它是通过二维码首次登录的，移除设备后也还在，直到你删除账号。",
+    "你顯示讓手機加入的 QR 碼時，我們會留一筆記錄：由碼裡的秘密算出的值的帶金鑰摘要、是哪台裝置顯示的、時間，以及用它登記的裝置編號。記錄裡沒有秘密、IP 位址和瀏覽器資訊，在碼過期 2 天後自動刪除；刪除帳號時一併刪除。如果該裝置加入了你的帳號，它自身的紀錄會保留它是透過 QR 碼首次登入的，移除裝置後也還在，直到你刪除帳號。",
+    "スマートフォンを参加させる QR コードを表示すると、その記録を残します。コードの秘密から計算した値の鍵付きダイジェスト、表示したデバイス、時刻、それを使って登録したデバイスの ID です。秘密、IP アドレス、ブラウザの情報は含まれません。コードの期限が切れてから 2 日後に自動で削除され、アカウントを削除すると一緒に削除されます。そのデバイスがアカウントに参加すると、デバイス自身の記録には QR コードで初めてサインインしたことが残り、そのデバイスを削除した後もアカウントを削除するまで保持されます。",
   ],
   [
     "An account whose e-mail address was never verified, and that never added a device, is deleted after {{days}} days.",
@@ -389,10 +407,10 @@ const LINES: readonly CopyRow[] = [
     "アカウントは設定からご自身で削除できます。削除すると稼働中のシステムからすぐに取り除かれ、元に戻せません。",
   ],
   [
-    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions and terminals, your keys, your plan, your password and passkeys, and the records of verification mail sent to your address.",
-    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话和终端的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件记录。",
-    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段和終端機的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件紀錄。",
-    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションとターミナルの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールの記録。",
+    "Deleted with it: your devices, the devices that run AI you added, the encrypted copies of your sessions, your keys, your plan, your password and passkeys, and the records of verification mail and sign-in links sent to your address.",
+    "一并删除的有：你的设备、你添加的可运行 AI 的设备、会话的加密副本、你的钥匙、你的方案、密码和通行密钥，以及发往你邮箱的验证邮件和登录链接的记录。",
+    "一併刪除的有：你的裝置、你新增的可執行 AI 的裝置、工作階段的加密副本、你的金鑰、你的方案、密碼和通行金鑰，以及寄往你信箱的驗證郵件和登入連結的紀錄。",
+    "あわせて削除されるもの：デバイス、追加した AI を実行できるデバイス、セッションの暗号化コピー、鍵、プラン、パスワードとパスキー、そしてあなたのアドレスに送った確認メールとサインインリンクの記録。",
   ],
   [
     "Your address also leaves the waitlist, if it was on it.",

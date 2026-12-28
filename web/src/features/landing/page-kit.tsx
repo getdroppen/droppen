@@ -415,9 +415,10 @@ const iconControl = cn(
   "flex size-9 p-0 text-muted transition-colors hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg",
 );
 
-function MenuLink({ path, icon: Icon, className, children }: { path: string; icon?: typeof SignInIcon; className?: string; children: ReactNode }) {
+function MenuLink({ path, href, icon: Icon, className, children }: { path?: string; href?: string; icon?: typeof SignInIcon; className?: string; children: ReactNode }) {
+  const link = href ? <a href={href} target="_blank" rel="noopener noreferrer" /> : <a {...publicLink(path!)} />;
   return (
-    <DropdownMenuItem render={<a {...publicLink(path)} />} className={cn("gap-2 text-sm", className)}>
+    <DropdownMenuItem render={link} className={cn("gap-2 text-sm", className)}>
       {Icon && (
         <span className="flex size-3.5 shrink-0 items-center justify-center">
           <Icon className="size-3.5" />
@@ -428,7 +429,7 @@ function MenuLink({ path, icon: Icon, className, children }: { path: string; ico
   );
 }
 
-function MobileNavMenu({ pages }: { pages: { path: string; label: string; testId: string }[] }) {
+function MobileNavMenu({ pages }: { pages: { path?: string; href?: string; label: string; testId: string }[] }) {
   const { t } = useTranslation();
   return (
     <DropdownMenu>
@@ -442,7 +443,7 @@ function MobileNavMenu({ pages }: { pages: { path: string; label: string; testId
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="end" sideOffset={4}>
         {pages.map((page) => (
-          <MenuLink key={page.path} path={page.path}>
+          <MenuLink key={page.path ?? page.href} path={page.path} href={page.href}>
             {page.label}
           </MenuLink>
         ))}
@@ -480,10 +481,11 @@ function AccountMenu({ signedIn }: { signedIn: boolean }) {
 
 export function PublicHeader({ signedIn }: { signedIn: boolean }) {
   const { t } = useTranslation();
-  const pages = [
+  const pages: { path?: string; href?: string; label: string; testId: string }[] = [
     { path: DOWNLOAD_PATH, label: t("Download"), testId: "header-download" },
     { path: PRICING_PATH, label: t("Pricing"), testId: "header-pricing" },
     { path: SECURITY_PATH, label: t("Security"), testId: "header-security" },
+    { href: DOCS_URL, label: t("Docs"), testId: "header-docs" },
   ];
   return (
     <header className="sticky top-0 z-40 h-14 shrink-0 border-b border-border bg-bg md:px-8">
@@ -493,15 +495,28 @@ export function PublicHeader({ signedIn }: { signedIn: boolean }) {
           <span className="font-mono text-base font-medium text-fg">Droppen</span>
         </a>
         <nav aria-label={t("Site navigation")} className="ml-6 flex items-center gap-6 max-md:hidden">
-          {pages.map((page) => (
-            <PageLink
-              key={page.path}
-              path={page.path}
-              label={page.label}
-              testId={page.testId}
-              className="text-base whitespace-nowrap text-muted transition-colors hover:text-fg"
-            />
-          ))}
+          {pages.map((page) =>
+            page.href ? (
+              <a
+                key={page.href}
+                href={page.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={page.testId}
+                className="text-base whitespace-nowrap text-muted transition-colors hover:text-fg"
+              >
+                {page.label}
+              </a>
+            ) : (
+              <PageLink
+                key={page.path}
+                path={page.path!}
+                label={page.label}
+                testId={page.testId}
+                className="text-base whitespace-nowrap text-muted transition-colors hover:text-fg"
+              />
+            ),
+          )}
         </nav>
         <span className="flex-1" />
         <div className="flex items-center gap-2">
@@ -529,6 +544,8 @@ export function PublicHeader({ signedIn }: { signedIn: boolean }) {
 export const NOTICES_PATH = "/THIRD_PARTY_NOTICES.txt";
 
 export const SOURCE_URL = "https://github.com/getdroppen/droppen";
+
+export const DOCS_URL = "https://github.com/getdroppen/droppen/blob/main/docs/quickstart.md";
 
 export { PRIVACY_EMAIL, SECURITY_EMAIL } from "./contacts";
 
@@ -582,6 +599,7 @@ export function PublicFooter({ home = false }: { home?: boolean }) {
           <li><a {...publicLink(SECURITY_PATH)} data-testid="footer-security" className={item}><span>{t("Security")}</span></a></li>
         </FooterList>
         <FooterList heading={t("Resources")}>
+          <li><a href={DOCS_URL} target="_blank" rel="noopener noreferrer" data-testid="footer-docs" className={item}>{t("Docs")}</a></li>
           <li><a href={SOURCE_URL} data-testid="footer-source" className={item}>{t("Client source code")}</a></li>
           <li><a {...(home ? { href: "#faq" } : publicLink("/#faq"))} className={item}>{t("FAQ")}</a></li>
           <li><a {...publicLink(SECURITY_PATH)} className={item}>{t("Encryption design")}</a></li>
