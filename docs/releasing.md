@@ -22,13 +22,14 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
   on main (a stable release), or for a `vX.Y.Z-rc.N` tag of a commit on main,
   on a pull request merged into main, or on an open pull request's branch from
   this repository to main (an RC prerelease; the workflow checks all three,
-  [An RC from a pull request](#an-rc-from-a-pull-request)), and only once a
-  person
-  has approved it: the one job that holds the secrets and signs, `release`,
-  runs in the protected `release` environment, whose required reviewer is
-  the owner and which deploys only for `v*` tags and main (dry runs); GitHub
-  enforces the approval, once per run. Who may create such a tag is the tag
-  ruleset's to say (the owner). The job that publishes, `publish`, runs only
+  [An RC from a pull request](#an-rc-from-a-pull-request)). Who may create
+  such a tag is the tag ruleset's to say (the owner), and **pushing it is the
+  decision to release**: nothing asks again before the release is signed and
+  published. The one job that holds the secrets and signs, `release`, runs
+  in the `release` environment, which GitHub opens only to `v*` tags and
+  main (dry runs). The owner can have GitHub ask before each run signs
+  ([Once: the release environment](#once-the-release-environment)); that is
+  not set up now. The job that publishes, `publish`, runs only
   after `release` succeeded, only for a `v*` tag, and uses the run's own
   token with `contents: write`, in that job only; there is no other token
   that can write a release.
@@ -104,8 +105,8 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    pushes to main.
 2. **Optionally, a dry run**: `gh workflow run release.yml --ref main` (or
    *Actions → release → Run workflow*, `dry_run` ticked). It does everything
-   a release does but attest and publish: after the same one approval, the
-   Developer ID signature, Apple's notarisation, the updater's signature, and
+   a release does but attest and publish: the Developer ID signature, Apple's
+   notarisation, the updater's signature, without asking first, and
    the checks against this repository's releases (`publish-release.sh
    --dry-run`); the files it made stay on the run for two days as the
    artifact `dry-run-vX.Y.Z`. A run on any other branch builds and checks
@@ -158,10 +159,10 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```sh
    gh workflow run release.yml --ref vX.Y.Z -f dry_run=false
    ```
-4. **Approve, once.** The build jobs run (about half an hour). Once they
-   and the smoke tests have passed, the `release` job waits for the `release`
-   environment: *Review deployments → Approve* on the run's page. Nothing
-   asks again.
+4. **Nothing more to do.** The build jobs run (about 40 minutes). Once they,
+   the smoke tests and the checks on macOS have passed, the `release` job
+   starts by itself. To stop a release that should not go out, cancel the run
+   before then.
 5. It signs and notarises the app (Apple usually takes a few minutes), makes
    the updater's files, checks the release, attests every file and
    publishes: a draft with every file, `latest.json` last, checked, then
@@ -178,8 +179,7 @@ the checks that did not pass, on the same source and artifacts; nothing is
 built again. A `mac-build` or `mac-checks` that was cancelled without a single
 step got no Mac, and has checked nothing. If publishing failed after the draft was created, the draft stays (invisible):
 look at it, delete it (`gh release delete vX.Y.Z --repo getdroppen/droppen`;
-the tag stays), and re-run the `release` job (it asks for the approval
-again, and signs again). A published release is never changed.
+the tag stays), and re-run the `release` job (it signs again). A published release is never changed.
 
 **Not in the workflow**: a key rotation's transition release, and the
 server-only releases after it until the next app
@@ -212,17 +212,17 @@ orders *after* `X.Y.Z`: it would need `~rc.N` to sort below the final.
 2. Bump `version` in `crates/droppen-server/Cargo.toml` (and the
    `droppen-server` entry in `Cargo.lock`) to `X.Y.Z-rc.N`.
 3. Commit and push the branch. Its pull request to main must be open, and its
-   checks green before you tag. (An rc on a commit already merged, or on main,
-   needs no open pull request to re-run.)
+   checks green and its diff reviewed before you tag: nothing stops for a
+   review after that (the trust note, below). (An rc on a commit already
+   merged, or on main, needs no open pull request to re-run.)
 4. Tag the reviewed commit, `vX.Y.Z-rc.N`, and push the tag. Tag the commit,
    not the branch: a re-run after the branch moved on still releases the
    commit that was reviewed.
-5. Approve the run once, on the run's page, as for a release.
-6. The run publishes a prerelease: built, signed, attested and published like
+5. The run publishes a prerelease: built, signed, attested and published like
    a release, but marked prerelease, so it never becomes the latest release
    and does not move `latest.json`. Installed servers take it with
    `DROPPEN_VERSION=vX.Y.Z-rc.N` on the installer.
-7. Fix a bad RC forward with the next `rc.N+1`; never move or re-create a
+6. Fix a bad RC forward with the next `rc.N+1`; never move or re-create a
    published tag. A version must not be older than the newest existing
    `vX.Y.Z-rc.N` tag (an equal one is allowed, for a re-run of the same tag;
    a hand tag like `-rc.1-old` is ignored).
@@ -236,12 +236,12 @@ commits signed-off, pushes, tags and pushes the tag. Its test is in CI.
 the one holding the secrets — runs that branch's scripts
 (`desktop/notarise.sh`, `desktop/updater-artifacts.sh`, the text checks,
 `install.sh`), before anything is merged or reviewed as main's. Review the
-pull request's diff — or, for an rc on main, the commits it adds — before you
-approve, especially the signing-sensitive
+pull request's diff — or, for an rc on main, the commits it adds — **before
+you push the tag**, especially the signing-sensitive
 paths: `.github/scripts/`, `.github/workflows/`, `scripts/` and `install.sh`.
 The run's admission summary lists any of them the branch changes — an rc on
-main has no branch and so no such list; that listing
-informs the approval, it does not replace it.
+main has no branch and so no such list — but the run does not wait for
+anyone to read it: it is a record, and a last chance to cancel.
 
 A fork's pull request is refused: its branch is not this repository's, so the
 scripts are not reviewed as this repository's; push the branch here. A pull
@@ -264,7 +264,7 @@ request to a branch other than main is refused too.
 | `smoke-linux` | Linux x86_64, Linux arm64 | nothing | both Linux tarballs, unpacked, on Debian 10 |
 | `desktop` | Linux | nothing | `desktop/build.sh --from-apps`: the two apps' main programs fused with `llvm-lipo`, the staged universal server put in, and checked as a build (nothing compiled; not sealed, which only a Mac can do and `release` does over any seal) |
 | `desktop-linux` | Linux x86_64, Linux arm64, Linux | nothing | only with the Linux app: `.github/workflows/desktop-linux.yml`, which `desktop-linux-nightly.yml` also runs daily at 00:00 UTC on `main` (and on demand via `workflow_dispatch`). `desktop/build-linux.sh` for each architecture, with that architecture's server from `server-linux` and the Linux notices from `notices`: Ubuntu 22.04 by digest, the bundling without the network with the AppImage tools of `.github/release-tools.lock`, every check, `LIBRARIES-<arch>.txt`, then the Ubuntu source of every package the AppImage carries, from the same image's apt lists. The smoke tests: each `.deb` and AppImage on Ubuntu 22.04, Debian 12 and Ubuntu 24.04, and the AppImage through FUSE. `Droppen-X.Y.Z-linux-sources.tar` (`desktop/linux/sources-tar.sh`) |
-| `release` | macOS | every secret (no write token, no OIDC token); approved once per run | the text check with the names; `install.sh`, `LICENSE`, the INSTALL texts and `NOTES.md` compared with the source; with the app, `desktop/notarise.sh` (Developer ID, notarised, stapled, the DMG) and the keychain deleted, then `desktop/updater-artifacts.sh --no-manifest` with `droppen-update-signer` (the archive and its signature); with the Linux app, its text checked with the names (`.github/scripts/release-text-check-linux.sh`: the `LIBRARIES` files, the `.deb`s' control file, licence and notices read out by name, `README.AppImage`; for a release, the `.deb`s' `Maintainer` a contact), then each AppImage's update signature (`droppen-update-signer sign`, which reads its bytes); once `install.sh` pins the release key, the signature over the server's `SHA256SUMS` ([The release key](#the-release-key)) |
+| `release` | macOS | every secret (no write token, no OIDC token) | the text check with the names; `install.sh`, `LICENSE`, the INSTALL texts and `NOTES.md` compared with the source; with the app, `desktop/notarise.sh` (Developer ID, notarised, stapled, the DMG) and the keychain deleted, then `desktop/updater-artifacts.sh --no-manifest` with `droppen-update-signer` (the archive and its signature); with the Linux app, its text checked with the names (`.github/scripts/release-text-check-linux.sh`: the `LIBRARIES` files, the `.deb`s' control file, licence and notices read out by name, `README.AppImage`; for a release, the `.deb`s' `Maintainer` a contact), then each AppImage's update signature (`droppen-update-signer sign`, which reads its bytes); once `install.sh` pins the release key, the signature over the server's `SHA256SUMS` ([The release key](#the-release-key)) |
 | `verify` | Linux | nothing | `latest.json` by `droppen-update-manifest write` (which verifies the signature with `tauri.conf.json`'s key; with the Linux app, `--linux` for both AppImages); `scripts/publish-release.sh --dry-run` (with the Linux app `--desktop-linux`), every check (`latest.json` against its archive, its AppImages and the key included) against this repository's releases, read-only, the DMG held to the sha256 `release` put out for the one its Mac accepted (`--notarised-dmg`); its `SHA256SUMS` |
 | `publish` | Linux | `contents: write`, the OIDC token; only when publishing a `v*` tag | the attestations of every file (the Linux app's nine with it) and `scripts/publish-release.sh --verify-tag --skip-manifest-check --notarised-dmg --sums-expected` (with the Linux app `--desktop-linux`): the release of the tag, made once |
 
@@ -292,7 +292,7 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   key's two variables and the one directory it signs in, and runs it only if
   its bytes have the sha256 `signer` put out. `mac-build` runs the same on
   the same kind of Mac with a public test key, so a runner image that cannot
-  do it stops the run before the approval.
+  do it stops the run before anything is signed.
 - Universal binaries: `llvm-lipo` writes the bytes Apple's `lipo` writes.
   Either way `stage` takes the result apart again and compares each slice
   with the binary that ran on the Mac. The universal server itself is not
@@ -349,7 +349,8 @@ The trust boundaries:
 - **Artifacts are pinned and fenced.** Each artifact is a tar whose sha256
   its job puts out as a job output, which no other job can change. A job
   that takes one checks the download against that output, so an artifact
-  replaced while the run waits for an approval is refused, and unpacks it
+  replaced in the meantime is refused, however long the job waited, and
+  unpacks it
   into an empty directory of its own, only if every member is a plain file or
   directory on the expected paths (`.github/scripts/unpack-artifact.sh`).
   Two artifacts never share a directory. An artifact is a plain tar, read by
@@ -357,9 +358,12 @@ The trust boundaries:
   archive's first bytes, whatever its options say, and runs it from `PATH`,
   so a compressed one is refused before tar sees it
   (`.github/scripts/tar-guard.sh`).
-- **One job holds the secrets, approved once per run.** `release` is the
-  only job in the `release` environment, so GitHub itself makes it wait for
-  the owner's approval, every run, whatever the workflow says. A job gets
+- **One job holds the secrets.** `release` is the only job in the `release`
+  environment, whose secrets GitHub gives to runs on main and on `v*` tags
+  only, whatever a workflow on another branch says. Nobody approves the run:
+  what keeps the secrets is who can push a `v*` tag or merge into main, and
+  what `release` waits for is that every job before it passed, `mac-checks`
+  among them. A job gets
   all the secrets it names when it starts, for its whole run, so what runs
   in it is kept to what can be read in a few minutes:
   - this repository's scripts (`desktop/notarise.sh`,
@@ -404,12 +408,12 @@ The trust boundaries:
   updater's end-to-end test once (`desktop/e2e-updater-macos.sh`, on the
   Mac): the real app then takes an update signed by it
   (`updater-artifacts.sh --test-build` signs with it).
-- **Write and OIDC tokens only in `publish`.** `publish` has no environment
-  and asks for no second approval: it holds no secret, only the tokens
+- **Write and OIDC tokens only in `publish`.** `publish` has no
+  environment: it holds no secret, only the tokens
   GitHub makes for this run (`contents: write` on this repository, and the
   OIDC token that signs the attestations), and runs only when `meta` says
-  the run publishes (a `v*` tag of a commit on main), after `release` (the
-  approved job) and `verify` succeeded. What protects those tokens is that
+  the run publishes (a `v*` tag of a commit on main), after `release` and
+  `verify` succeeded. What protects those tokens is that
   only the owner can push a `v*` tag (the tag ruleset), and that every
   attestation names the workflow and the ref it ran for: a release attested
   for anything but `refs/tags/vX.Y.Z` by `release.yml` fails the check
@@ -499,7 +503,7 @@ the hub is built from it (below, "Rotating it").
 ## The release key
 
 What `install.sh` checks before it trusts a checksum, so that the files it
-downloads are the ones the approved `release` job saw, wherever they were
+downloads are the ones the `release` job saw, wherever they were
 downloaded from:
 
 - **What is signed.** The server's `SHA256SUMS` as `stage` made it (the
@@ -507,9 +511,9 @@ downloaded from:
   `SHA256SUMS-server.sig`: an ECDSA P-256 signature over it with SHA-256, in
   the DER form `openssl dgst -sha256 -sign` writes. The release's own
   `SHA256SUMS` also lists the desktop app's files (the Linux app's too) and
-  `latest.json`, which `verify` writes after the approval; its attestation
+  `latest.json`, which `verify` writes after that job; its attestation
   covers it.
-- **Who signs.** The `release` job alone, after the approval, with the
+- **Who signs.** The `release` job alone, with the
   environment secret `INSTALL_SIGNING_KEY`; it checks the signature against
   the key `install.sh` pins before handing it on. `verify` and `publish`
   check it again (`scripts/publish-release.sh`), which refuses a release
@@ -575,11 +579,14 @@ first tag:
 
 1. **The environment `release`** (*Settings → Environments*; the first run of
    the workflow creates it bare, with no rules):
-   - *Required reviewers*: the owner. *Prevent self-review* off (the owner
-     approves the owner's tags), *Allow administrators to bypass* off.
    - *Deployment branches and tags*: selected only, the tag pattern `v*` and
-     the branch `main` (dry runs from main: they sign after the same
-     approval, and never publish).
+     the branch `main` (dry runs from main: they sign, and never publish).
+     *Allow administrators to bypass* off.
+   - *Required reviewers*: none now, so a run signs as soon as everything
+     before `release` has passed. To have GitHub ask before each run signs,
+     add the owner here, with *Prevent self-review* off (the owner approves
+     the owner's tags); the workflow needs no change, and the run then waits
+     at `release` for *Review deployments → Approve* on its page.
 2. **Its secrets** (*Add environment secret*, or
    `gh secret set <NAME> --env release --repo getdroppen/droppen`), from the
    release Mac's files, since secrets cannot be read back:
