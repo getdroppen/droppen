@@ -62,6 +62,8 @@ export interface AddHostByCodeOptions extends AddHostCommon {
   existing?: { code: EnrollCode; expiresMs: number | null };
   /** Ask the person before adding a device that already proved a reused code while the page was away. */
   confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
+  /** Called once chain commit begins for a proved device so a returning visit can wait for it. */
+  onCommit?: (machine: MachineInfo, work: Promise<void>) => void;
 }
 
 /** What was added. */
@@ -93,6 +95,7 @@ async function addHostEnrollment(
     pollMs?: number;
     hostKeysWait?: { forMs: number; everyMs: number };
     confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
+    onCommit?: (machine: MachineInfo, work: Promise<void>) => void;
   },
 ): Promise<{ machine: string; result: DeliveryResult; hostKeys: number | null }> {
   opts.onStep?.("code");
@@ -105,6 +108,7 @@ async function addHostEnrollment(
     writable,
     admin: opts.admin,
     ...(opts.confirmProved ? { confirmProved: opts.confirmProved } : {}),
+    ...(opts.onCommit ? { onCommit: opts.onCommit } : {}),
   });
   opts.onStep?.("key");
   const { result } = await account.handOverMachineKey(machine.id, opts.courier);
@@ -157,6 +161,7 @@ export async function addHostByCode(account: CloudAccount, opts: AddHostByCodeOp
     onCode: opts.onCode,
     admin: false,
     confirmProved: opts.confirmProved,
+    onCommit: opts.onCommit,
   });
   return { machine, result };
 }

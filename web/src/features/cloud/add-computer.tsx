@@ -22,7 +22,7 @@ import { publicHref } from "@/features/landing/route";
 import { agentHub, appHost } from "@/lib/hub/hosts";
 import { hubShell, useShellMachines } from "@/features/machines/shells";
 import { addHostByCode } from "@/features/link/add-host";
-import { clearCachedEnrollCode, getCachedEnrollCode, rememberEnrollCode } from "./enroll-code-cache";
+import { clearCachedEnrollCode, getCachedEnrollCode, getEnrollCommit, rememberEnrollCode, trackEnrollCommit } from "./enroll-code-cache";
 import { isPhone } from "./is-phone";
 import { type NewHost, partnerFor, watchNewHost } from "./onboarding";
 import { FirstMachineNote, LimitNote, useMe } from "./plan";
@@ -42,14 +42,20 @@ import { CopyButton, ErrorLine, errorText, InstallLocalPasswordNote, Note, Offli
  * the hub takes v3 entries (it gates new hosts).
  */
 
+type DiscardedReason = "none" | "rejected" | "replaced";
+
 type AddState =
   | { kind: "starting" }
-  /** The plan's devices that run AI are all in use, or unused setup codes hold the remaining slots. */
+  /** The plan's devices that run AI are all in use, or unused one-time codes hold the remaining slots. */
   | { kind: "limit"; hit: LimitHit }
   /** `deadline`: when the code runs out, by this page's clock ({@link codeDeadline}). */
   | { kind: "waiting"; code: EnrollCode; deadline: number }
   /** A reused code was already proved while this page was away: ask before signing the device into the account. */
-  | { kind: "confirmAway"; machine: string; onConfirm: () => void; onReject: () => void }
+  | { kind: "confirmAway"; machine: string; busy: boolean; onConfirm: () => void; onReject: () => void }
+  /** The person declined an away-proved device, and syncing the chain showed it had already joined. */
+  | { kind: "alreadyAdded"; machine: string }
+  /** The person declined an away-proved device, and syncing the chain failed so membership could not be checked. */
+  | { kind: "syncUncertain"; machine: string }
   | { kind: "adding"; code: EnrollCode }
   | { kind: "key"; code: EnrollCode }
   | { kind: "done"; machine: string; via: DeliveryResult; first: boolean }
@@ -87,15 +93,29 @@ export function codeTimeLeft(deadline: number, now: number): number {
  * for {@link ENROLL_CODE_MS}, counted down on screen; once it runs out, a new
  * one is a click away (a new round: everything starts again).
  */
+function DiscardedNotice({ reason }: { reason: DiscardedReason }) {
+  const { t } = useTranslation();
+  if (reason === "none") return null;
+  return (
+    <Note tone="warn" className="max-w-xl">
+      <span data-testid="enroll-discarded-note" data-signal="warn" className="text-xs leading-5 text-fg">
+        {reason === "rejected"
+          ? t("The previous command was discarded and that device was not added.")
+          : t("The previous command was discarded.")}
+      </span>
+    </Note>
+  );
+}
+
 export function AddMachine(props: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void }) {
   const [round, setRound] = useState(0);
-  const [discardedNotice, setDiscardedNotice] = useState(false);
-  const onNewCode = useCallback((discarded = false) => {
+  const [discardedReason, setDiscardedReason] = useState<DiscardedReason>("none");
+  const onNewCode = useCallback((reason: DiscardedReason = "none") => {
     clearCachedEnrollCode();
-    setDiscardedNotice(discarded);
+    setDiscardedReason(reason);
     setRound((n) => n + 1);
   }, []);
-  return <AddMachineRound key={round} {...props} discardedNotice={discardedNotice} onNewCode={onNewCode} />;
+  return <AddMachineRound key={round} {...props} discardedReason={discardedReason} onNewCode={onNewCode} />;
 }
 
 function AddMachineRound({
@@ -104,14 +124,14 @@ function AddMachineRound({
   origin,
   onDone,
   onNewCode,
-  discardedNotice,
+  discardedReason,
 }: {
   account: CloudAccount;
   link: HubLink;
   origin: string;
   onDone: () => void;
-  onNewCode: (discarded?: boolean) => void;
-  discardedNotice: boolean;
+  onNewCode: (reason?: DiscardedReason) => void;
+  discardedReason: DiscardedReason;
 }) {
   const { t } = useTranslation();
   const [state, setState] = useState<AddState>({ kind: "starting" });
@@ -120,6 +140,7 @@ function AddMachineRound({
   const hubUrl = agentHub(origin);
   useEffect(() => {
     const abort = new AbortController();
+    let unmounted = false;
     const cacheKey = { account: account.account, deviceId: account.deviceId, origin };
     void (async () => {
       const store = me;
@@ -141,17 +162,39 @@ function AddMachineRound({
         // Reuse an unexpired code already issued in this tab so leaving and coming back does not consume another slot.
         const cached = getCachedEnrollCode(cacheKey, Date.now());
         reused = cached !== null;
+        // If a previous visit for this exact code is still committing to the chain, wait for its outcome first instead of asking.
+        const inflight = cached ? getEnrollCommit(cacheKey) : null;
+        if (cached && inflight) {
+          setState({ kind: "adding", code: cached.code });
+          await new Promise<void>((resolve) => {
+            if (abort.signal.aborted) return resolve();
+            const done = () => {
+              abort.signal.removeEventListener("abort", done);
+              resolve();
+            };
+            abort.signal.addEventListener("abort", done, { once: true });
+            void inflight.promise.then(done, done);
+          });
+          if (abort.signal.aborted) return;
+        }
         const added = await addHostByCode(account, {
           // Read again as it is signed: on a v3 chain the hub must take v3 entries (it gates a new host).
           writable: () => chainV3Writable(store?.view),
           courier: linkCourier(link, account, undefined, hubShell()?.relays),
           existing: cached ? { code: cached.code, expiresMs: cached.deadline } : undefined,
+          onCommit: (machine, work) => {
+            trackEnrollCommit(cacheKey, machine.id, work);
+            if (!abort.signal.aborted) {
+              setState((s) => (s.kind === "waiting" ? { kind: "adding", code: s.code } : s));
+            }
+          },
           confirmProved: cached
             ? (machine, firstPoll) => {
                 if (!firstPoll) return Promise.resolve(true);
                 return new Promise<boolean>((resolve) => {
                   if (abort.signal.aborted) return resolve(false);
                   let settled = false;
+                  let rejecting = false;
                   const finish = (ok: boolean) => {
                     if (settled) return;
                     settled = true;
@@ -160,18 +203,48 @@ function AddMachineRound({
                   };
                   const onAbort = () => finish(false);
                   abort.signal.addEventListener("abort", onAbort, { once: true });
+                  const handleConfirm = () => {
+                    if (rejecting || settled) return;
+                    setState({ kind: "adding", code: cached.code });
+                    finish(true);
+                  };
+                  const handleReject = () => {
+                    if (rejecting) return;
+                    rejecting = true;
+                    // Abort this round first so an immediately prior click on confirm cannot commit.
+                    abort.abort();
+                    finish(false);
+                    clearCachedEnrollCode();
+                    setState({
+                      kind: "confirmAway",
+                      machine: machine.id,
+                      busy: true,
+                      onConfirm: handleConfirm,
+                      onReject: handleReject,
+                    });
+                    void (async () => {
+                      let synced = true;
+                      try {
+                        await account.sync?.();
+                      } catch {
+                        synced = false;
+                      }
+                      if (unmounted) return;
+                      if (account.chain?.machine(machine.id)) {
+                        return setState({ kind: "alreadyAdded", machine: machine.id });
+                      }
+                      if (!synced) {
+                        return setState({ kind: "syncUncertain", machine: machine.id });
+                      }
+                      onNewCode("rejected");
+                    })();
+                  };
                   setState({
                     kind: "confirmAway",
                     machine: machine.id,
-                    onConfirm: () => {
-                      setState({ kind: "adding", code: cached.code });
-                      finish(true);
-                    },
-                    onReject: () => {
-                      clearCachedEnrollCode();
-                      finish(false);
-                      onNewCode(true);
-                    },
+                    busy: false,
+                    onConfirm: handleConfirm,
+                    onReject: handleReject,
                   });
                 });
               }
@@ -215,7 +288,10 @@ function AddMachineRound({
         setState({ kind: "error", message: errorText(err) });
       }
     })();
-    return () => abort.abort();
+    return () => {
+      unmounted = true;
+      abort.abort();
+    };
   }, [account, link, me, onNewCode, origin]);
 
   const pad = "px-6 py-5 max-md:px-4";
@@ -225,15 +301,58 @@ function AddMachineRound({
       <div data-testid="enroll-confirm-away-panel" className={pad}>
         <Note tone="warn" className="max-w-xl">
           <span data-signal="warn" className="font-mono text-xs text-warn-fg">
-            {t("A device used this code while you were away. Is it yours?")}
+            {t("A device used this one-time code while you were away. Is it yours?")}
           </span>
           <p className="font-mono text-xs text-fg">{t("Device: {{id}}", { id: state.machine })}</p>
+          <p data-testid="enroll-confirm-away-hint" className="text-xs leading-5 text-muted">
+            {t("Check the command output on your device — it is yours only if the device ID shown there matches this one.")}
+          </p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" autoFocus data-variant="primary" data-testid="enroll-reject-away" className={primary} onClick={state.onReject}>
+            <button type="button" autoFocus disabled={state.busy} data-variant="primary" data-testid="enroll-reject-away" className={primary} onClick={state.onReject}>
               {t("Not mine — get a new code")}
             </button>
-            <button type="button" data-testid="enroll-confirm-away" className={secondary} onClick={state.onConfirm}>
+            <button type="button" disabled={state.busy} data-testid="enroll-confirm-away" className={secondary} onClick={state.onConfirm}>
               {t("Yes, add it")}
+            </button>
+          </div>
+        </Note>
+      </div>
+    );
+  }
+  if (state.kind === "alreadyAdded") {
+    return (
+      <div data-testid="enroll-already-added" className={pad}>
+        <Note tone="danger" className="max-w-xl">
+          <span data-signal="failed" className="text-xs leading-5 text-danger">
+            {t("{{id}} is already in your account. Remove it in My devices if it is not yours.", { id: state.machine })}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" data-variant="primary" data-testid="enroll-open-devices" className={primary} onClick={onDone}>
+              {t("my devices")}
+            </button>
+            <button type="button" data-testid="enroll-new-code" className={quiet} onClick={() => onNewCode("none")}>
+              <ArrowsClockwiseIcon className="size-3.5" />
+              {t("new code")}
+            </button>
+          </div>
+        </Note>
+      </div>
+    );
+  }
+  if (state.kind === "syncUncertain") {
+    return (
+      <div data-testid="enroll-sync-uncertain" className={pad}>
+        <Note tone="warn" className="max-w-xl">
+          <span data-signal="warn" className="text-xs leading-5 text-fg">
+            {t("Could not verify whether {{id}} joined your account. Check My devices before getting a new one-time code.", { id: state.machine })}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" data-variant="primary" data-testid="enroll-open-devices" className={primary} onClick={onDone}>
+              {t("my devices")}
+            </button>
+            <button type="button" data-testid="enroll-new-code" className={secondary} onClick={() => onNewCode("none")}>
+              <ArrowsClockwiseIcon className="size-3.5" />
+              {t("new code")}
             </button>
           </div>
         </Note>
@@ -243,9 +362,10 @@ function AddMachineRound({
   if (state.kind === "error") {
     return (
       <div className={cn(pad, "flex flex-col gap-3")}>
+        <DiscardedNotice reason={discardedReason} />
         <ErrorLine message={state.message} />
         <div className="flex flex-wrap gap-2">
-          <button type="button" data-variant="primary" data-testid="enroll-new-code" className={primary} onClick={() => onNewCode(false)}>
+          <button type="button" data-variant="primary" data-testid="enroll-new-code" className={primary} onClick={() => onNewCode("none")}>
             <ArrowsClockwiseIcon className="size-3.5" />
             {t("new code")}
           </button>
@@ -258,7 +378,8 @@ function AddMachineRound({
   }
   if (state.kind === "limit") {
     return (
-      <div className={pad}>
+      <div className={cn(pad, "flex flex-col gap-3")}>
+        <DiscardedNotice reason={discardedReason} />
         <LimitNote hit={state.hit} action={{ label: t("devices"), onClick: onDone }} />
       </div>
     );
@@ -286,7 +407,15 @@ function AddMachineRound({
       </div>
     );
   }
-  return <CodeRoundView state={state} hubUrl={hubUrl} discardedNotice={discardedNotice} onNewCode={() => onNewCode(false)} onCancel={onDone} />;
+  return (
+    <CodeRoundView
+      state={state}
+      hubUrl={hubUrl}
+      discardedReason={discardedReason}
+      onNewCode={() => onNewCode(state.kind === "waiting" ? "replaced" : "none")}
+      onCancel={onDone}
+    />
+  );
 }
 
 /**
@@ -301,14 +430,14 @@ export function CodeRoundView({
   hubUrl,
   onNewCode,
   onCancel,
-  discardedNotice = false,
+  discardedReason = "none",
   now: fixedNow,
 }: {
   state: Extract<AddState, { kind: "waiting" | "adding" | "key" | "expired" }>;
   hubUrl: string;
   onNewCode: () => void;
   onCancel: () => void;
-  discardedNotice?: boolean;
+  discardedReason?: DiscardedReason;
   now?: number;
 }) {
   const { t } = useTranslation();
@@ -350,13 +479,7 @@ export function CodeRoundView({
   return (
     <div data-testid="enroll-code" data-state={state.kind} className="grid md:grid-cols-2">
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
-        {discardedNotice && state.kind === "waiting" && (
-          <Note tone="warn">
-            <span data-testid="enroll-discarded-note" data-signal="warn" className="text-xs leading-5 text-fg">
-              {t("The previous command was discarded and that device was not added. Here is a new code.")}
-            </span>
-          </Note>
-        )}
+        {state.kind === "waiting" && <DiscardedNotice reason={discardedReason} />}
         <p className="text-xs leading-5 text-muted">{t("For Linux, a server, or any device whose browser you would rather not sign in on: it joins your account from its command line.")}</p>
         <CapsLabel>{t("01 · on that device, run")}</CapsLabel>
         <code data-testid="enroll-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">

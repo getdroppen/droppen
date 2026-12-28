@@ -64,7 +64,7 @@ export interface HostEnrollmentDeps {
   fingerprint(): Promise<Uint8Array>;
   sync(): Promise<number>;
   appendBatch(build: (chain: ChainState) => Promise<Action[]>): Promise<Entry[]>;
-  appendWaitingFor(host: string, build: (chain: ChainState) => Promise<Action[]>, wait?: { forMs: number; everyMs: number }): Promise<Entry[]>;
+  appendWaitingFor(host: string, build: (chain: ChainState) => Promise<Action[]>, wait?: { forMs: number; everyMs: number }, signal?: AbortSignal): Promise<Entry[]>;
   ensureUserKey(): Promise<number | null>;
   noUserKey(): AccountError;
   ensureRecoveryPackages(scope?: "own" | "any"): Promise<number>;
@@ -100,6 +100,7 @@ export class HostEnrollment {
       wait?: { forMs: number; everyMs: number };
       admin?: boolean;
       confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
+      onCommit?: (machine: MachineInfo, work: Promise<void>) => void;
     } = {},
   ): Promise<MachineInfo> {
     if (opts.admin) throw hostAdminRefused();
@@ -126,20 +127,24 @@ export class HostEnrollment {
           if (signal?.aborted) throw signal.reason ?? new DOMException("aborted", "AbortError");
           if (!approved) throw new AccountError("refused", "enrollment declined");
         }
-        const mk = random32();
-        try {
-          // One batch: the hub refuses a host that joins without its first machine key epoch.
-          const { mkEpoch } = await this.commitHostKey(
-            machine.id,
-            mk,
-            (chain) => [joinAction(machine, { host: true, admin: false }, chain)],
-            (build) => this.deps.appendWaitingFor(machine.id, build, opts.wait),
-          );
-          // The devices that hold no user key read what it writes with this.
-          await this.deps.mailHostKey(machine.id, mkEpoch, mk);
-        } finally {
-          mk.fill(0);
-        }
+        const commit = (async () => {
+          const mk = random32();
+          try {
+            // One batch: the hub refuses a host that joins without its first machine key epoch.
+            const { mkEpoch } = await this.commitHostKey(
+              machine.id,
+              mk,
+              (chain) => [joinAction(machine, { host: true, admin: false }, chain)],
+              (build) => this.deps.appendWaitingFor(machine.id, build, opts.wait, signal),
+            );
+            // The devices that hold no user key read what it writes with this.
+            await this.deps.mailHostKey(machine.id, mkEpoch, mk);
+          } finally {
+            mk.fill(0);
+          }
+        })();
+        opts.onCommit?.(machine, commit);
+        await commit;
         this.basics.emit();
         return machine;
       }

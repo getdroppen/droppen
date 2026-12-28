@@ -464,7 +464,7 @@ export class CloudAccount {
       fingerprint: () => this.fingerprint(),
       sync: () => this.sync(),
       appendBatch: (build) => this.chainSync.appendBatch(build),
-      appendWaitingFor: (host, build, wait) => this.chainSync.appendWaitingFor(host, build, wait),
+      appendWaitingFor: (host, build, wait, signal) => this.chainSync.appendWaitingFor(host, build, wait, signal),
       ensureUserKey: () => this.ensureUserKey(),
       noUserKey: () => this.userKeysFlow.noUserKey(),
       ensureRecoveryPackages: (scope) => this.ensureRecoveryPackages(scope),
@@ -493,7 +493,7 @@ export class CloudAccount {
       sync: () => this.sync(),
       append: (action) => this.append(action),
       appendBatch: (build, batchOpts) => this.chainSync.appendBatch(build, batchOpts),
-      appendWaitingFor: (host, build, wait) => this.chainSync.appendWaitingFor(host, build, wait),
+      appendWaitingFor: (host, build, wait, signal) => this.chainSync.appendWaitingFor(host, build, wait, signal),
       heldUserKey: (id) => this.heldUserKey(id),
       ensureUserKey: () => this.ensureUserKey(),
       noUserKey: () => this.userKeysFlow.noUserKey(),
@@ -885,7 +885,7 @@ export class CloudAccount {
     signal?: AbortSignal,
     pollMs = 1000,
     expect?: { signKey: Uint8Array; dhKey: Uint8Array },
-    opts: { writable?: boolean; wait?: { forMs: number; everyMs: number }; admin?: boolean; confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean> } = {},
+    opts: { writable?: boolean; wait?: { forMs: number; everyMs: number }; admin?: boolean; confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>; onCommit?: (machine: MachineInfo, work: Promise<void>) => void } = {},
   ): Promise<MachineInfo> {
     return this.enrollmentFlow.completeEnrollment(code, signal, pollMs, expect, opts);
   }

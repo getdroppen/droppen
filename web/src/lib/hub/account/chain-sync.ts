@@ -406,15 +406,32 @@ export class ChainSync {
    * waits for that host alone is tried again for a few seconds
    * ({@link CHAIN_V3_WAIT}). One that names any other host is not.
    */
-  async appendWaitingFor(host: string, build: (chain: ChainState) => Promise<Action[]>, wait = CHAIN_V3_WAIT): Promise<Entry[]> {
+  async appendWaitingFor(
+    host: string,
+    build: (chain: ChainState) => Promise<Action[]>,
+    wait = CHAIN_V3_WAIT,
+    signal?: AbortSignal,
+  ): Promise<Entry[]> {
     const deadline = Date.now() + wait.forMs;
     for (;;) {
+      if (signal?.aborted) throw signal.reason ?? new DOMException("aborted", "AbortError");
       try {
         return await this.appendBatch(build);
       } catch (error) {
         const waiting = error instanceof HubApiError && error.status === 409 && error.code === "chain_v3_not_ready" ? (error.waitingHosts ?? null) : null;
         if (!waiting || waiting.length !== 1 || waiting[0] !== host || Date.now() + wait.everyMs > deadline) throw error;
-        await new Promise((resolve) => setTimeout(resolve, wait.everyMs));
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) return reject(signal.reason ?? new DOMException("aborted", "AbortError"));
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal!.reason ?? new DOMException("aborted", "AbortError"));
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, wait.everyMs);
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
       }
     }
   }

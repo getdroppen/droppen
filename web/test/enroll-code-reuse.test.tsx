@@ -1,7 +1,8 @@
 // Enrollment code reuse in memory within the same tab, confirmation for codes
-// proved while away, error recovery, lifecycle cleanup, and clear wording when
-// unused setup codes hold the remaining AI-device slots (`add-computer.tsx`,
-// `enroll-code-cache.ts`, `plan.tsx`, `sign-out.ts`).
+// proved while away, in-flight commit coordination, error recovery, lifecycle
+// cleanup, and clear wording when unused one-time codes hold the remaining
+// AI-device slots (`add-computer.tsx`, `enroll-code-cache.ts`, `plan.tsx`,
+// `sign-out.ts`, `enrollment.ts`, `chain-sync.ts`).
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -25,9 +26,8 @@ const { HubApiError } = await import("../src/lib/hub/api.js");
 const { enrollProof, formatEnrollCode, generateDeviceKeys, generateEnrollCode, hex } = await import("../src/lib/e2e/index.js");
 const { AddMachine } = await import("../src/features/cloud/add-computer.js");
 const cacheMod = await import("../src/features/cloud/enroll-code-cache.js") as Record<string, unknown>;
-const { clearCachedEnrollCode, getCachedEnrollCode, rememberEnrollCode } = cacheMod as typeof import("../src/features/cloud/enroll-code-cache.js");
-const planMod = await import("../src/features/cloud/plan.js") as Record<string, unknown>;
-const { LimitNote, limitText } = planMod as typeof import("../src/features/cloud/plan.js");
+const { clearCachedEnrollCode, getCachedEnrollCode, rememberEnrollCode, zeroEnrollCode } = cacheMod as typeof import("../src/features/cloud/enroll-code-cache.js");
+const { LimitNote, limitText } = await import("../src/features/cloud/plan.js");
 const { signOut, wipeAccountHere } = await import("../src/features/cloud/sign-out.js");
 const { FakeKeysHub } = await import("./fake-keys-hub.js");
 const { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } = await import("../src/i18n/cloud-devices.js");
@@ -42,7 +42,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check: () => boolean, what: string, ms = 6_000): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > end) throw new Error(`timed out: ${what}; page says: ${(container.textContent ?? "").slice(0, 200)}`);
+    if (Date.now() > end) throw new Error(`timed out: ${what}; page says: ${(container.textContent ?? "").slice(0, 240)}`);
     await act(async () => sleep(20));
   }
 }
@@ -119,7 +119,8 @@ function fakeAccount(opts: {
     session: { token: "dev-tok" },
     api,
     life: opts.life,
-    chain: { isV3: true, hosts: () => hosts },
+    chain: { isV3: true, hosts: () => hosts, machine: () => undefined },
+    sync: async () => 0,
     startTimedEnrollment: async () => {
       if (opts.startTimedEnrollment) return opts.startTimedEnrollment();
       const code = generateEnrollCode(new Uint8Array(16).fill(issued.length + 1));
@@ -168,6 +169,7 @@ async function realHubAccount() {
     const proof = bad ? new Uint8Array(32) : await enrollProof(c, account.account, machine, keys.signPublic, keys.dhPublic);
     const token = [...hub.enrollments.keys()].at(-1)!;
     hub.enrollments.set(token, { device: account.deviceId, machine, sign: keys.signPublic, dh: keys.dhPublic, proof });
+    return keys;
   };
   return { hub, account, issued, prove };
 }
@@ -200,7 +202,7 @@ test("leaving and returning to AddMachine within the same tab reuses the unexpir
     }
   }
 
-  // Leave the page and come back: reuses the exact code and keeps the original ~3-minute deadline (does not restart at 10:00).
+  // Leave the page and come back: reuses the exact code and keeps the original ~3-minute deadline.
   await leave();
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
   await until(() => container.querySelector('[data-testid="enroll-command"]') !== null, "cached code shown");
@@ -210,7 +212,7 @@ test("leaving and returning to AddMachine within the same tab reuses the unexpir
   assert.match(countdown, /\b0?[23]:\d\d\b/, `reused code preserves remaining deadline, got: ${countdown}`);
 });
 
-test("waiting screen offers a new-code button that drops the cached code and issues a fresh one", async () => {
+test("waiting screen new-code button drops the cached code, notes that the previous command was discarded, and issues a fresh one", async () => {
   await i18next.changeLanguage("en");
   const { account, issued } = fakeAccount({ accountId: "a-wait-new" });
   const link = fakeLink();
@@ -223,13 +225,14 @@ test("waiting screen offers a new-code button that drops the cached code and iss
   await until(() => issued.length === 2 && shownCode() !== null && shownCode() !== first, "second code issued after clicking new code");
   assert.equal(issued.length, 2);
   assert.notEqual(shownCode(), first);
+  assert.match(container.querySelector('[data-testid="enroll-discarded-note"]')?.textContent ?? "", /previous command was discarded/i);
 });
 
-test("reused code already proved while away asks before adding: rejecting discards code and issues a new one; confirming adds it", async () => {
+test("reused code already proved while away asks with ID verification hint and default focus on reject; rejecting discards even on limit; confirming adds it", async () => {
   const { account, issued, prove } = await realHubAccount();
   const link = fakeLink();
 
-  // Part 1: stranger proves code while user is away -> returning stops and asks; default focus is NOT on confirm; rejecting drops it.
+  // Stranger proves code while user is away -> returning stops and asks; default focus is strictly on reject button.
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
   await until(() => shownCode() !== null, "first code shown");
   const first = shownCode();
@@ -241,20 +244,25 @@ test("reused code already proved while away asks before adding: rejecting discar
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
   await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirmation shown");
   assert.equal(account.chain?.machine("m-stranger"), undefined, "still not added before user confirms");
-  assert.match(container.textContent ?? "", /m-stranger/, "names the device that used the code");
+  assert.match(container.textContent ?? "", /m-stranger/, "names the device ID that used the code");
+  assert.match(
+    container.querySelector('[data-testid="enroll-confirm-away-hint"]')?.textContent ?? "",
+    /command output/i,
+    "explains how to match the device ID against the command output",
+  );
   const confirmBtn = container.querySelector<HTMLButtonElement>('[data-testid="enroll-confirm-away"]');
   const rejectBtn = container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]');
   assert.ok(confirmBtn && rejectBtn, "both confirm and reject buttons exist");
-  assert.notEqual(document.activeElement, confirmBtn, "confirm must never have default focus");
+  assert.equal(document.activeElement, rejectBtn, "default focus is on reject button so Enter cannot approve");
 
   // Reject: drops the old code, never adds m-stranger, tells user old command was discarded, issues a fresh code.
   await act(async () => rejectBtn.click());
   await until(() => shownCode() !== null && shownCode() !== first, "fresh code issued after rejecting");
   assert.equal(account.chain?.machine("m-stranger"), undefined, "rejected device is never added to the chain");
   assert.equal(issued.length, 2, "new code issued");
-  assert.ok(container.querySelector('[data-testid="enroll-discarded-note"]'), "shows note that previous command was discarded");
+  assert.match(container.querySelector('[data-testid="enroll-discarded-note"]')?.textContent ?? "", /not added/i);
 
-  // Part 2: user's own device proves code while away -> returning asks -> confirming adds it to the chain.
+  // User's own device proves second code while away -> confirming adds it to the chain.
   const second = shownCode();
   await leave();
   await prove(issued[1]!, "m-mine");
@@ -265,10 +273,184 @@ test("reused code already proved while away asks before adding: rejecting discar
   await until(() => (container.textContent ?? "").includes("device added: m-mine"), "confirmed device added");
   assert.ok(account.chain?.machine("m-mine"), "confirmed device is now in chain");
   assert.notEqual(second, null);
+
+  // Rejecting when the hub has no room for a new code still displays the discarded notice above the limit banner.
+  await leave();
+  const limitCase = await realHubAccount();
+  await mount(<AddMachine account={limitCase.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "code shown before limit reject");
+  await leave();
+  await limitCase.prove(limitCase.issued[0]!, "m-limit-away");
+  await mount(<AddMachine account={limitCase.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm before limit");
+  limitCase.account.startTimedEnrollment = async () => {
+    throw new HubApiError(409, "limit", "limit reached", { limit: { key: "hosts.max", limit: 3, used: 0 } });
+  };
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  await until(() => container.querySelector('[data-testid="plan-limit"]') !== null, "limit banner shown after reject");
+  assert.ok(container.querySelector('[data-testid="enroll-discarded-note"]'), "discarded notice still shown on limit screen");
+});
+
+test("leaving while chain append is in flight waits for the in-flight commit on return instead of asking and lying", async () => {
+  const { hub, account, issued, prove } = await realHubAccount();
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "code shown");
+
+  let releaseChain!: () => void;
+  const heldChain = new Promise<void>((r) => { releaseChain = r; });
+  let atChain = false;
+  hub.gate = async (req: string) => {
+    if (req.startsWith("POST /v1/chain") && !atChain) {
+      atChain = true;
+      await heldChain;
+    }
+  };
+  await prove(issued[0]!, "m-midway");
+  await until(() => atChain, "chain append in flight");
+  assert.equal(container.querySelector('[data-testid="enroll-code"]')?.getAttribute("data-state"), "adding", "page shows adding while writing chain");
+
+  // Leave and immediately return while POST /v1/chain is still in flight.
+  await leave();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await act(async () => sleep(120));
+  assert.equal(container.querySelector('[data-testid="enroll-confirm-away-panel"]'), null, "does not ask while previous commit is still in flight");
+
+  releaseChain();
+  await until(() => (container.textContent ?? "").includes("device added: m-midway"), "finishes adding once in-flight commit lands");
+  assert.ok(account.chain?.machine("m-midway"), "device is in chain");
+});
+
+test("rejecting after device already joined chain reports honestly and offers My devices instead of claiming not added", async () => {
+  const { hub, account, issued, prove } = await realHubAccount();
+  const link = fakeLink();
+  let doneClicks = 0;
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => void doneClicks++} />);
+  await until(() => shownCode() !== null, "code shown");
+  await leave();
+  await prove(issued[0]!, "m-raced");
+
+  // Mount returning visit so confirmation appears.
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => void doneClicks++} />);
+  await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm shown");
+
+  // Meanwhile m-raced lands in the hub's chain (e.g. from another device or an earlier in-flight write).
+  await account.completeEnrollment(issued[0]!, undefined, 10, undefined, { writable: true, admin: false });
+  let syncedCount = 0;
+  const origSync = account.sync.bind(account);
+  account.sync = async () => {
+    syncedCount++;
+    return origSync();
+  };
+
+  // User clicks reject: page syncs chain, sees m-raced is already in chain, reports honestly.
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  await until(() => container.querySelector('[data-testid="enroll-already-added"]') !== null, "already-added warning shown");
+  assert.equal(syncedCount, 1, "synced chain before deciding what to report");
+  assert.equal(container.querySelector('[data-testid="enroll-discarded-note"]'), null, "never claims device was not added");
+  assert.match(container.textContent ?? "", /m-raced/);
+  const devicesBtn = container.querySelector<HTMLButtonElement>('[data-testid="enroll-open-devices"]');
+  assert.ok(devicesBtn, "offers direct link to My devices");
+  await act(async () => devicesBtn.click());
+  assert.equal(doneClicks, 1, "My devices button calls onDone");
+});
+
+test("rejecting when chain sync fails reports uncertainty rather than claiming the device was not added", async () => {
+  const { account, issued, prove } = await realHubAccount();
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "code shown");
+  await leave();
+  await prove(issued[0]!, "m-unsynced");
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm shown");
+
+  account.sync = async () => {
+    throw new TypeError("network offline");
+  };
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  await until(() => container.querySelector('[data-testid="enroll-sync-uncertain"]') !== null, "uncertainty notice shown when sync fails");
+  assert.equal(container.querySelector('[data-testid="enroll-discarded-note"]'), null, "never claims not added when sync failed");
+});
+
+test("enrollment safety invariants: abort after confirmation prevents commit, key mismatch is not treated as already added, and appendWaitingFor respects abort signal", async () => {
+  // 1. Aborting signal before confirmProved resolves true must never start commit or write to chain.
+  const c1 = await realHubAccount();
+  const { code: code1 } = await c1.account.startTimedEnrollment();
+  await c1.prove(code1, "m-aborted");
+  const abort1 = new AbortController();
+  let commitStarted = false;
+  await assert.rejects(
+    () =>
+      c1.account.completeEnrollment(code1, abort1.signal, 10, undefined, {
+        writable: true,
+        admin: false,
+        onCommit: () => {
+          commitStarted = true;
+        },
+        confirmProved: async () => {
+          abort1.abort();
+          return true;
+        },
+      }),
+    /abort/i,
+  );
+  assert.equal(commitStarted, false, "aborted confirmation never enters commit phase");
+  assert.equal(c1.account.chain?.machine("m-aborted"), undefined, "aborted confirmation never commits to chain");
+
+  // 2. Existing machine in chain with same ID but different keys must NOT be treated as already added.
+  const c2 = await realHubAccount();
+  const { code: code2a } = await c2.account.startTimedEnrollment();
+  await c2.prove(code2a, "m-same-id");
+  await c2.account.completeEnrollment(code2a, undefined, 10, undefined, { writable: true, admin: false });
+  assert.ok(c2.account.chain?.machine("m-same-id"), "first keys are in chain");
+
+  const { code: code2b } = await c2.account.startTimedEnrollment();
+  await c2.prove(code2b, "m-same-id"); // generates brand new keys for the same ID
+  let asked = false;
+  await assert.rejects(
+    () =>
+      c2.account.completeEnrollment(code2b, undefined, 10, undefined, {
+        writable: true,
+        admin: false,
+        confirmProved: async () => {
+          asked = true;
+          return false;
+        },
+      }),
+    /declined/,
+    "different keys for same machine ID must not bypass confirmation or be treated as already in chain",
+  );
+  assert.equal(asked, true, "confirmation was invoked when keys differed");
+
+  // 3. appendWaitingFor stops retrying 409 chain_v3_not_ready as soon as abort signal fires.
+  const c3 = await realHubAccount();
+  const { code: code3 } = await c3.account.startTimedEnrollment();
+  await c3.prove(code3, "m-v3-wait");
+  let attempts = 0;
+  const origAppend = c3.account.api.appendChain.bind(c3.account.api);
+  c3.account.api.appendChain = async (...args) => {
+    attempts++;
+    if (attempts === 1) {
+      throw new HubApiError(409, "chain_v3_not_ready", "waiting for host", { waitingHosts: ["m-v3-wait"] });
+    }
+    return origAppend(...args);
+  };
+  const abort3 = new AbortController();
+  const pending = c3.account.completeEnrollment(code3, abort3.signal, 10, undefined, {
+    writable: true,
+    admin: false,
+    wait: { forMs: 5_000, everyMs: 500 },
+  });
+  await until(() => attempts === 1, "first append attempt hit 409 chain_v3_not_ready");
+  abort3.abort();
+  await assert.rejects(() => pending, /abort/i);
+  await sleep(600);
+  assert.equal(attempts, 1, "did not retry appendWaitingFor after signal aborted");
 });
 
 test("already-in-chain recovery completes key handover instead of failing with id already used", async () => {
-  // E6: user leaves while PUT /v1/keys is in flight (chain already accepted m-1), then returns -> completes cleanly.
+  // Leaving while PUT /v1/keys is in flight (chain already accepted m-1), then returning completes cleanly.
   const { hub, account, issued, prove } = await realHubAccount();
   const link = fakeLink();
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
@@ -295,7 +477,7 @@ test("already-in-chain recovery completes key handover instead of failing with i
 });
 
 test("non-network errors drop the cached code and show a new-code button, while network errors keep the cached code", async () => {
-  // E1: invalid proof -> drops cached code, shows error with new-code button; returning issues a fresh code.
+  // Invalid proof drops cached code and shows error with new-code button; returning issues a fresh code.
   const { account, issued, prove } = await realHubAccount();
   const link = fakeLink();
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
@@ -372,11 +554,9 @@ test("cached code is dropped and zeroed on expiry timer, device mismatch, accoun
   const code = generateEnrollCode(new Uint8Array(16).fill(7));
 
   // Direct zeroing helper zeroes secret and fingerprint.
-  const zeroEnrollCode = cacheMod.zeroEnrollCode as ((c: EnrollCode) => void) | undefined;
-  assert.equal(typeof zeroEnrollCode, "function", "zeroEnrollCode is exported");
   const scratch = generateEnrollCode(new Uint8Array(16).fill(9));
   assert.ok(scratch.secret.some((b) => b !== 0));
-  zeroEnrollCode!(scratch);
+  zeroEnrollCode(scratch);
   assert.ok(scratch.secret.every((b) => b === 0), "secret bytes zeroed");
   assert.ok(scratch.accountFingerprint.every((b) => b === 0), "accountFingerprint bytes zeroed");
 
@@ -394,7 +574,6 @@ test("cached code is dropped and zeroed on expiry timer, device mismatch, accoun
   rememberEnrollCode(key, code, Date.now() + 45);
   assert.ok(getCachedEnrollCode(key, Date.now()), "present before deadline");
   await sleep(90);
-  // Even passing a past `now` returns null because the timer already cleared `active`.
   assert.equal(getCachedEnrollCode(key, 0), null, "expiry timer evicted entry automatically");
 
   // Real AccountLife wired into AddMachine clears cache when account stops.
@@ -465,9 +644,8 @@ test("cached code that the hub reports expired is evicted and shows expired view
   assert.equal(getCachedEnrollCode({ account: "a-exp-hub", deviceId: account.deviceId, origin: ORIGIN }), null, "evicted when hub reports expired");
 });
 
-test("409 limit caused by unused setup codes uses hit.used and works in both AddMachine and shared LimitNote/limitText", async () => {
+test("409 limit caused by unused one-time codes uses hit.used and works in both AddMachine and shared LimitNote/limitText", async () => {
   await i18next.changeLanguage("en");
-  // Realistic Hub 409: used is active hosts (0), limit is 3.
   const pending = fakeAccount({
     accountId: "a-pending-limit",
     activeHosts: 0,
@@ -480,11 +658,10 @@ test("409 limit caused by unused setup codes uses hit.used and works in both Add
   await until(() => container.querySelector('[data-testid="plan-limit"]') !== null, "limit alert shown");
   const pendingEl = container.querySelector('[data-testid="plan-limit"]')!;
   assert.equal(pendingEl.getAttribute("data-limit-reason"), "pending-codes");
-  assert.match(pendingEl.textContent ?? "", /Unused setup codes are holding the remaining slots/i);
+  assert.match(pendingEl.textContent ?? "", /Unused one-time codes are holding the remaining slots/i);
   assert.match(pendingEl.textContent ?? "", /0 of 3 active/);
   assert.doesNotMatch(pendingEl.textContent ?? "", /\b10 minutes\b/i, "never hardcodes minutes");
 
-  // Full list (3 of 3 active) -> standard full-devices sentence.
   await leave();
   const full = fakeAccount({ accountId: "a-full-limit", activeHosts: 3, maxHosts: 3 });
   await mount(<AddMachine account={full.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
@@ -492,27 +669,30 @@ test("409 limit caused by unused setup codes uses hit.used and works in both Add
   const fullEl = container.querySelector('[data-testid="plan-limit"]')!;
   assert.equal(fullEl.getAttribute("data-limit-reason"), "full");
   assert.match(fullEl.textContent ?? "", /Limit reached for devices that can run AI \(3\)/);
-  assert.doesNotMatch(fullEl.textContent ?? "", /Unused setup codes/i);
+  assert.doesNotMatch(fullEl.textContent ?? "", /Unused one-time codes/i);
 
-  // Shared LimitNote (used by LinkPopup too) automatically distinguishes pending codes from full list via hit.used < hit.limit.
   await leave();
   await mount(<LimitNote hit={{ key: "hosts.max", limit: 3, used: 1 }} />);
   const sharedEl = container.querySelector('[data-testid="plan-limit"]')!;
   assert.equal(sharedEl.getAttribute("data-limit-reason"), "pending-codes");
   assert.match(sharedEl.textContent ?? "", /1 of 3 active/);
   const t = (key: string, vars?: Record<string, unknown>) => i18next.t(key, vars);
-  assert.match(limitText({ key: "hosts.max", limit: 3, used: 0 }, t), /Unused setup codes are holding/);
+  assert.match(limitText({ key: "hosts.max", limit: 3, used: 0 }, t), /Unused one-time codes are holding/);
   assert.equal(limitText({ key: "hosts.max", limit: 3, used: 3 }, t), "Limit reached for devices that can run AI (3)");
 });
 
-test("enrollment safety and pending-codes messages are translated in zh-CN, zh-TW, and ja", () => {
+test("enrollment safety and pending-codes messages use consistent terminology across zh-CN, zh-TW, and ja", () => {
   const keys = [
-    "Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). They expire in a few minutes and free those slots — try again shortly.",
-    "A device used this code while you were away. Is it yours?",
+    "Unused one-time codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). They expire in a few minutes and free those slots — try again shortly.",
+    "A device used this one-time code while you were away. Is it yours?",
     "Device: {{id}}",
+    "Check the command output on your device — it is yours only if the device ID shown there matches this one.",
     "Yes, add it",
     "Not mine — get a new code",
-    "The previous command was discarded and that device was not added. Here is a new code.",
+    "The previous command was discarded and that device was not added.",
+    "The previous command was discarded.",
+    "{{id}} is already in your account. Remove it in My devices if it is not yours.",
+    "Could not verify whether {{id}} joined your account. Check My devices before getting a new one-time code.",
   ];
   for (const [lang, table] of Object.entries({ "zh-CN": cloudDevicesZhCN, "zh-TW": cloudDevicesZhTW, ja: cloudDevicesJa })) {
     const dict = table as Record<string, string>;
@@ -521,16 +701,6 @@ test("enrollment safety and pending-codes messages are translated in zh-CN, zh-T
       assert.ok(val, `${lang} translates "${key}"`);
       for (const slot of key.match(/\{\{\w+\}\}/g) ?? []) assert.ok(val.includes(slot), `${lang} keeps ${slot}`);
     }
-    // Unused retry-after minute strings must be removed.
-    assert.equal(
-      dict["Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about 1 minute once they expire."],
-      undefined,
-      `${lang} drops unused 1-minute string`,
-    );
-    assert.equal(
-      dict["Unused setup codes are holding the remaining slots for devices that can run AI ({{active}} of {{limit}} active). Try again in about {{minutes}} minutes once they expire."],
-      undefined,
-      `${lang} drops unused N-minutes string`,
-    );
+    assert.doesNotMatch(dict[keys[0]!]!, /安装码|安裝碼|セットアップコード/, `${lang} uses consistent one-time code terminology`);
   }
 });

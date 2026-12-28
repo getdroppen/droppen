@@ -139,7 +139,7 @@ test("permission race (409 before state update): persistent status live region, 
   const page = await harness.mountTree(<DockWithState permissions={[PERMISSION]} session={session} />, { withRouter: false });
   t.after(() => page.unmount());
 
-  // Persistent status live region exists BEFORE the beaten notice arrives.
+  // Persistent status live region exists BEFORE the beaten notice arrives and wraps ONLY the sentence (never the countdown/button).
   const liveRegion = document.querySelector('[data-permissions-dock] [role="status"]');
   assert.ok(liveRegion, "persistent role=status container is already mounted before notice appears");
   assert.equal(document.querySelector("[data-permission-beaten]"), null);
@@ -149,7 +149,9 @@ test("permission race (409 before state update): persistent status live region, 
   await act(async () => page.rerender(<DockWithState permissions={[allowed]} session={session} />));
   await until("beaten notice shown", () => document.querySelector("[data-permission-beaten]") !== null, 2000);
   const notice = document.querySelector("[data-permission-beaten]")!;
-  assert.ok(liveRegion.contains(notice), "beaten notice renders inside the existing role=status live region");
+  assert.match(liveRegion.textContent ?? "", /Another device already allowed this\./, "live region announces notice sentence");
+  assert.equal(liveRegion.querySelector("button, [data-countdown]"), null, "countdown button stays outside role=status so screen readers do not re-read every second");
+  assert.doesNotMatch(liveRegion.textContent ?? "", /\b1[0-5]\b/, "live region contains no countdown digits");
   assert.match(notice.textContent ?? "", /Another device already allowed this\./);
   assert.match(notice.textContent ?? "", /rm -rf build/);
 
@@ -254,14 +256,14 @@ test("own unanswered decision (timeout or network drop) followed by 409 uses sub
 test("taken-back decision clears beaten notice and never shows stale opposite notice after this page succeeds", async (t) => {
   await i18next.changeLanguage("en");
 
-  // Part 1 (D3): 409 Allow -> check again finds it open -> this page clicks Deny and succeeds -> NO beaten notice.
+  // Another device's Allow returns 409, check-again finds it open (taken back), then this page's Deny succeeds -> no beaten notice.
   flight.forgetDecisionsForTests();
   let posts = 0;
   let release!: () => void;
   const heldPost = new Promise<void>((r) => { release = r; });
-  const p3 = perm("d3-taken-back");
-  const allowed3 = settledPerm("d3-taken-back", "allow");
-  const denied3 = settledPerm("d3-taken-back", "deny");
+  const p3 = perm("taken-back-perm");
+  const allowed3 = settledPerm("taken-back-perm", "allow");
+  const denied3 = settledPerm("taken-back-perm", "deny");
   harness.openLocalMachine(
     device(
       async () => {
@@ -272,7 +274,7 @@ test("taken-back decision clears beaten notice and never shows stale opposite no
       () => [p3],
     ),
   );
-  const s3 = { source: "claude" as const, id: "s-d3" };
+  const s3 = { source: "claude" as const, id: "s-taken-back" };
   const page3 = await harness.mountTree(<DockWithState permissions={[p3]} session={s3} />, { withRouter: false });
   t.after(() => page3.unmount());
 
@@ -290,26 +292,26 @@ test("taken-back decision clears beaten notice and never shows stale opposite no
   assert.equal(document.querySelector("[data-permission-beaten]"), null, "no stale beaten notice after own decision succeeded");
   await page3.unmount();
 
-  // Part 2 (3c): beaten notice shown, then device takes back decision (listed pending again) -> notice disappears.
+  // Beaten notice shown, then device takes back decision (listed pending again) -> notice disappears.
   flight.forgetDecisionsForTests();
-  const p3c = perm("d3c-reopen");
-  const allowed3c = settledPerm("d3c-reopen", "allow");
+  const pReopen = perm("reopen-perm");
+  const allowedReopen = settledPerm("reopen-perm", "allow");
   harness.openLocalMachine(
-    device(async () => Response.json({ error: "permission_settled", hint: "", permission: allowed3c }, { status: 409 })),
+    device(async () => Response.json({ error: "permission_settled", hint: "", permission: allowedReopen }, { status: 409 })),
   );
-  const s3c = { source: "claude" as const, id: "s-d3c" };
-  const page3c = await harness.mountTree(<DockWithState permissions={[p3c]} session={s3c} />, { withRouter: false });
-  t.after(() => page3c.unmount());
+  const sReopen = { source: "claude" as const, id: "s-reopen" };
+  const pageReopen = await harness.mountTree(<DockWithState permissions={[pReopen]} session={sReopen} />, { withRouter: false });
+  t.after(() => pageReopen.unmount());
 
   await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
   await settle();
-  await act(async () => page3c.rerender(<DockWithState permissions={[allowed3c]} session={s3c} />));
+  await act(async () => pageReopen.rerender(<DockWithState permissions={[allowedReopen]} session={sReopen} />));
   await until("beaten notice shown before reopen", () => document.querySelector("[data-permission-beaten]") !== null, 2000);
-  await act(async () => page3c.rerender(<DockWithState permissions={[p3c]} session={s3c} />));
+  await act(async () => pageReopen.rerender(<DockWithState permissions={[pReopen]} session={sReopen} />));
   await settle();
   assert.equal(document.querySelector("[data-permission-beaten]"), null, "notice cleared when device takes back decision");
   // Even if it resolves later without a new 409, the cleared notice stays gone.
-  await act(async () => page3c.rerender(<DockWithState permissions={[allowed3c]} session={s3c} />));
+  await act(async () => pageReopen.rerender(<DockWithState permissions={[allowedReopen]} session={sReopen} />));
   await settle();
   assert.equal(document.querySelector("[data-permission-beaten]"), null, "cleared doubt.beaten does not resurface");
 });

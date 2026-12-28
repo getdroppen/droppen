@@ -139,6 +139,7 @@ export function PendingPermissions({
   /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
   hold?: PermissionHold | null;
 }) {
+  const { t } = useTranslation();
   const machine = useMachine();
   const beatenAll = useSessionBeatenDecisions<SessionPermission>(machine, "permission", session);
   const pendingIds = useMemo(() => new Set(permissions.map((p) => p.requestId)), [permissions]);
@@ -159,17 +160,21 @@ export function PendingPermissions({
   const active = permissions.length > 0 || beaten.length > 0;
   return (
     <div data-permissions-dock="" className={active ? "flex flex-col gap-2 px-4 pt-2 max-md:px-2" : undefined}>
-      <div role="status" aria-live="polite" className={beaten.length > 0 ? "flex flex-col gap-2" : undefined}>
+      {/* Keep role="status" around only the static notice sentences so the ticking countdown button never causes screen readers to re-announce every second. */}
+      <div role="status" aria-live="polite" data-permissions-status="" className="sr-only">
         {beaten.map(({ requestId, record, ownDoubt }) => (
-          <BeatenPermissionNotice
-            key={requestId}
-            requestId={requestId}
-            record={record}
-            ownDoubt={ownDoubt}
-            onDismiss={session ? () => dismiss(requestId) : undefined}
-          />
+          <span key={requestId}>{beatenPermissionText(record, t, ownDoubt)}</span>
         ))}
       </div>
+      {beaten.map(({ requestId, record, ownDoubt }) => (
+        <BeatenPermissionNotice
+          key={requestId}
+          requestId={requestId}
+          record={record}
+          ownDoubt={ownDoubt}
+          onDismiss={session ? () => dismiss(requestId) : undefined}
+        />
+      ))}
       {permissions.map((permission) => (
         <PermissionCard key={permission.requestId} record={permission} source={source ?? session?.source} session={session} hold={hold} />
       ))}

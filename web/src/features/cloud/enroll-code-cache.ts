@@ -28,6 +28,11 @@ interface CachedEntry extends EnrollCodeCacheKey {
 }
 
 let active: CachedEntry | null = null;
+let pendingCommit: (EnrollCodeCacheKey & { machine: string; promise: Promise<void> }) | null = null;
+
+function sameKey(a: EnrollCodeCacheKey, b: EnrollCodeCacheKey): boolean {
+  return a.account === b.account && a.deviceId === b.deviceId && a.origin === b.origin;
+}
 
 function cloneCode(code: EnrollCode): EnrollCode {
   return {
@@ -44,12 +49,28 @@ export function zeroEnrollCode(code: EnrollCode): void {
 
 /** Drop and zero any cached enrollment code in memory. */
 export function clearCachedEnrollCode(): void {
+  pendingCommit = null;
   if (!active) return;
   const old = active;
   active = null;
   if (old.timer !== null) clearTimeout(old.timer);
   old.offAbort?.();
   zeroEnrollCode(old.code);
+}
+
+/** Remember an in-flight chain commit for `key` so an immediate return waits for its outcome instead of asking again. */
+export function trackEnrollCommit(key: EnrollCodeCacheKey, machine: string, promise: Promise<void>): void {
+  const entry = { account: key.account, deviceId: key.deviceId, origin: key.origin, machine, promise };
+  pendingCommit = entry;
+  void promise.finally(() => {
+    if (pendingCommit === entry) pendingCommit = null;
+  });
+}
+
+/** Return the in-flight chain commit for `key`, or `null`. */
+export function getEnrollCommit(key: EnrollCodeCacheKey): { machine: string; promise: Promise<void> } | null {
+  if (!pendingCommit || !sameKey(pendingCommit, key)) return null;
+  return { machine: pendingCommit.machine, promise: pendingCommit.promise };
 }
 
 /**
