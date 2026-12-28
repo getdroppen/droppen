@@ -87,6 +87,7 @@ import {
 import { deviceFingerprint, joinAction } from "./account";
 import { type HubApi, HubApiError, hubErrorKind, isNetworkError, knownMailPurpose, MAIL_MACHINE_KEY, MAIL_PAIRING, type PairingMessage, type PairingSummary } from "./api";
 import { WrapChanged } from "./local-wrap";
+import { Answers, heldFor, Pauses, spaced, type ThisPage, thisPage, worthSaying } from "./patience";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -111,9 +112,9 @@ export type PairingCause =
   | "badDelivery"
   /** The hub holds this device back for a while (429 `rate`). */
   | "rate"
-  /** The hub could not be reached, for longer than a moment. */
+  /** The hub could not be reached: as a code was asked for, or, as a {@link PairingTrouble}, for longer than a moment. */
   | "offline"
-  /** The hub answered with an error of its own (5xx), for longer than a moment. */
+  /** The same, of a hub that answers with an error of its own (5xx). */
   | "unavailable"
   | "other";
 
@@ -138,11 +139,12 @@ export function pairingCause(error: unknown): PairingCause {
   }
 }
 
-/** A cause that may pass by itself: the loop keeps waiting through it for a while. */
-const passing = (cause: PairingCause) => cause === "offline" || cause === "unavailable" || cause === "rate";
+/** A cause that may pass by itself: what waits for the other device waits through it ({@link PairingResponder}). */
+export type PairingTrouble = Extract<PairingCause, "offline" | "unavailable" | "rate">;
+const passing = (cause: PairingCause): cause is PairingTrouble => cause === "offline" || cause === "unavailable" || cause === "rate";
 
-/** How long the hub may stay unreachable (or unwell) before a waiting pairing gives up. */
-export const TRANSIENT_GRACE_MS = 60_000;
+/** Between two tries while the hub is not reached, at most: the browser does not always say that the network is back. */
+const RETRY_MS = 5_000;
 
 /** The new device's side of the screen. */
 export type ResponderState =
@@ -201,15 +203,29 @@ export interface ResponderDeps {
    */
   turnedAway?: (error: unknown) => boolean;
   now?: () => number;
+  page?: ThisPage;
 }
 
 /** The pairing rendezvous's own lifetime: no delivery can come later than this. */
 export const DELIVERY_TIMEOUT_MS = 10 * 60 * 1000;
 
-/** The new device: offers itself, answers one code run, waits for its delivery. */
+/**
+ * The new device: offers itself, answers one code run, waits for its delivery.
+ *
+ * It waits on while the hub is not reached, however long that is: a phone that
+ * waits is locked and put away while the person is at the other device, and
+ * what it showed still works as it is back. That adds nothing to what a code
+ * is good for. The hub keeps its ten minutes and drops it; one not
+ * typed by then is over here too, the hub reached or not. The first run is the
+ * only one ever answered. And once it is answered, only a round the hub took
+ * part in ends the wait for the keys: they may be in the mailbox already.
+ */
 export class PairingResponder {
   state: ResponderState = { kind: "idle" };
+  /** Why nothing is heard from the hub, for longer than a moment; `null` while it answers. What is shown still works. */
+  trouble: PairingTrouble | null = null;
   private readonly listeners = new Set<(s: ResponderState) => void>();
+  private readonly troubleListeners = new Set<(t: PairingTrouble | null) => void>();
   /** The secrets a delivery may be MAC'd with: the QR's `s`, a code run's pairing secret. */
   private secrets: Bytes[] = [];
   private pairing: string | null = null;
@@ -223,9 +239,13 @@ export class PairingResponder {
   private codeExpiresMs = 0;
   private opening: Promise<string> | null = null;
   private answeredAt = 0;
-  /** Since when the hub has been unreachable (or unwell) without a break: 0 while it answers. */
-  private troubleSince = 0;
+  /** The answer to the run, until the hub has it. */
+  private reply: Bytes | null = null;
+  /** Rounds the hub took no part in, in a row. */
+  private misses = 0;
   private readonly serial = new Serial();
+  private readonly pauses = new Pauses();
+  private readonly answers = new Answers();
 
   constructor(private readonly deps: ResponderDeps) {}
 
@@ -237,6 +257,17 @@ export class PairingResponder {
   private set(next: ResponderState): void {
     this.state = next;
     for (const fn of [...this.listeners]) fn(next);
+  }
+
+  onTrouble(fn: (t: PairingTrouble | null) => void): () => void {
+    this.troubleListeners.add(fn);
+    return () => this.troubleListeners.delete(fn);
+  }
+
+  private inTrouble(next: PairingTrouble | null): void {
+    if (next === this.trouble) return;
+    this.trouble = next;
+    for (const fn of [...this.troubleListeners]) fn(next);
   }
 
   private done(): boolean {
@@ -300,7 +331,7 @@ export class PairingResponder {
 
   private showCode(): void {
     const code = this.code!;
-    this.set(this.answered ? { kind: "answered", code, fingerprint: this.fingerprint } : { kind: "code", code, fingerprint: this.fingerprint, expiresMs: this.codeExpiresMs });
+    this.set(this.answered && !this.reply ? { kind: "answered", code, fingerprint: this.fingerprint } : { kind: "code", code, fingerprint: this.fingerprint, expiresMs: this.codeExpiresMs });
   }
 
   stop(): void {
@@ -309,6 +340,8 @@ export class PairingResponder {
     if (pairing && this.state.kind !== "paired") void this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
     for (const s of this.secrets) s.fill(0);
     this.secrets = [];
+    this.pauses.end();
+    this.answers.end();
   }
 
   private fail(reason: "codeFailed" | "badDelivery" | "error", cause: PairingCause, message: string, retryAfterMs?: number): void {
@@ -328,29 +361,49 @@ export class PairingResponder {
   private loop(): void {
     if (this.running) return;
     this.running = true;
+    const off = (this.deps.page ?? thisPage).onBack(() => {
+      this.answers.cut();
+      this.pauses.wake();
+    });
     void (async () => {
+      const every = this.deps.pollMs ?? 2000;
       while (!this.done()) {
-        let wait = this.deps.pollMs ?? 2000;
+        // The hub is not there to say that the code ran out.
+        if (this.misses > 0 && this.codeLeftMs() <= 0) {
+          this.fail("codeFailed", "expired", "the code expired while the hub was not reached");
+          break;
+        }
+        let wait = every;
+        let held = 0;
+        const from = Date.now();
         try {
           await this.tick();
-          this.troubleSince = 0;
+          this.misses = 0;
+          this.inTrouble(null);
         } catch (error) {
-          // A moment offline (or the hub unwell, or holding this device
-          // back) is waited through: what was shown still works, and a QR
-          // code already read on the other device must not be thrown away.
+          if (this.done()) break;
           const cause = pairingCause(error);
-          const now = (this.deps.now ?? Date.now)();
-          this.troubleSince ||= now;
-          if (passing(cause) && now - this.troubleSince < TRANSIENT_GRACE_MS) {
+          if (passing(cause)) {
+            this.misses++;
             console.warn(`pairing: ${cause}, still waiting: ${messageOf(error)}`);
-            wait = Math.max(wait, retryAfterOf(error) ?? 0);
+            if (worthSaying(this.misses, from)) this.inTrouble(cause);
+            const left = this.codeLeftMs();
+            held = Math.min(heldFor(error), left);
+            wait = Math.min(spaced(every, this.misses, RETRY_MS), left);
           } else this.failed("error", error);
         }
         if (this.done()) break;
-        await sleep(wait);
+        await this.pauses.pause(wait, held);
       }
+      off();
       this.running = false;
     })();
+  }
+
+  /** How long the code can still be typed, by this page's clock; no end where none waits to be. */
+  private codeLeftMs(): number {
+    if (!this.pairing || (this.answered && !this.reply) || this.state.kind === "verifying") return Number.POSITIVE_INFINITY;
+    return Math.max(0, this.codeExpiresMs - (this.deps.now ?? Date.now)());
   }
 
   /** One round: the mailbox first (a delivery ends it all), then the code run. Serialised. */
@@ -362,11 +415,11 @@ export class PairingResponder {
     if (this.done()) return;
     if (await this.checkMail()) return;
     if (this.deps.adopted) {
-      const epochs = await this.deps.adopted();
+      const epochs = await this.answers.in(this.deps.adopted());
       if (epochs?.length) {
         const pairing = this.pairing;
         this.pairing = null;
-        if (pairing) await this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
+        if (pairing) void this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
         this.set({ kind: "paired", epochs });
         for (const s of this.secrets) s.fill(0);
         this.secrets = [];
@@ -377,10 +430,10 @@ export class PairingResponder {
     if (this.answered && now > this.answeredAt + (this.deps.deliveryTimeoutMs ?? DELIVERY_TIMEOUT_MS)) {
       return this.fail("codeFailed", "wrongCode", "no device sent this device its keys: if the code was wrong, start again");
     }
-    if (!this.pairing || this.answered || this.state.kind === "verifying") return;
+    if (!this.pairing || (this.answered && !this.reply) || this.state.kind === "verifying") return;
     let messages;
     try {
-      messages = await this.deps.api.pairingMessages(this.deps.token, this.pairing, this.after);
+      messages = await this.answers.in(this.deps.api.pairingMessages(this.deps.token, this.pairing, this.after));
     } catch (error) {
       if (error instanceof HubApiError && error.status === 404) {
         // Expired before anyone typed the code.
@@ -391,6 +444,8 @@ export class PairingResponder {
     }
     for (const m of messages) {
       this.after = Math.max(this.after, m.n);
+      // It got there; only the hub's word on it did not come back.
+      if (m.from === "responder" && this.reply && equal(m.body, this.reply)) this.replied();
       if (m.from !== "initiator" || this.answered) continue;
       // One run per code: whatever happens next, this code is spent.
       this.answered = true;
@@ -402,36 +457,54 @@ export class PairingResponder {
         const run = await Cpace.start("responder", utf8(this.code!), ci, hello.sid);
         const keys = await run.finish(hello.share);
         const answer = await pakeAnswer(hello, run.share, this.deps.device, this.deps.signPublic, this.deps.noise.publicKey, keys);
-        await this.deps.api.postPairingMessage(this.deps.token, this.pairing, "responder", encodePakeAnswer(answer));
+        // Before it goes: the keys may come though word of it never did.
         this.secrets.push(keys.pairSecret);
         keys.confirmInitiator.fill(0);
         keys.confirmResponder.fill(0);
+        this.reply = encodePakeAnswer(answer);
       } catch (error) {
-        // The hub's refusal of the answer (the code lapsed, the pairing took all it may, offline), or the run itself.
-        const cause = error instanceof HubApiError || isNetworkError(error) ? pairingCause(error) : "wrongCode";
-        return this.failed("codeFailed", error, cause);
+        return this.failed("codeFailed", error, "wrongCode");
       }
-      this.set({ kind: "answered", code: this.code!, fingerprint: this.fingerprint });
     }
+    if (!this.reply) return;
+    try {
+      await this.answers.in(this.deps.api.postPairingMessage(this.deps.token, this.pairing, "responder", this.reply));
+    } catch (error) {
+      // The same answer once more, unless it is there after all (above): never another run.
+      if (passing(pairingCause(error))) throw error;
+      // The code lapsed, or the pairing took all it may.
+      return this.failed("codeFailed", error);
+    }
+    this.replied();
+  }
+
+  /** The hub has the answer. */
+  private replied(): void {
+    this.reply = null;
+    if (!this.done()) this.set({ kind: "answered", code: this.code!, fingerprint: this.fingerprint });
+  }
+
+  private ack(id: string): Promise<void> {
+    return this.answers.in(this.deps.api.ackMail(this.deps.token, id));
   }
 
   /** A delivery whose MAC checks with one of this page's secrets: verify it all, keep the keys, say "paired". */
   private async checkMail(): Promise<boolean> {
-    const mail = await this.deps.api.mailbox(this.deps.token);
+    const mail = await this.answers.in(this.deps.api.mailbox(this.deps.token));
     for (const m of mail) {
       if (m.purpose !== MAIL_PAIRING) {
         // Keys mailed to a device pairing again, and other devices' requests,
         // are for once it is in (`receiveMail`); a purpose no page knows —
         // or a machine's key, never a device's — is acknowledged, not left
         // to fill the mailbox (relay-and-plans §6).
-        if (m.purpose === MAIL_MACHINE_KEY || !knownMailPurpose(m.purpose)) await this.deps.api.ackMail(this.deps.token, m.id).catch(() => undefined);
+        if (m.purpose === MAIL_MACHINE_KEY || !knownMailPurpose(m.purpose)) await this.ack(m.id).catch(() => undefined);
         continue;
       }
       let delivery: Delivery;
       try {
         delivery = decodeDelivery(m.sealed);
       } catch {
-        await this.deps.api.ackMail(this.deps.token, m.id);
+        await this.ack(m.id);
         continue;
       }
       let secret: Bytes | null = null;
@@ -446,7 +519,7 @@ export class PairingResponder {
       }
       if (!secret) {
         // Made for an earlier screen (or by nobody who saw this one): of no use.
-        await this.deps.api.ackMail(this.deps.token, m.id);
+        await this.ack(m.id);
         continue;
       }
       this.set({ kind: "verifying" });
@@ -457,7 +530,7 @@ export class PairingResponder {
           // hub slow to serve that entry gets a few more tries.
           const retries = this.deps.chainRetries ?? 5;
           for (let attempt = 0; ; attempt++) {
-            const chain = await this.deps.chain().catch((error: unknown) => {
+            const chain = await this.answers.in(this.deps.chain()).catch((error: unknown) => {
               throw new ChainUnread(error);
             });
             if (!chain) throw new PairingError("notListed", "the account has no chain");
@@ -473,7 +546,7 @@ export class PairingResponder {
           // The chain was not read (offline, the hub unwell): nothing is known of the delivery yet. It stays in the
           // mailbox for the next round, which `loop` waits for through a moment offline.
           if (error instanceof ChainUnread) throw error.reason;
-          await this.deps.api.ackMail(this.deps.token, m.id).catch(() => undefined);
+          await this.ack(m.id).catch(() => undefined);
           this.fail("badDelivery", "badDelivery", messageOf(error));
           return true;
         }
@@ -491,10 +564,15 @@ export class PairingResponder {
       } finally {
         for (const k of keys ?? []) k.key.fill(0);
       }
-      await this.deps.api.ackMail(this.deps.token, m.id);
+      // It is in, whether the hub heard so or the network went just then: asked for once more, a delivery the hub did drop
+      // would never come. One left there is stale to the app, which drops it (`receiveMail`).
+      await this.ack(m.id).catch((error: unknown) => {
+        if (!passing(pairingCause(error))) throw error;
+        console.warn(`pairing: the delivery is not acknowledged: ${messageOf(error)}`);
+      });
       const pairing = this.pairing;
       this.pairing = null;
-      if (pairing) await this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
+      if (pairing) void this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
       this.set({ kind: "paired", epochs: keys.map((k) => k.epoch) });
       for (const s of this.secrets) s.fill(0);
       this.secrets = [];
