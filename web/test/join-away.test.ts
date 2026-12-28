@@ -601,3 +601,60 @@ test("a phone that stopped, its word to the hub never answered: told again, and 
   assert.equal(once, false);
   assert.deepEqual(n.left(), { sessions: 0, pairings: 0 });
 });
+
+test("the computer's own network gone as the phone answers: of the phone it says nothing, and back, it asks at once", async (t) => {
+  for (const how of ["its page is back", "without a word"]) {
+    await t.test(how, async (t) => {
+      let back = () => {};
+      const n = await both(t, { page: { hidden: () => false, onBack: (fn) => ((back = fn), () => {}) } });
+      await n.phone.join();
+      await n.pass(20 * SECOND, () => n.offer.state.kind === "scanned" && n.heard.includes("POST /v1/pairings"));
+      n.computerNet("gone");
+      await n.pass(5 * MIN);
+      assert.deepEqual(n.offer.state, { kind: "scanned", slow: true, gone: false, offline: true }, "the phone answered, or did not: not known here");
+      const from = n.saidByOffer.length;
+      n.computerNet(null);
+      if (how === "its page is back") back();
+      const at = await n.pass(MIN, () => n.offer.state.kind === "confirm");
+      assert.equal(n.offer.state.kind, "confirm");
+      // Without a word of the network, it is found out at the next ask.
+      assert.ok(at <= (how === "its page is back" ? 4 : 20) * SECOND, `${at} ms`);
+      assert.ok(!n.saidByOffer.slice(from).some((s) => s.kind === "scanned" && s.gone), "nor in between");
+    });
+  }
+});
+
+test("a phone that does not answer, and the computer offline for some of it: said once it had its minute, the rest not counted", async (t) => {
+  const n = await both(t);
+  await n.phoneNet((r) => (r === "POST /v1/pairings" ? "gone" : null));
+  await n.phone.join();
+  await n.pass(10 * SECOND, () => n.offer.state.kind === "scanned");
+  const gone = () => n.offer.state.kind === "scanned" && n.offer.state.gone;
+  await n.pass(30 * SECOND, gone);
+  assert.equal(gone(), false);
+  n.computerNet("gone");
+  await n.pass(3 * MIN, gone);
+  assert.equal(gone(), false);
+  n.computerNet(null);
+  const at = await n.pass(2 * MIN, gone);
+  assert.ok(at >= 20 * SECOND && at <= 50 * SECOND, `${at} ms`);
+  // Known, it stays so: and it is asked after less often, a break of the network or not.
+  n.computerNet("gone");
+  await n.pass(MIN);
+  n.computerNet(null);
+  await n.pass(20 * SECOND);
+  assert.deepEqual(n.offer.state, { kind: "scanned", slow: true, gone: true, offline: false });
+});
+
+test("added, and then the computer's own network gone: not “has not come in yet” until the hub says so", async (t) => {
+  const n = await compared(t);
+  await n.phoneNet("gone");
+  await n.offer.add();
+  n.computerNet("gone");
+  const phone = () => (n.offer.state as { phone?: string }).phone;
+  await n.pass(5 * MIN);
+  assert.equal(phone(), "coming");
+  n.computerNet(null);
+  await n.pass(20 * SECOND);
+  assert.equal(phone(), "late");
+});

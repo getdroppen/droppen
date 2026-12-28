@@ -52,7 +52,7 @@ import { type JoinCodeStatus, joinCodesOff, joinCodeStatus, makeJoinCode, noteJo
 import type { JoinGuard, JoinHold } from "./join-guard";
 import { freshLimit, type MeStore } from "./me";
 import { abandonCandidate, type Candidate, CodeRun, DELIVERY_TIMEOUT_MS } from "./pairing";
-import { heldFor, mayPass } from "./patience";
+import { heldFor, mayPass, Pauses } from "./patience";
 import { DEVICES_KEY, type LimitHit, limitOf } from "./plan";
 
 /** How often the hub is asked where the code stands. */
@@ -155,6 +155,11 @@ interface Shown {
   misses: number;
   retryMs: number;
   slow: ReturnType<typeof setTimeout> | null;
+  /** How much longer its device has to answer before it is said not to (`null`: not asked yet), and what stops the count ({@link JoinOffer.count}). */
+  quietMs: number | null;
+  halt: () => void;
+  /** The waits between two asks for its keys. */
+  pauses: Pauses;
   /** When the step it is at ends, in this page's clock, and the timer for it ({@link JoinOffer.overdue}). */
   untilMs: number;
   ends: ReturnType<typeof setTimeout> | null;
@@ -214,6 +219,7 @@ export class JoinOffer {
     if (!this.shown) return;
     this.shown.again = true;
     this.shown.wake();
+    this.shown.pauses.wake();
   }
 
   onState(fn: (s: JoinOfferState) => void): () => void {
@@ -314,6 +320,9 @@ export class JoinOffer {
       misses: 0,
       retryMs: 0,
       slow: null,
+      quietMs: null,
+      halt: () => undefined,
+      pauses: new Pauses(),
       untilMs: Number.POSITIVE_INFINITY,
       ends: null,
       hold: this.deps.guard?.begin() ?? null,
@@ -321,6 +330,7 @@ export class JoinOffer {
       wake: () => undefined,
       again: false,
     };
+    shown.over.signal.addEventListener("abort", () => (shown.halt(), shown.pauses.end()));
     this.shown = shown;
     this.until(shown, expiresInMs);
     this.set({ kind: "waiting", link: shown.link, endsMs: shown.untilMs, offline: false });
@@ -471,7 +481,29 @@ export class JoinOffer {
       return;
     }
     if (this.overdue(shown)) return;
-    if (shown.misses >= OFFLINE_AFTER && (state.kind === "waiting" || state.kind === "scanned")) this.set({ ...state, offline: true });
+    if (shown.misses < OFFLINE_AFTER || (state.kind !== "waiting" && state.kind !== "scanned")) return;
+    shown.halt();
+    this.set({ ...state, offline: true });
+  }
+
+  /**
+   * The time its device has to answer in goes on, until {@link Shown.halt}:
+   * it is said not to answer once that is up. It stands still while this
+   * device does not reach the hub, for then nothing is known of the other.
+   */
+  private count(shown: Shown): void {
+    if (shown.quietMs === null) return;
+    const left = shown.quietMs;
+    const from = this.now();
+    const timer = setTimeout(() => {
+      if (this.shown === shown && this.state.kind === "scanned") this.set({ ...this.state, slow: true, gone: true });
+    }, left);
+    (timer as { unref?: () => void }).unref?.();
+    shown.halt = () => {
+      clearTimeout(timer);
+      shown.quietMs = Math.max(0, left - Math.max(0, this.now() - from));
+      shown.halt = () => undefined;
+    };
   }
 
   private switchedOff(shown: Shown): void {
@@ -482,8 +514,10 @@ export class JoinOffer {
   private scanned(shown: Shown): void {
     const { state } = this;
     if (state.kind === "scanned") {
-      if (state.offline) this.set({ ...state, offline: false });
-      return;
+      if (!state.offline) return;
+      this.set({ ...state, offline: false });
+      if (!state.gone) this.count(shown);
+      return shown.pauses.wake();
     }
     if (state.kind !== "waiting") return;
     this.until(shown, SCANNED_MS);
@@ -503,16 +537,19 @@ export class JoinOffer {
     /** The device answered the run: what fails now is what it answered. */
     let answered = false;
     const { api } = this;
-    const from = this.now();
     // The phone is locked, or will never come: which of them is not known. It is said, and waited for until this step's own time is up.
-    const gone = setTimeout(() => {
-      if (!signal.aborted && this.state.kind === "scanned") this.set({ ...this.state, slow: true, gone: true });
-    }, this.deps.goneMs ?? GONE_MS);
-    (gone as { unref?: () => void }).unref?.();
+    shown.quietMs = this.deps.goneMs ?? GONE_MS;
+    this.count(shown);
     /** Between two asks after it: longer once it was said not to answer. */
-    const spare = () => (this.now() - from < (this.deps.goneMs ?? GONE_MS) ? 0 : LATER_MS);
+    const spare = () => (this.state.kind === "scanned" && this.state.gone ? LATER_MS : 0);
+    /** Between two asks: none once this is over, and less as the page is back. */
+    const rest = async (ms: number, held = 0) => {
+      signal.throwIfAborted();
+      await shown.pauses.pause(ms, held);
+      signal.throwIfAborted();
+    };
     try {
-      const pairing = await this.pairingOf(shown, device, spare);
+      const pairing = await this.pairingOf(device, signal, (misses, held) => rest(Math.max(spare(), backedOff(this.deps.pollMs ?? 1000, misses)), held));
       shown.opened = pairing.id;
       // The device takes one run only: a request that did not get through is sent again, not the run given up.
       const steady = async <T>(call: () => Promise<T>): Promise<T> => {
@@ -521,8 +558,7 @@ export class JoinOffer {
             return await call();
           } catch (error) {
             if (signal.aborted || !mayPass(error)) throw error;
-            await pause(Math.max(backedOff(this.deps.pollMs ?? 1000, misses), heldFor(error)), signal);
-            signal.throwIfAborted();
+            await rest(backedOff(this.deps.pollMs ?? 1000, misses), heldFor(error));
           }
         }
       };
@@ -532,7 +568,7 @@ export class JoinOffer {
         api: {
           postPairingMessage: (...args) => steady(() => api.postPairingMessage(...args)),
           pairingMessages: async (...args) => {
-            if (!answered && spare() > 0) await pause(spare(), signal);
+            if (!answered && spare() > 0) await rest(spare());
             signal.throwIfAborted();
             const at = this.now();
             const messages = await steady(() => api.pairingMessages(...args));
@@ -568,16 +604,14 @@ export class JoinOffer {
       this.takeBack(shown);
       this.finish(shown, { kind: "failed", error });
     } finally {
-      clearTimeout(gone);
+      shown.halt();
     }
   }
 
   /** The pairing `device` opened: it does so right after it registered, once it has verified the account's chain. */
-  private async pairingOf(shown: Shown, device: string, spare: () => number): Promise<PairingSummary> {
-    const { signal } = shown.over;
-    const every = this.deps.pollMs ?? 1000;
+  private async pairingOf(device: string, signal: AbortSignal, rest: (misses: number, held: number) => Promise<void>): Promise<PairingSummary> {
     for (let misses = 0; ; ) {
-      let left = 0;
+      let held = 0;
       try {
         const found = (await this.api.pairings(this.token)).find((p) => p.device === device);
         if (found) return found;
@@ -585,10 +619,9 @@ export class JoinOffer {
       } catch (error) {
         if (signal.aborted || !mayPass(error)) throw error;
         misses++;
-        left = heldFor(error);
+        held = heldFor(error);
       }
-      await pause(Math.max(left, spare(), backedOff(every, misses)), signal);
-      signal.throwIfAborted();
+      await rest(misses, held);
     }
   }
 
@@ -662,7 +695,8 @@ export class JoinOffer {
       if (over.signal.aborted) return;
       const waited = this.now() - from;
       const late = waited >= ARRIVE_BY_MS;
-      if (late && this.state.kind === "added" && this.state.phone === "coming") this.set({ ...this.state, phone: "late" });
+      // Not where the hub did not say so just now: it may be this device that is offline.
+      if (late && misses === 0 && this.state.kind === "added" && this.state.phone === "coming") this.set({ ...this.state, phone: "late" });
       const every = (late ? LATE_MS : Math.min(this.deps.pollMs ?? ARRIVE_MS, ARRIVE_BY_MS - waited)) * (this.page.hidden() ? HIDDEN_FACTOR : 1);
       await pause(waited >= DELIVERY_TIMEOUT_MS ? null : Math.max(held, backedOff(every, misses)), over.signal, (wake) => (arriving.wake = wake));
     }

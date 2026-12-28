@@ -193,6 +193,9 @@ export const LOOK_FIRST_MS = 1_000;
 
 type Say = { title: string; tone?: "ok" | "danger" | "warn"; alert?: boolean };
 
+/** Whether the phone is said not to answer: not while this device is offline itself, and would not know. */
+const silent = (state: JoinOfferState): boolean => state.kind === "scanned" && state.gone && !state.offline;
+
 /** Each state as it reads: its heading, and whether it is one to interrupt for. */
 function useSaid(state: JoinOfferState): Say {
   const { t } = useTranslation();
@@ -206,7 +209,7 @@ function useSaid(state: JoinOfferState): Say {
     case "waiting":
       return { title: isPhone() ? t("Scan this with the other phone's camera") : t("Scan this with your phone's camera") };
     case "scanned":
-      return state.gone ? { title: t("The phone is not answering."), tone: "warn" } : { title: t("A phone scanned the code") };
+      return silent(state) ? { title: t("The phone is not answering."), tone: "warn" } : { title: t("A phone scanned the code") };
     case "confirm":
     case "adding":
       return state.kind === "confirm" && state.left
@@ -310,7 +313,7 @@ export function PhoneJoinCard({
       <div role="status" className="sr-only">{said.alert ? "" : said.title}</div>
       <div role="alert" className="sr-only">{said.alert ? said.title : ""}</div>
       <h3 ref={heading} tabIndex={-1} className="flex items-center gap-2 text-sm leading-5 font-semibold text-fg outline-none">
-        {(state.kind === "making" || (state.kind === "scanned" && !state.gone) || state.kind === "rejecting" || (state.kind === "added" && state.phone === "coming")) && <CircleNotchIcon aria-hidden="true" className="size-4 shrink-0 animate-spin text-faint" />}
+        {(state.kind === "making" || (state.kind === "scanned" && !silent(state)) || state.kind === "rejecting" || (state.kind === "added" && state.phone === "coming")) && <CircleNotchIcon aria-hidden="true" className="size-4 shrink-0 animate-spin text-faint" />}
         {state.kind === "added" && state.phone === "in" && <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-ok" />}
         {said.title}
       </h3>

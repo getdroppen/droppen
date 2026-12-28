@@ -131,7 +131,8 @@ test("a phone that does not answer, or may be gone: said in those words, with wh
   // This device's own network comes first: of the phone nothing is known then.
   await show(card({ kind: "scanned", slow: true, gone: true, offline: true }));
   assert.match(container.textContent!, /This device is offline\./);
-  assert.doesNotMatch(container.textContent!, /It may be locked or offline/);
+  assert.doesNotMatch(container.textContent!, /It may be locked or offline|not answering/);
+  assert.equal(at("phone-join")!.dataset.signal, undefined);
 
   let added = 0;
   let another = 0;
