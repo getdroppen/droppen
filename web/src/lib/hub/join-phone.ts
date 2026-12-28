@@ -42,7 +42,7 @@ import { type HubApi, HubApiError, type HubSession, hubErrorKind, isNetworkError
 import { BeforeJoin, type JoinOpened } from "./join-before";
 import { joinCodesOff, lookAtJoinCode, redeemJoinCode } from "./join-codes";
 import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type ResponderDeps, type ResponderState } from "./pairing";
-import { Errands, keepTrying, mayPass, type ThisPage, thisPage } from "./patience";
+import { Errands, keepTrying, mayPass, type ThisPage, thisPage, worthSaying } from "./patience";
 
 /** Opens this browser's account for `session`, as the page does (`cloud-app.tsx`); what a join asks besides, `AccountOptions` says. */
 export type OpenForJoin = (session: HubSession, opts?: Pick<AccountOptions, "newDevice" | "opening" | "place">) => Promise<CloudAccount>;
@@ -178,6 +178,8 @@ const PUT_BACK_MS = 3_000;
 
 /** While the hub is not reached: between two tries to open the pairing, at most, and to tell it that the join is over — and for how long, after which it forgets such a device by itself. */
 const RETRY_MS = 5_000;
+/** Opened twice, the first one is gone, and the other device may be at it already: as the page is back, its answer has this long to be there. */
+const SPARE_MS = 3_000;
 const TELL_MS = 60_000;
 const TELL_FOR_MS = 24 * 60 * 60_000;
 
@@ -393,13 +395,15 @@ export class JoinPhone {
     /** The check code is up: the pairing it is for is opened however long that takes, as long as one would be good for. */
     const openPairing = async (token: string, device: string): Promise<string> => {
       let misses = 0;
-      const id = await keepTrying(() => api.openPairing(token, device), {
+      let asked = 0;
+      const id = await keepTrying(() => ((asked = Date.now()), api.openPairing(token, device)), {
         everyMs: pollMs,
         mostMs: RETRY_MS,
         forMs: DELIVERY_TIMEOUT_MS,
         page: this.page,
+        spareMs: SPARE_MS,
         signal: this.waiting.signal,
-        onMiss: (error) => ++misses > 1 && say({ trouble: troubleOf(error)?.cause }),
+        onMiss: (error) => worthSaying(++misses, asked) && say({ trouble: troubleOf(error)?.cause }),
       });
       say({ trouble: null });
       return id;

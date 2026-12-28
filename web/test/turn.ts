@@ -3,6 +3,10 @@
 // threads of its own, so a wait of so many turns, or milliseconds, is one that
 // a slow machine outlasts: the clock then runs past what the code under test
 // would have done in time.
+//
+// After each test too, once what it made is stopped: what that brings is done
+// on its own clock then. A mock timer cleared only in the next test takes one
+// of that test's with it.
 
 /** The cryptography under way. */
 let busy = 0;

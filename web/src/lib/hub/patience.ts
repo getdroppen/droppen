@@ -47,7 +47,8 @@ export class Pauses {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const until = (length: number) => {
         clearTimeout(timer);
-        const left = length - (Date.now() - from);
+        // (The clock may be put back meanwhile: no wait is longer for it.)
+        const left = length - Math.max(0, Date.now() - from);
         if (left <= 0) done();
         else timer = setTimeout(done, left);
       };
@@ -67,36 +68,68 @@ export class Pauses {
 export const ANSWER_MS = 15_000;
 /** One out for this long as the page comes back was most likely asked before it went. */
 const STALE_MS = 2_000;
+/** A try that took this long to fail is said at once; others once they are two in a row ({@link worthSaying}). */
+const SAY_MS = 5_000;
 
-/** Requests that are asked again if no answer comes: one at a time, each given up after {@link ANSWER_MS}, or as the page is back ({@link cut}). */
+/** Whether the last of `misses` in a row, asked at `askedMs`, is one to tell the person of. */
+export const worthSaying = (misses: number, askedMs: number): boolean => misses > 1 || Date.now() - askedMs >= SAY_MS;
+
+/**
+ * Requests that are asked again if no answer comes: each is given up after
+ * {@link ANSWER_MS}, or as the page is back ({@link cut}) — at once, or, for
+ * one that is better not asked twice, if its answer is not there `spareMs`
+ * later: it may have come while the page slept.
+ */
 export class Answers {
-  private give: (() => void) | null = null;
+  private readonly out = new Set<{ back: () => void; none: () => void }>();
+  private ended = false;
+
+  constructor(private readonly spareMs = 0) {}
 
   in<T>(request: Promise<T>): Promise<T> {
     const from = Date.now();
     return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let spared = false;
       const settled = () => {
         clearTimeout(timer);
-        this.give = null;
+        this.out.delete(asked);
       };
-      // As the browser says it: what it means for whoever asked is the same.
-      const none = () => {
-        settled();
-        reject(new TypeError("Network request failed: no answer came in time"));
+      const asked = {
+        // As the browser says it: what it means for whoever asked is the same.
+        none: () => {
+          settled();
+          reject(new TypeError("Network request failed: no answer came in time"));
+        },
+        back: () => {
+          const ms = Date.now() - from;
+          if (spared || (ms >= 0 && ms < STALE_MS)) return;
+          if (!this.spareMs) return asked.none();
+          spared = true;
+          clearTimeout(timer);
+          timer = setTimeout(asked.none, this.spareMs);
+        },
       };
-      const timer = setTimeout(none, ANSWER_MS);
-      this.give = () => {
-        if (Date.now() - from >= STALE_MS) none();
-      };
+      this.out.add(asked);
+      // Later than it was set for: the page slept, and is back.
+      timer = setTimeout(() => (Date.now() - from < ANSWER_MS + STALE_MS || spared ? asked.none() : asked.back()), ANSWER_MS);
       request.then(
         (value) => (settled(), resolve(value)),
         (error: unknown) => (settled(), reject(error)),
       );
+      if (this.ended) asked.none();
     });
   }
 
+  /** The page is back. */
   cut(): void {
-    this.give?.();
+    for (const asked of [...this.out]) asked.back();
+  }
+
+  /** Nobody waits for an answer any more: what is out is given up, and whatever comes after it. */
+  end(): void {
+    this.ended = true;
+    for (const asked of [...this.out]) asked.none();
   }
 }
 
@@ -107,22 +140,28 @@ export interface Trying {
   /** Past this long, given up: the last error is thrown. */
   forMs?: number;
   page?: ThisPage;
-  /** Given up as it aborts, which nobody hears of but the caller. */
+  /** Asking twice costs something: {@link Answers}. */
+  spareMs?: number;
+  /** Given up as it aborts, which nobody hears of but the caller; a request that is out then is heard to its end. */
   signal?: AbortSignal;
   onMiss?: (error: unknown) => void;
 }
 
-/** `call`, again and again while what stops it may pass ({@link mayPass}). Rejects with what does not. */
-export async function keepTrying<T>(call: () => Promise<T>, { everyMs, mostMs, forMs = Number.POSITIVE_INFINITY, page = thisPage, signal, onMiss }: Trying): Promise<T> {
+/** `call`, again and again while what stops it may pass ({@link mayPass}), or no answer comes ({@link Answers}). Rejects with what does not. */
+export async function keepTrying<T>(call: () => Promise<T>, { everyMs, mostMs, forMs = Number.POSITIVE_INFINITY, page = thisPage, spareMs, signal, onMiss }: Trying): Promise<T> {
   const from = Date.now();
   const pauses = new Pauses();
-  const off = page.onBack(() => pauses.wake());
+  const answers = new Answers(spareMs);
+  const off = page.onBack(() => {
+    answers.cut();
+    pauses.wake();
+  });
   const end = () => pauses.end();
   signal?.addEventListener("abort", end);
   try {
     for (let misses = 1; ; misses++) {
       try {
-        return await call();
+        return await answers.in(call());
       } catch (error) {
         if (signal?.aborted || !mayPass(error) || Date.now() - from >= forMs) throw error;
         onMiss?.(error);

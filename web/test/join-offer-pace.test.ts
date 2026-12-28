@@ -20,8 +20,10 @@ const NIGHT = 10 * 60 * MIN;
 const MOST = { ever: 1_100, unused: 155 };
 
 const running: { close?(): void; stop?(): void }[] = [];
-afterEach(() => {
+afterEach(async () => {
   for (const r of running.splice(0)) (r.close ?? r.stop)?.call(r);
+  // (On this test's clock: see `turn.ts`.)
+  await turn();
 });
 
 /** A page and its hub on a clock the test winds. */

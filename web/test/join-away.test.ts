@@ -19,8 +19,10 @@ const SECOND = 1_000;
 const MIN = 60 * SECOND;
 
 const running: { close?(): void; stop?(): void }[] = [];
-afterEach(() => {
+afterEach(async () => {
   for (const r of running.splice(0)) (r.close ?? r.stop)?.call(r);
+  // (On this test's clock: see `turn.ts`.)
+  await turn();
 });
 
 type Fate = "gone" | "hangs" | "unwell" | null;
@@ -564,4 +566,38 @@ test("a computer that is looked at again asks at once whether the phone is in, h
   back();
   await turn();
   assert.equal((n.offer.state as { phone?: string }).phone, "in");
+});
+
+test("the phone's pairing asked for over a connection that never answers: said, asked for again, and compared", async (t) => {
+  for (const [how, ms] of [["after a while", 17 * SECOND], ["as its page is back", 5 * SECOND]] as const) {
+    await t.test(how, async (t) => {
+      const n = await both(t);
+      await n.phoneNet((r) => (r === "POST /v1/pairings" ? "hangs" : null));
+      await n.phone.join();
+      await n.pass(ms);
+      const trouble = () => (n.phone.state.kind === "check" ? n.phone.state.trouble : n.phone.state);
+      if (how === "after a while") {
+        assert.equal(trouble(), "offline");
+        await n.phoneNet(() => null);
+        // (The second one went out before that, and has its time too.)
+        await n.pass(25 * SECOND, () => n.offer.state.kind === "confirm");
+      } else {
+        assert.equal(trouble(), null);
+        await n.phoneNet(null);
+        await n.pass(8 * SECOND, () => n.offer.state.kind === "confirm");
+      }
+      assert.equal(n.offer.state.kind, "confirm");
+      assert.equal(trouble(), null);
+    });
+  }
+});
+
+test("a phone that stopped, its word to the hub never answered: told again, and its sign-in ends all the same", async (t) => {
+  const n = await compared(t);
+  let once = true;
+  await n.phoneNet((r) => (r.startsWith("DELETE /v1/pairings/") && once ? ((once = false), "hangs") : null));
+  void (n.phone as unknown as { end(why: string): Promise<void> }).end("mismatch");
+  await n.pass(20 * SECOND);
+  assert.equal(once, false);
+  assert.deepEqual(n.left(), { sessions: 0, pairings: 0 });
 });

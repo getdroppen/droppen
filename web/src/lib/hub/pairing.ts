@@ -87,7 +87,7 @@ import {
 import { deviceFingerprint, joinAction } from "./account";
 import { type HubApi, HubApiError, hubErrorKind, isNetworkError, knownMailPurpose, MAIL_MACHINE_KEY, MAIL_PAIRING, type PairingMessage, type PairingSummary } from "./api";
 import { WrapChanged } from "./local-wrap";
-import { Answers, heldFor, Pauses, spaced, type ThisPage, thisPage } from "./patience";
+import { Answers, heldFor, Pauses, spaced, type ThisPage, thisPage, worthSaying } from "./patience";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -145,8 +145,6 @@ const passing = (cause: PairingCause): cause is PairingTrouble => cause === "off
 
 /** Between two tries while the hub is not reached, at most: the browser does not always say that the network is back. */
 const RETRY_MS = 5_000;
-/** A try that took this long to fail is said at once ({@link PairingResponder.trouble}); others once they are two in a row. */
-const SAY_MS = 5_000;
 
 /** The new device's side of the screen. */
 export type ResponderState =
@@ -343,6 +341,7 @@ export class PairingResponder {
     for (const s of this.secrets) s.fill(0);
     this.secrets = [];
     this.pauses.end();
+    this.answers.end();
   }
 
   private fail(reason: "codeFailed" | "badDelivery" | "error", cause: PairingCause, message: string, retryAfterMs?: number): void {
@@ -382,11 +381,12 @@ export class PairingResponder {
           this.misses = 0;
           this.inTrouble(null);
         } catch (error) {
+          if (this.done()) break;
           const cause = pairingCause(error);
           if (passing(cause)) {
             this.misses++;
             console.warn(`pairing: ${cause}, still waiting: ${messageOf(error)}`);
-            if (this.misses > 1 || Date.now() - from >= SAY_MS) this.inTrouble(cause);
+            if (worthSaying(this.misses, from)) this.inTrouble(cause);
             const left = this.codeLeftMs();
             held = Math.min(heldFor(error), left);
             wait = Math.min(spaced(every, this.misses, RETRY_MS), left);
@@ -415,11 +415,11 @@ export class PairingResponder {
     if (this.done()) return;
     if (await this.checkMail()) return;
     if (this.deps.adopted) {
-      const epochs = await this.deps.adopted();
+      const epochs = await this.answers.in(this.deps.adopted());
       if (epochs?.length) {
         const pairing = this.pairing;
         this.pairing = null;
-        if (pairing) await this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
+        if (pairing) void this.deps.api.closePairing(this.deps.token, pairing).catch(() => undefined);
         this.set({ kind: "paired", epochs });
         for (const s of this.secrets) s.fill(0);
         this.secrets = [];
@@ -530,7 +530,7 @@ export class PairingResponder {
           // hub slow to serve that entry gets a few more tries.
           const retries = this.deps.chainRetries ?? 5;
           for (let attempt = 0; ; attempt++) {
-            const chain = await this.deps.chain().catch((error: unknown) => {
+            const chain = await this.answers.in(this.deps.chain()).catch((error: unknown) => {
               throw new ChainUnread(error);
             });
             if (!chain) throw new PairingError("notListed", "the account has no chain");

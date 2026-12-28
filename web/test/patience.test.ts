@@ -121,6 +121,113 @@ test("a request nobody answers is given up after a while; as the page is back, o
   assert.equal(await answers.in(Promise.resolve("yes")), "yes");
 });
 
+test("one given up that fails in the end, late: nothing to the one asked after it, which is given up like any other", async (t) => {
+  const c = clock(t);
+  const answers = new Answers();
+  let fails = () => {};
+  const first = answers.in(new Promise<string>((_, reject) => (fails = () => reject(offline()))));
+  const gone = assert.rejects(first, /no answer came in time/);
+  await c.pass(5_000);
+  answers.cut();
+  await gone;
+  let failed: unknown = null;
+  void answers.in(new Promise<string>(() => {})).catch((e: unknown) => (failed = e));
+  fails();
+  await c.pass(5_000);
+  assert.equal(failed, null);
+  answers.cut();
+  await flush();
+  assert.ok(mayPass(failed), "the page is back: that one is not waited for either");
+});
+
+test("nobody waits any more: what is out is given up at once, and whatever is asked after it", async (t) => {
+  clock(t);
+  const answers = new Answers();
+  const out = [answers.in(new Promise<string>(() => {})), answers.in(new Promise<string>(() => {}))].map((p) => assert.rejects(p, /no answer/));
+  answers.end();
+  await Promise.all(out);
+  await assert.rejects(answers.in(new Promise<string>(() => {})), /no answer/);
+});
+
+test("the clock put back an hour in the middle of a wait: over at once all the same, for the page is back or nobody waits any more", async (t) => {
+  for (const ends of ["wake", "end"] as const) {
+    clock(t);
+    const pauses = new Pauses();
+    let over = false;
+    void pauses.pause(60_000).then(() => (over = true));
+    await flush();
+    t.mock.timers.setTime(Date.now() - 60 * 60_000);
+    pauses[ends]();
+    await flush();
+    assert.ok(over, ends);
+    // A request that is out: how long, is not known then. It is asked again.
+    const answers = new Answers();
+    const given = assert.rejects(answers.in(new Promise<string>(() => {})), /no answer/);
+    t.mock.timers.setTime(Date.now() - 60 * 60_000);
+    answers.cut();
+    await given;
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test("no answer at all, as over a connection that went with the network: asked again after a while, and at once as the page is back", async (t) => {
+  const c = clock(t);
+  const asked: number[] = [];
+  let answers = false;
+  const missed: unknown[] = [];
+  const got = keepTrying(() => (asked.push(c.at()), answers ? Promise.resolve("yes") : new Promise<string>(() => {})), { everyMs: 1_000, mostMs: 5_000, page: c.page, onMiss: (e) => missed.push(e) });
+  await c.pass(16_000);
+  assert.deepEqual(asked, [0, 16_000]);
+  assert.ok(missed.length === 1 && mayPass(missed[0]));
+  await c.pass(5_000);
+  answers = true;
+  await c.back();
+  assert.deepEqual(asked, [0, 16_000, 21_000], "not at the end of its time, nor after a wait");
+  assert.equal(await got, "yes");
+  assert.equal(c.listening(), 0);
+});
+
+test("one better not asked twice: as the page is back, its answer has a moment to be there — however late its own time was up", async (t) => {
+  const c = clock(t);
+  for (const slept of [5_000, 600_000]) {
+    for (const there of [true, false]) {
+      let asked = 0;
+      let answer = (_: string) => {};
+      const got = keepTrying(() => (asked++, asked === 1 ? new Promise<string>((r) => (answer = r)) : Promise.resolve("the second")), { everyMs: 1_000, mostMs: 5_000, page: c.page, spareMs: 3_000 });
+      await flush();
+      const what = `${slept} ms, ${there ? "there" : "lost"}`;
+      // Its timers stood still: they are run as it wakes, whatever comes first.
+      t.mock.timers.setTime(Date.now() + slept);
+      await c.back();
+      assert.equal(asked, 1, what);
+      if (there) answer("the first");
+      await c.pass(2_000);
+      await c.back();
+      assert.equal(asked, 1, what);
+      await c.pass(2_000);
+      assert.equal(await got, there ? "the first" : "the second", what);
+      assert.equal(asked, there ? 1 : 2, what);
+    }
+  }
+});
+
+test("told over a connection that never answers: told again, and what comes after it is not held up", async (t) => {
+  const c = clock(t);
+  const errands = new Errands({ everyMs: 1_000, mostMs: 60_000, page: c.page });
+  const told: string[] = [];
+  let tries = 0;
+  let went = 0;
+  void errands.run(() => (tries++ === 0 ? new Promise<void>(() => {}) : Promise.resolve(void told.push("pairing")))).then(() => went++);
+  void errands.run(async () => void told.push("session")).then(() => went++);
+  await c.pass(14_000);
+  assert.deepEqual([told, went], [[], 0]);
+  await c.pass(1_000);
+  assert.equal(went, 2, "nobody waits for it any longer");
+  await c.pass(1_000);
+  assert.deepEqual(told, ["pairing", "session"]);
+});
+
 test("what is left to tell the hub: in order, once each; nobody waits for a hub that is not there; a refusal is an answer", async (t) => {
   const c = clock(t);
   const errands = new Errands({ everyMs: 1_000, mostMs: 60_000, page: c.page });

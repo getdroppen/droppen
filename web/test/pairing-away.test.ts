@@ -15,22 +15,27 @@ const SECOND = 1_000;
 const MIN = 60 * SECOND;
 
 const made: PairingResponder[] = [];
-afterEach(() => {
+afterEach(async () => {
   for (const r of made.splice(0)) r.stop();
+  // (On this test's clock: see `turn.ts`.)
+  await turn();
 });
 
 /** A device of the account, and a phone signed in to it that is not in its chain, on a network of its own. */
-async function pair(t: TestContext) {
+async function pair(t: TestContext, deps: Partial<ConstructorParameters<typeof PairingResponder>[0]> = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
   t.mock.method(console, "warn", () => {});
   const hub = new FakeKeysHub();
   const a = await hub.device("tok");
   await a.createGenesis(true);
   let there = true;
+  /** Which of its requests never get an answer. */
+  let hangs: (request: string) => boolean = () => false;
   const inner = hub.api.bind(hub);
   hub.api = () =>
     new HubApi(HUB_ORIGIN, async (input, init) => {
       if (!there) throw new TypeError("Load failed");
+      if (hangs(`${init?.method ?? "GET"} ${new URL(String(input), "https://hub.test").pathname}`)) return new Promise<Response>(() => {});
       return hub.fetch(String(input), init);
     });
   const b: CloudAccount = await hub.device("tok");
@@ -49,6 +54,7 @@ async function pair(t: TestContext) {
     },
     storeUserKeys: (keys) => b.storeUserKeys(keys),
     page: { onBack: (fn) => (backs.add(fn), () => backs.delete(fn)) },
+    ...deps,
   });
   made.push(phone);
   const pass = async (ms: number, done = () => false) => {
@@ -61,6 +67,13 @@ async function pair(t: TestContext) {
   };
   return {
     hub, a, b, phone, pass,
+    hangs: (which: typeof hangs) => (hangs = which),
+    /** The page is looked at again. */
+    back: async () => {
+      for (const back of [...backs]) back();
+      await turn();
+    },
+    listening: () => backs.size,
     network: async (up: boolean) => {
       there = up;
       if (up) for (const back of [...backs]) back();
@@ -221,4 +234,51 @@ test("no network as the code is asked for: said at once, for there is nothing on
   await n.network(false);
   await assert.rejects(n.phone.startCode());
   assert.ok(n.phone.state.kind === "failed" && n.phone.state.cause === "offline");
+});
+
+test("the screen goes away with a request out that is never answered: nothing of it is left, at once", async (t) => {
+  const n = await pair(t);
+  await n.phone.startCode();
+  await n.pass(3 * SECOND);
+  n.hangs((r) => r === "GET /v1/mailbox");
+  await n.pass(4 * SECOND);
+  assert.equal(n.listening(), 1);
+  const said: unknown[] = [];
+  n.phone.onTrouble((trouble) => said.push(trouble));
+  n.phone.stop();
+  await turn();
+  assert.equal(n.listening(), 0);
+  await n.pass(MIN);
+  assert.deepEqual(said, [], "and nothing is said of it any more");
+});
+
+test("the keys there, and the account's chain never answered: asked for again after a while, and at once as the page is back", async (t) => {
+  for (const [how, wait] of [["after a while", 25 * SECOND], ["as the page is back", 0]] as const) {
+    await t.test(how, async (t) => {
+      const n = await pair(t);
+      const code = await n.phone.startCode();
+      const run = n.types(code);
+      await n.pass(10 * SECOND, () => run.ms >= 0);
+      assert.ok(run.candidate, String(run.error));
+      await n.a.pairDevice(run.candidate, { admin: true });
+      n.hangs((r) => r === "GET /v1/chain");
+      await n.pass(5 * SECOND);
+      assert.equal(n.phone.state.kind, "verifying");
+      n.hangs(() => false);
+      if (!wait) await n.back();
+      await n.pass(wait, () => n.phone.state.kind === "paired");
+      assert.equal(n.phone.state.kind, "paired");
+    });
+  }
+});
+
+test("a device that waits for keys mailed to it, that look never answered: asked again, and in — the pairing closed or not", async (t) => {
+  let asked = 0;
+  const n = await pair(t, { adopted: () => (++asked < 3 ? (asked === 2 ? new Promise(() => {}) : Promise.resolve(null)) : Promise.resolve([0])) });
+  await n.phone.startCode();
+  await n.pass(5 * SECOND);
+  assert.equal(asked, 2);
+  n.hangs((r) => r.startsWith("DELETE /v1/pairings/"));
+  await n.pass(20 * SECOND);
+  assert.equal(n.phone.state.kind, "paired");
 });
