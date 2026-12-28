@@ -372,6 +372,11 @@ async fn subscribe_status_mcp_tool_exposes_and_forwards_waiting_after_seconds() 
         "description documents open-prompt and late-subscriber rules: {}",
         sub_tool.description
     );
+    assert!(
+        sub_tool.description.contains("subscribe to '*' with waitingAfterSeconds"),
+        "description documents keeping reportTo defaults via '*': {}",
+        sub_tool.description
+    );
     let wait_prop = &sub_tool.input_schema["properties"]["waitingAfterSeconds"];
     assert_eq!(wait_prop["type"], "integer");
     assert_eq!(wait_prop["minimum"], 10);
