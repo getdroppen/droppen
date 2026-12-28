@@ -73,6 +73,9 @@ export interface MockHubHandle {
   readonly httpOrigin: string;
   fetch(input: string, init?: RequestInit): Promise<Response>;
   makeSocket(url: string): SocketLike;
+  /** Told as a page signs in on `/v1/client`, by its device; {@link clientSignedIn} notes it. */
+  onClientSignIn: ((device: string) => void) | null;
+  clientSignedIn(device: string): void;
   setHubOnline(online: boolean): void;
   isHubOnline(): boolean;
   setPairingError(preset: MockPairingErrorPreset): void;
@@ -373,6 +376,7 @@ class MockHubLinkSocket implements SocketLike {
   constructor(
     private readonly state: MockHubState,
     private readonly onClosed: (socket: MockHubLinkSocket) => void,
+    private readonly onSignIn: (device: string) => void,
   ) {
     queueMicrotask(() => {
       if (this.readyState === WS_CLOSED) return;
@@ -448,6 +452,7 @@ class MockHubLinkSocket implements SocketLike {
         typeof msg.id === "string" && msg.id.length > 0
           ? msg.id
           : (this.state.devices[0]?.id ?? "d-browser-mac");
+      this.onSignIn(loggedInId);
       queueMicrotask(() => {
         if (this.readyState !== WS_OPEN) return;
         this.deliverText(
@@ -719,8 +724,9 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       dh_key: body.dh_key,
       sign_key: body.sign_key,
       in_chain: false,
-      online: true,
-      last_seen_ms: Date.now(),
+      // Both by its first sign-in on `/v1/client`, as the real hub says it.
+      online: false,
+      last_seen_ms: null,
       replaces: body.replaces ?? null,
       ua_label: "Mac · Chrome",
     });
@@ -1025,7 +1031,11 @@ export function createMockHub(state: MockHubState): MockHubHandle {
   };
 
   const makeSocket = (_url: string): SocketLike => {
-    const sock = new MockHubLinkSocket(state, (closed) => sockets.delete(closed));
+    const sock = new MockHubLinkSocket(
+      state,
+      (closed) => sockets.delete(closed),
+      (device) => (handle.onClientSignIn ?? handle.clientSignedIn)(device),
+    );
     sockets.add(sock);
     return sock;
   };
@@ -1034,7 +1044,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     for (const sock of [...sockets]) sock.deliverText(text);
   };
 
-  return {
+  const handle: MockHubHandle = {
     state,
     router,
     joinCodes,
@@ -1042,6 +1052,11 @@ export function createMockHub(state: MockHubState): MockHubHandle {
     httpOrigin: PREVIEW_HUB_HTTP_ORIGIN,
     fetch: fetchImpl,
     makeSocket,
+    onClientSignIn: null,
+    clientSignedIn(device) {
+      const row = state.devices.find((d) => d.id === device);
+      if (row) Object.assign(row, { online: true, last_seen_ms: Date.now() });
+    },
     setHubOnline(online) {
       if (state.hubOnline === online) return;
       state.hubOnline = online;
@@ -1087,6 +1102,7 @@ export function createMockHub(state: MockHubState): MockHubHandle {
       sockets.clear();
     },
   };
+  return handle;
 }
 
 export function hexBytes(bytes: Uint8Array): string {

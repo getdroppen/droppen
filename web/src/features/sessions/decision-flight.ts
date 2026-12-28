@@ -48,6 +48,13 @@ export interface DecisionTarget {
 
 export type DecisionKind = "permission" | "question";
 
+/** A settled decision learned via `409` after losing a race (or after this page's own earlier attempt went unanswered). */
+export interface BeatenDecision<T> {
+  record: T;
+  /** True when a previous decision from this page on the same request went unanswered (timed out or failed in flight). */
+  ownDoubt: boolean;
+}
+
 /**
  * How many of the device's answers, and of the requests a decision of this
  * page's is in doubt on, are kept of each kind: enough for every card on
@@ -66,11 +73,19 @@ interface Doubt {
   moved: number;
   /** Turned down, and found open ([`DecisionRefusedOpen`]): until the next decision or look on it, or the session's state lists it decided. */
   turnedDown?: boolean;
+  /** True once a decision from this page on this request went unanswered (timed out or threw before a refusal), so a later 409 may be this page's own attempt. */
+  unanswered?: boolean;
+  /** Settled record returned by a `409` refusal, promoted to a beaten notice once the session state confirms it settled. */
+  beaten?: BeatenDecision<unknown>;
 }
 const doubts = new Map<string, Doubt>();
 const decided = new Map<string, unknown>();
+const beaten = new Map<string, BeatenDecision<unknown>>();
+const EMPTY_BEATEN: readonly { requestId: string; record: unknown; ownDoubt: boolean }[] = [];
+const beatenSessionCache = new Map<string, readonly { requestId: string; record: unknown; ownDoubt: boolean }[]>();
 const listeners = new Set<() => void>();
 const changed = () => {
+  beatenSessionCache.clear();
   for (const listener of [...listeners]) listener();
 };
 const subscribe = (listener: () => void) => {
@@ -125,7 +140,13 @@ export function takeDecision(target: DecisionTarget, look = false): boolean {
   flying.add(key);
   if (!look && !doubts.has(key)) keepDoubt(key, { shut: null, listed: false, moved: 0 });
   const doubt = doubts.get(key);
-  if (doubt) doubt.turnedDown = false;
+  if (doubt) {
+    doubt.turnedDown = false;
+    if (!look) {
+      doubt.beaten = undefined;
+      beaten.delete(key);
+    }
+  }
   changed();
   return true;
 }
@@ -146,7 +167,9 @@ function noteDecided(target: DecisionTarget, record: unknown): void {
 
 /** The device answered this page's decision on `target`: it is the last word, and nothing is in doubt. */
 export function confirmDecision(target: DecisionTarget, record: unknown): void {
-  doubts.delete(keyOf(target));
+  const key = keyOf(target);
+  doubts.delete(key);
+  beaten.delete(key);
   noteDecided(target, record);
 }
 
@@ -159,14 +182,28 @@ export function confirmDecision(target: DecisionTarget, record: unknown): void {
  * session's state says more ([`noteRecord`]) or a look finds it open
  * ([`lookAgain`]).
  */
-export function noteRefused(target: DecisionTarget): void {
+export function noteRefused(target: DecisionTarget, settled?: unknown): void {
   const key = keyOf(target);
   const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
   if (!doubts.has(key)) keepDoubt(key, doubt);
-  if (doubt.shut !== "seen") {
-    doubt.shut = "seen";
-    changed();
+  let dirty = false;
+  if (settled !== undefined) {
+    const ownDoubt = Boolean(doubt.unanswered);
+    if (!doubt.beaten || doubt.beaten.record !== settled || doubt.beaten.ownDoubt !== ownDoubt) {
+      doubt.beaten = { record: settled, ownDoubt };
+      dirty = true;
+    }
   }
+  if (doubt.listed) {
+    if (doubt.beaten !== undefined) {
+      keep(beaten, key, doubt.beaten);
+      dirty = true;
+    }
+  } else if (doubt.shut !== "seen") {
+    doubt.shut = "seen";
+    dirty = true;
+  }
+  if (dirty) changed();
 }
 
 /**
@@ -183,14 +220,48 @@ export function noteRecord(target: DecisionTarget, open: boolean): void {
     doubt.listed = true;
     doubt.turnedDown = false;
     doubt.moved++;
+    if (doubt.beaten !== undefined) keep(beaten, key, doubt.beaten);
     told = true;
   } else if (doubt && open && doubt.listed) {
     doubt.listed = false;
     doubt.shut = null;
+    doubt.beaten = undefined;
+    beaten.delete(key);
     doubt.moved++;
     told = true;
   }
   if (told) changed();
+}
+
+/** Dismiss a beaten-decision notice for `target`. */
+export function dismissBeatenDecision(target: DecisionTarget): void {
+  const key = keyOf(target);
+  const doubt = doubts.get(key);
+  if (doubt) doubt.beaten = undefined;
+  if (beaten.delete(key)) changed();
+}
+
+/** Clear all beaten-decision notices for a session and kind (e.g. when leaving the session). */
+export function clearSessionBeatenDecisions(
+  machine: MachineKey,
+  kind: DecisionKind,
+  session: { source: string; id: string },
+): void {
+  const prefix = `${kind}\n${machine}\n${session.source}/${session.id}\n`;
+  let dirty = false;
+  for (const key of [...beaten.keys()]) {
+    if (key.startsWith(prefix)) {
+      beaten.delete(key);
+      dirty = true;
+    }
+  }
+  for (const [key, doubt] of doubts) {
+    if (key.startsWith(prefix) && doubt.beaten !== undefined) {
+      doubt.beaten = undefined;
+      dirty = true;
+    }
+  }
+  if (dirty) changed();
 }
 
 /**
@@ -246,11 +317,41 @@ export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirm
   return useSyncExternalStore(subscribe, read, read);
 }
 
+/** Settled record for `target` when this tab lost a race (`409`) and the session confirmed it settled; `null` otherwise. */
+export function useBeatenDecision<T>(target: DecisionTarget | null): BeatenDecision<T> | null {
+  const key = target ? keyOf(target) : null;
+  const read = useCallback(() => (key === null ? null : ((beaten.get(key) as BeatenDecision<T> | undefined) ?? null)), [key]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** Confirmed beaten decisions for a session and kind (`permission` or `question`), in insertion order. */
+export function useSessionBeatenDecisions<T>(
+  machine: MachineKey,
+  kind: DecisionKind,
+  session: { source: string; id: string } | null | undefined,
+): readonly { requestId: string; record: T; ownDoubt: boolean }[] {
+  const prefix = session ? `${kind}\n${machine}\n${session.source}/${session.id}\n` : null;
+  const read = useCallback((): readonly { requestId: string; record: T; ownDoubt: boolean }[] => {
+    if (prefix === null) return EMPTY_BEATEN as readonly { requestId: string; record: T; ownDoubt: boolean }[];
+    const cached = beatenSessionCache.get(prefix);
+    if (cached) return cached as readonly { requestId: string; record: T; ownDoubt: boolean }[];
+    const items: { requestId: string; record: unknown; ownDoubt: boolean }[] = [];
+    for (const [key, entry] of beaten) {
+      if (key.startsWith(prefix)) items.push({ requestId: key.slice(prefix.length), record: entry.record, ownDoubt: entry.ownDoubt });
+    }
+    const result = items.length === 0 ? EMPTY_BEATEN : items;
+    beatenSessionCache.set(prefix, result);
+    return result as readonly { requestId: string; record: T; ownDoubt: boolean }[];
+  }, [prefix]);
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /** Nothing of this page's decisions is known any more, as in another page or this one loaded again; for tests. */
 export function forgetDecisionsForTests(): void {
   flying.clear();
   doubts.clear();
   decided.clear();
+  beaten.clear();
   changed();
 }
 
@@ -334,10 +435,23 @@ export async function sendDecision<T>(
   try {
     answer = await within(decisionTiming.timeoutMs, post);
   } catch (error) {
-    if (refused(error) && (doubts.get(key)?.moved ?? 0) !== sent) return lookAgain(target, route, true);
+    const doubt = doubts.get(key);
+    if (refused(error)) {
+      if (doubt && !doubt.listed && doubt.moved !== sent) return lookAgain(target, route, true);
+    } else {
+      const held = doubt ?? { shut: null, listed: false, moved: 0 };
+      if (!doubts.has(key)) keepDoubt(key, held);
+      held.unanswered = true;
+    }
     throw error;
   }
-  return answer === TIMED_OUT ? lookAgain(target, route) : answer;
+  if (answer === TIMED_OUT) {
+    const held = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
+    if (!doubts.has(key)) keepDoubt(key, held);
+    held.unanswered = true;
+    return lookAgain(target, route);
+  }
+  return answer;
 }
 
 /**
@@ -362,6 +476,8 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
     doubt.shut = null;
     doubt.listed = false;
     doubt.turnedDown = refused;
+    doubt.beaten = undefined;
+    beaten.delete(key);
     changed();
     throw refused ? new DecisionRefusedOpen() : new DecisionTimedOut();
   }

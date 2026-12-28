@@ -23,7 +23,7 @@ const { JoinHub, reaches } = await import("./fake-join-codes.js");
 const { browserSeen, browserStorage, HUB_ORIGIN, pairBrowser } = await import("./fake-keys-hub.js");
 const { MemoryKeyStore, parseJoinCode } = await import("../src/lib/e2e/index.js");
 const { CloudAccount } = await import("../src/lib/hub/account.js");
-const { HubApi, loadSession, saveSession } = await import("../src/lib/hub/api.js");
+const { HubApiError, HubApi, loadSession, saveSession } = await import("../src/lib/hub/api.js");
 const { JoinPhone } = await import("../src/lib/hub/join-phone.js");
 const { startLife } = await import("../src/lib/hub/account/life.js");
 const { captureJoin, forgetJoin, pendingJoin } = await import("../src/lib/join-boot.js");
@@ -265,6 +265,42 @@ test("another tab signs in to this account meanwhile: on to the app, as that", a
   for (const end = Date.now() + 8_000; went.app.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
   assert.equal(went.app[0]?.token, loadSession()!.token);
   assert.equal(pendingJoin(), null);
+  offer.close();
+});
+
+test("offline while it waits: said in place of “it goes on by itself”, the check code as it was; back, it goes on at once", async () => {
+  const { hub, offer, link } = await shown();
+  await open(hub, link);
+  await reach("ask");
+  await click(at("join-go"));
+  await reach("check");
+  const { fingerprint } = await reaches(offer, "confirm");
+  assert.equal(at("join-away"), null);
+  const soon = async (holds: () => boolean, what: string, ms = 8_000) => {
+    for (const end = Date.now() + ms; !holds(); ) {
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${container.textContent}`);
+      await act(async () => sleep(10));
+    }
+  };
+  for (const [fails, says] of [
+    [() => Promise.reject(new TypeError("Load failed")), "This phone is offline. Keep this page open: it goes on as soon as it is back."],
+    [() => Promise.reject(new HubApiError(502, "error", "bad gateway")), "Droppen is not answering right now. Keep this page open: it goes on by itself."],
+  ] as const) {
+    hub.gate = (request) => (request === "GET /v1/mailbox" ? fails() : Promise.resolve());
+    await soon(() => at("join-away") !== null, "it to be said");
+    assert.equal(at("join-away")!.textContent, says);
+    assert.equal(at("join-away")!.getAttribute("role"), "status");
+    assert.doesNotMatch(container.textContent!, /It goes on by itself\.$/);
+    assert.equal(step(), "check");
+    assert.equal(at("join-check-code")!.dataset.code, fingerprint);
+    assert.ok(at("join-nothing-there"));
+    hub.gate = null;
+    await act(async () => void window.dispatchEvent(new window.Event("online")));
+    await soon(() => at("join-away") === null, "it to go by", 1_000);
+    assert.match(container.textContent!, /Keep this page open\. It goes on by itself\./);
+  }
+  await act(async () => offer.add());
+  await soon(() => went.joined.length > 0, "it to be in");
   offer.close();
 });
 
@@ -526,9 +562,10 @@ test("a phone that waits for a device no longer there: a new code from it, scann
     await reaches(offer, "confirm");
     const waited = loadSession()!;
     if (hears !== "before the new code is scanned") asleep = new Promise((resolve) => (wake = resolve));
+    // (No `act` in here: one that begins or ends inside another's is counted wrong by React, and then nothing is drawn any more, in the tests after this one either.)
     const heard = async () => {
       wake();
-      for (const end = Date.now() + 5_000; first.state.kind !== "stopped" && Date.now() < end; ) await act(async () => sleep(5));
+      for (const end = Date.now() + 5_000; first.state.kind !== "stopped" && Date.now() < end; ) await sleep(5);
       assert.equal(first.state.kind, "stopped", what);
     };
 
@@ -553,16 +590,16 @@ test("a phone that waits for a device no longer there: a new code from it, scann
 
     await open(hub, next.state.link, { store });
     await reach("ask");
-    if (hears === "as the new question is up") await heard();
+    if (hears === "as the new question is up") await act(heard);
     if (hears === "as the phone registers again") hub.gate = async (request) => void (request === "POST /v1/devices" && ((hub.gate = null), await heard()));
     await click(at("join-go"));
     await reach("check");
     const asks = await reaches(next, "confirm");
     assert.equal(at("join-check-code")!.dataset.code, asks.fingerprint, what);
-    if (hears === "as the new check code is up") await heard();
+    if (hears === "as the new check code is up") await act(heard);
     await act(async () => next.add());
     for (const end = Date.now() + 8_000; went.joined.length === 0 && Date.now() < end; ) await act(async () => sleep(10));
-    if (hears === "once the phone is in") await heard();
+    if (hears === "once the phone is in") await act(heard);
     await act(async () => sleep(20));
     assert.equal(went.joined.length, 1, what);
     const session = went.joined.pop()!;

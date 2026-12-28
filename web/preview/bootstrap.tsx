@@ -123,8 +123,11 @@ interface PreviewHubAnswer {
  * Two devices of one account are two pages, and a mock hub lives in its page.
  * For a spec that needs both: `__previewHub` answers for this page's hub, and
  * a page that has `__previewSharedHub` sends its hub requests there instead of
- * to its own. (Its sockets stay its own: they carry no more than the greeting.)
+ * to its own — and fails, as with no network, where that one does. Its sockets
+ * stay its own: they carry no more than the greeting, and that the page signed
+ * in, which the other hub is told ({@link SIGNED_IN}).
  */
+const SIGNED_IN = "SIGNED-IN";
 declare global {
   interface Window {
     __previewSharedHub?: (call: PreviewHubCall) => Promise<PreviewHubAnswer>;
@@ -138,6 +141,10 @@ Object.defineProperty(window, "__previewHub", {
   configurable: true,
   value: async (call: PreviewHubCall): Promise<PreviewHubAnswer> => {
     if (!activeCloud) throw new Error("no mock hub in this scenario");
+    if (call.method === SIGNED_IN) {
+      activeCloud.hub.clientSignedIn(call.body ?? "");
+      return { status: 204, headers: [], body: null };
+    }
     const res = await activeCloud.hub.fetch(call.url, {
       method: call.method,
       headers: call.headers.map(([k, v]): [string, string] => [k, v]),
@@ -243,7 +250,9 @@ function installPreviewNetworkGuard(): void {
         const body =
           req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined;
         if (window.__previewSharedHub) {
-          const answer = await window.__previewSharedHub({ url: req.url, method: req.method, headers: [...req.headers], body: body ?? null });
+          const answer = await window.__previewSharedHub({ url: req.url, method: req.method, headers: [...req.headers], body: body ?? null }).catch(() => {
+            throw new TypeError("Failed to fetch");
+          });
           return new Response(answer.body, { status: answer.status, headers: answer.headers.map(([k, v]): [string, string] => [k, v]) });
         }
         return activeCloud.hub.fetch(req.url, {
@@ -265,7 +274,13 @@ function installPreviewNetworkGuard(): void {
     },
     openLocalSocket: (pathname, url) =>
       activeServer ? activeServer.transport.openSocket(`${pathname}${url.search}`) : null,
-    openSyntheticHubSocket: (url) => (activeCloud ? activeCloud.hub.makeSocket(url) : null),
+    openSyntheticHubSocket: (url) => {
+      if (!activeCloud) return null;
+      const { hub } = activeCloud;
+      const shared = window.__previewSharedHub;
+      if (shared) hub.onClientSignIn = (device) => void shared({ url, method: SIGNED_IN, headers: [], body: device }).catch(() => undefined);
+      return hub.makeSocket(url);
+    },
     onBlocked: (evt) => {
       recordGuardDiagnostic("blocked-network", evt.detail, evt.message);
     },

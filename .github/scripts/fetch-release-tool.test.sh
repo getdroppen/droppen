@@ -161,6 +161,31 @@ refused "an AppImage tool for macOS" linuxdeploy "$(lock linuxdeploy 07333c6 aar
 refused "apprun from another release" apprun "$(lock apprun old $L64 "$AR_X" "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/AppRun-x86_64")" $L64
 expect refused "a runtime that is not the pinned file" appimage-runtime "$(lock appimage-runtime 20251108 $A64 "$RT_X" "$RT/20251108/runtime-aarch64")" $A64
 
+# llvm-lipo: the one program out of LLVM's release archive, Linux x86_64 only.
+LLVM_URL=https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.zst
+if command -v zstd >/dev/null 2>&1; then
+  mkdir -p "$TMP/llvm/LLVM-23.1.8-Linux-X64/bin"
+  echo lipo > "$TMP/llvm/LLVM-23.1.8-Linux-X64/bin/llvm-lipo"
+  echo clang > "$TMP/llvm/LLVM-23.1.8-Linux-X64/bin/clang"
+  tar -cf - -C "$TMP/llvm" LLVM-23.1.8-Linux-X64 | zstd -q -o "$FILES/LLVM-23.1.8-Linux-X64.tar.zst"
+  LLVM_SHA=$(sha "$FILES/LLVM-23.1.8-Linux-X64.tar.zst")
+  expect ok "llvm-lipo from LLVM's release" llvm-lipo "$(lock llvm-lipo 23.1.8 $L64 "$LLVM_SHA" "$LLVM_URL")" $L64
+  installed llvm-lipo lipo
+  [ ! -e "$TMP/out-$N/bin/clang" ] && pass || fail "more than llvm-lipo was put in bin/"
+  expect refused "an LLVM archive that is not the pinned file" llvm-lipo "$(lock llvm-lipo 23.1.8 $L64 "$RT_X" "$LLVM_URL")" $L64
+  [ ! -e "$TMP/out-$N/bin/llvm-lipo" ] && pass || fail "llvm-lipo was put in bin/ from an archive that is not the pinned one"
+  # The right file by its hash, without the program in it.
+  mkdir -p "$TMP/llvm-none/LLVM-23.1.8-Linux-X64/bin" && echo clang > "$TMP/llvm-none/LLVM-23.1.8-Linux-X64/bin/clang"
+  tar -cf - -C "$TMP/llvm-none" LLVM-23.1.8-Linux-X64 | zstd -q -f -o "$FILES/LLVM-23.1.8-Linux-X64.tar.zst"
+  expect refused "an archive without llvm-lipo" llvm-lipo "$(lock llvm-lipo 23.1.8 $L64 "$(sha "$FILES/LLVM-23.1.8-Linux-X64.tar.zst")" "$LLVM_URL")" $L64
+else
+  echo "note: no zstd here: the llvm-lipo download itself is not tested" >&2
+  LLVM_SHA=$RT_X
+fi
+refused "llvm-lipo from another repository" llvm-lipo "$(lock llvm-lipo 23.1.8 $L64 "$LLVM_SHA" "${LLVM_URL/llvm\/llvm-project/someone\/llvm-project}")" $L64
+refused "llvm-lipo from a file another release has" llvm-lipo "$(lock llvm-lipo 23.1.8 $L64 "$LLVM_SHA" "${LLVM_URL//23.1.8/23.1.7}")" $L64
+refused "llvm-lipo for macOS" llvm-lipo "$(lock llvm-lipo 23.1.8 aarch64-apple-darwin "$LLVM_SHA" "$LLVM_URL")"
+
 # cargo-about on Linux uses upstream's x86_64-unknown-linux-musl archive; other tools and targets stay refused.
 LMUSL=x86_64-unknown-linux-musl
 ABOUT_LINUX_URL=https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.2/cargo-about-0.9.2-$LMUSL.tar.gz

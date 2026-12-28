@@ -35,7 +35,18 @@ export const phoneJoinJa: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先に両方のコードを見てください。ボタンはすぐに使えるようになります。",
   "They match: add it": "一致しているので追加する",
   "Your phone is in.": "スマートフォンが参加しました。",
-  "It opens Droppen by itself.": "Droppen は自動的に開きます。",
+  "The phone is not answering.": "スマートフォンが応答していません。",
+  "It may be locked or offline. Open the page on it again: it goes on by itself. Or show a new code.":
+    "ロックされているか、オフラインの可能性があります。スマートフォンでそのページをもう一度開くと、自動的に進みます。新しいコードを表示することもできます。",
+  "The phone may have stopped waiting.": "スマートフォンが待つのをやめた可能性があります。",
+  "Look at your phone again. If it still shows this very code, add it. If it shows something else, choose “Not mine”. If it shows no code any more, show a new one here and scan it.":
+    "スマートフォンをもう一度確認してください。まだこのコードが表示されていれば、追加してください。違うものが表示されている場合は「自分のものではない」を選んでください。コードが表示されていない場合は、ここで新しいコードを表示して読み取ってください。",
+  "Added. Waiting for your phone.": "追加しました。スマートフォンの接続を待っています。",
+  "It opens Droppen by itself as soon as it is connected. If it is locked, unlock it.": "つながりしだい、自動的に Droppen が開きます。ロックされている場合は解除してください。",
+  "Added, but your phone has not come in yet.": "追加しましたが、スマートフォンはまだ参加していません。",
+  "Unlock it and keep its page open: it goes on by itself. If that page has stopped or is gone, remove the phone in my devices, then show a new code and scan it again.":
+    "スマートフォンのロックを解除し、ページを開いたままにしてください。自動的に進みます。ページが止まっているか閉じられている場合は、「マイデバイス」でこのスマートフォンを削除し、新しいコードを表示してもう一度読み取ってください。",
+  "Go to my devices": "「マイデバイス」を開く",
   "Turning it away…": "拒否しています…",
   "Not finished yet. Don't close this page.": "まだ完了していません。このページを閉じないでください。",
   "This device is offline. It tries again by itself as soon as it is back.": "このデバイスはオフラインです。つながりしだい、自動的にもう一度試します。",
@@ -79,6 +90,8 @@ export const phoneJoinJa: Record<string, string> = {
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.":
     "同じなら、そちらで「一致しているので追加する」を選んでください。違うコードなら「自分のものではない」を選んでください。",
   "Keep this page open. It goes on by itself.": "このページを開いたままにしてください。自動的に進みます。",
+  "This phone is offline. Keep this page open: it goes on as soon as it is back.": "このスマートフォンはオフラインです。このページを開いたままにしてください。つながりしだい続行します。",
+  "Droppen is not answering right now. Keep this page open: it goes on by itself.": "Droppen が今は応答していません。このページを開いたままにしてください。自動的に進みます。",
   "Nothing there any more? Show a new code on that device and scan it.": "もう一方のデバイスに何も表示されていませんか？そのデバイスで新しいコードを表示し、読み取ってください。",
   "Opening Droppen…": "Droppen を開いています…",
   "Scan the code again": "コードをもう一度読み取ってください",

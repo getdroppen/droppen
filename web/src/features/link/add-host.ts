@@ -19,7 +19,7 @@
  * this page never saw. Only `addHost` takes `keys`, so that pinning cannot be
  * skipped by accident.
  */
-import type { EnrollCode } from "@/lib/e2e";
+import type { EnrollCode, MachineInfo } from "@/lib/e2e";
 import { type CloudAccount, HOST_KEYS_WAIT, hostAdminRefused } from "@/lib/hub/account";
 import type { DeliveryResult, MachineKeyCourier } from "@/lib/hub/deliver";
 
@@ -58,6 +58,12 @@ export interface AddHostByCodeOptions extends AddHostCommon {
   writable: () => boolean;
   /** The code the hub issued, and when it runs out, for the screen's countdown. */
   onCode: (code: EnrollCode, expiresMs: number | null) => void;
+  /** An unexpired code already issued in this tab, reused without asking the hub for another. */
+  existing?: { code: EnrollCode; expiresMs: number | null };
+  /** Ask the person before adding a device that already proved a reused code while the page was away. */
+  confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
+  /** Called once chain commit begins for a proved device so a returning visit can wait for it. */
+  onCommit?: (machine: MachineInfo, work: Promise<void>) => void;
 }
 
 /** What was added. */
@@ -88,14 +94,22 @@ async function addHostEnrollment(
     admin: boolean;
     pollMs?: number;
     hostKeysWait?: { forMs: number; everyMs: number };
+    confirmProved?: (machine: MachineInfo, firstPoll: boolean) => Promise<boolean>;
+    onCommit?: (machine: MachineInfo, work: Promise<void>) => void;
   },
 ): Promise<{ machine: string; result: DeliveryResult; hostKeys: number | null }> {
   opts.onStep?.("code");
   const { code, expiresMs } = await opts.issue();
   await opts.onCode(code, expiresMs);
+  if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("aborted", "AbortError");
   opts.onStep?.("proof");
   const writable = typeof opts.writable === "function" ? opts.writable() : opts.writable;
-  const machine = await account.completeEnrollment(code, opts.signal, opts.pollMs, opts.keys, { writable, admin: opts.admin });
+  const machine = await account.completeEnrollment(code, opts.signal, opts.pollMs, opts.keys, {
+    writable,
+    admin: opts.admin,
+    ...(opts.confirmProved ? { confirmProved: opts.confirmProved } : {}),
+    ...(opts.onCommit ? { onCommit: opts.onCommit } : {}),
+  });
   opts.onStep?.("key");
   const { result } = await account.handOverMachineKey(machine.id, opts.courier);
   opts.onStep?.("hostKeys");
@@ -143,9 +157,11 @@ export async function addHostByCode(account: CloudAccount, opts: AddHostByCodeOp
     courier: opts.courier,
     onStep: opts.onStep,
     signal: opts.signal,
-    issue: () => account.startTimedEnrollment(),
+    issue: opts.existing ? async () => opts.existing! : () => account.startTimedEnrollment(),
     onCode: opts.onCode,
     admin: false,
+    confirmProved: opts.confirmProved,
+    onCommit: opts.onCommit,
   });
   return { machine, result };
 }

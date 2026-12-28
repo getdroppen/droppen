@@ -22,27 +22,39 @@ name: release
 #   updater's signature, the installer's SHA256SUMS-server) and runs nothing
 #   from an artifact and no third-party
 #   build tool: this repository's scripts, Apple's tools, and
-#   droppen-update-signer from `signer`, checked by sha256. Each step gets
+#   droppen-update-signer from `signer`, checked by sha256, with the runner's
+#   own Node (it is WebAssembly). Each step gets
 #   only the secrets it uses; the keychain is deleted right after
 #   notarisation. It has no write token and no OIDC token.
 # - `verify` (no secrets) writes latest.json and checks the release;
 #   `publish` (no secrets: the run's write token and OIDC token, only when
 #   publishing a `v*` tag) attests every file and publishes.
-# - No caches anywhere. The prebuilt tools, cargo-about, tauri-cli and the
-#   Linux app's AppImage tools (linuxdeploy, AppRun, the type2 runtime), are
-#   their upstream release files, each checked against the sha256 pinned in
-#   .github/release-tools.lock (never fetched at run time): we trust
-#   upstream's release and our pinned hash. They run in build jobs only.
+# - No caches anywhere. The prebuilt tools, cargo-about, tauri-cli, llvm-lipo
+#   and the Linux app's AppImage tools (linuxdeploy, AppRun, the type2
+#   runtime), are their upstream release files, each checked against the
+#   sha256 pinned in .github/release-tools.lock (never fetched at run time):
+#   we trust upstream's release and our pinned hash. They run in build jobs
+#   only.
 #
-#   meta ─┬─ web ─┬─ server-macos (aarch64, x86_64) ─┐
-#         │       └─ server-linux (x86_64, aarch64) ─┼─ stage ───────────────────────────┬─ smoke-linux ──┐
-#         ├─ tools ─ notices ────────────────────────┼─ desktop-arch (aarch64, x86_64) ──┴─ desktop ──────┤
-#         │                                          └─ desktop-linux (x86_64, aarch64) ─────────────────┼─ release ─ verify ─ publish
-#         └─ signer ──────────────────────────────────────────────────────────────────────────────────────┘
-#   (notices also takes web's build, to compare; desktop-arch takes
-#   server-macos, not server-linux; desktop takes stage's universal server
-#   and fuses desktop-arch's two apps. desktop-linux, only for a release with
-#   the Linux app, takes server-linux's servers and notices' Linux notices:
+# What runs on a Mac: only what has to. GitHub often has no macOS runner to
+# give, and one job that never gets one stops the whole release, so each is a
+# chance to fail that has nothing to do with the release.
+# - `mac-build` compiles and links against Apple's SDK, seals each app ad hoc
+#   and starts each server once. One job per architecture does all of it,
+#   and one of them tries the updater's signer on a Mac.
+# - `release` signs, notarises and staples with Apple's tools, and asks
+#   Gatekeeper.
+# Everything else reads, repacks or checks files, and runs on Linux.
+#
+#   meta ─┬─ web ──────────────┬─ mac-build (aarch64, x86_64) ──┬─ stage ─┬─ smoke-linux ─┐
+#         ├─ tools ─ notices ──┤                                │         └─ desktop ─────┤
+#         │                    └─ server-linux (x86_64, aarch64)┴─ desktop-linux ─────────┼─ release ─ verify ─ publish
+#         └─ signer, manifest-tool ───────────────────────────────────────────────────────┘
+#   (server-linux takes only the web build. mac-build takes tauri-cli and the
+#   app's notices too; stage and desktop take llvm-lipo from tools; desktop
+#   takes stage's universal server and fuses mac-build's two apps.
+#   desktop-linux, only for a release with the Linux app, takes
+#   server-linux's servers and notices' Linux notices:
 #   it is .github/workflows/desktop-linux.yml, the build, smoke and sources
 #   jobs CI runs on the pull requests that touch the packaging.)
 on:
@@ -81,8 +93,9 @@ env:
   # What each artifact may hold (.github/scripts/unpack-artifact.sh).
   ALLOW_WEB: '^dist(/[^/]+)*$'
   ALLOW_TOOLS: '^bin(/(cargo-about|cargo-tauri))?$'
+  ALLOW_LIPO: '^bin(/llvm-lipo)?$'
   ALLOW_NOTICES: '^(THIRD_PARTY_NOTICES|desktop(/THIRD_PARTY_NOTICES)?|desktop-linux(/THIRD_PARTY_NOTICES)?)$'
-  ALLOW_SIGNER: '^signer(/bin(/droppen-update-signer)?)?$'
+  ALLOW_SIGNER: '^signer(/bin(/droppen-update-signer\.wasm)?)?$'
   ALLOW_MANIFEST_TOOL: '^signer(/bin(/droppen-update-manifest)?)?$'
   ALLOW_SIGNED: '^(Droppen-[0-9]+\.[0-9]+\.[0-9]+\.dmg|updater(/(Droppen\.app\.tar\.gz|Droppen\.app\.tar\.gz\.sig))?)$'
   ALLOW_CHECKED: '^checked(/(SHA256SUMS|latest\.json))?$'
@@ -102,10 +115,12 @@ jobs:
     permissions:
       contents: read
       # An RC is admitted from an open pull request to main, and its second
-      # summary step reads the pull request's checks. Read only: no secret, no
-      # write, as everywhere but `publish`.
+      # summary step reads the pull request's checks; any other release looks
+      # up macos-nightly.yml's runs. Read only: no secret, no write, as
+      # everywhere but `publish`.
       pull-requests: read
       checks: read
+      actions: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       plain: ${{ steps.meta.outputs.plain }}
@@ -350,6 +365,18 @@ jobs:
               echo "ok: $GITHUB_SHA is on main"
               ;;
           esac
+      # The web app must build to the same bytes on macOS as here on Linux.
+      # macos-nightly.yml's web-reproducible-macos checks it, and
+      # docs/releasing.md has it run on the commit before the tag. A commit
+      # whose newest verdict is a failure is not released, nor one GitHub
+      # cannot be asked about; one without a verdict is the approver's to
+      # judge, from the run's summary.
+      - name: The web app's macOS build of this commit (.github/scripts/release-web-macos.sh)
+        if: github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && !contains(steps.meta.outputs.version, '-'))
+        env:
+          PUBLISH: ${{ steps.meta.outputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-web-macos.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PUBLISH"
       # For an RC, a picture for the approver: the pull request, or the commit
       # on main, what its checks say, and whether the branch touches what signs
       # and publishes. Never fatal: this informs the approval, the admission
@@ -443,8 +470,9 @@ jobs:
   # The public web build (what droppen.app serves), once, for every binary to
   # embed: the same commands as the hub's Docker stage and CI's
   # `web-reproducible`, which checks that the build is reproducible. stage
-  # stages this very build (not a second one) and checks its manifest;
-  # notices builds it once more, on macOS, and compares.
+  # stages this very build (not a second one) and checks its manifest. That
+  # a macOS build gives the same bytes is macos-nightly.yml's to check
+  # (web-reproducible-macos; `meta` looks at its result).
   web:
     needs: meta
     runs-on: ubuntu-latest
@@ -500,8 +528,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # cargo-about (the notices) and tauri-cli (the app's build), for the build
-  # jobs below. The jobs with secrets build what they run themselves.
+  # cargo-about (the notices), tauri-cli (the Mac app's build) and llvm-lipo
+  # (universal binaries, off a Mac), for the build jobs below. None reaches
+  # the jobs with secrets or tokens.
   tools:
     needs: meta
     runs-on: ubuntu-latest
@@ -510,69 +539,95 @@ jobs:
       contents: read
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
+      lipo_sha: ${{ steps.pack.outputs.lipo_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Upstream's release files for the pinned versions, each checked against
-      # .github/release-tools.lock; nothing is built (the macOS programs run
-      # in notices and desktop-arch, which check their versions).
+      # .github/release-tools.lock; nothing is built (cargo-about runs in
+      # notices and tauri-cli, a macOS program, in mac-build: both check their
+      # versions). llvm-lipo is an artifact of its own, for the two jobs that
+      # run it.
       - name: The tools, prebuilt and pinned
         id: pack
         run: |
           set -euo pipefail
           tools=$RUNNER_TEMP/tools
-          .github/scripts/fetch-release-tool.sh cargo-about "$tools"
+          .github/scripts/fetch-release-tool.sh cargo-about "$tools" x86_64-unknown-linux-musl
           .github/scripts/fetch-release-tool.sh tauri-cli "$tools"
           tar -cf "$RUNNER_TEMP/tools.tar" -C "$tools" bin/cargo-about bin/cargo-tauri
-          echo "sha=$(shasum -a 256 "$RUNNER_TEMP/tools.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          .github/scripts/fetch-release-tool.sh llvm-lipo "$RUNNER_TEMP/lipo" x86_64-unknown-linux-gnu
+          tar -cf "$RUNNER_TEMP/lipo.tar" -C "$RUNNER_TEMP/lipo" bin/llvm-lipo
+          {
+            echo "sha=$(shasum -a 256 "$RUNNER_TEMP/tools.tar" | cut -d' ' -f1)"
+            echo "lipo_sha=$(shasum -a 256 "$RUNNER_TEMP/lipo.tar" | cut -d' ' -f1)"
+          } | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tools
           path: ${{ runner.temp }}/tools.tar
           if-no-files-found: error
           retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lipo
+          path: ${{ runner.temp }}/lipo.tar
+          if-no-files-found: error
+          retention-days: 3
 
-  # The two programs of ours the release job runs: droppen-update-signer
+  # The one program of ours the release job runs: droppen-update-signer
   # (desktop/update-signer: the updater's minisign signature, as the Tauri
-  # updater checks it, with few dependencies) and droppen-update-manifest
-  # (latest.json and its checks), built from this repository's locked
-  # sources in a job of their own that holds nothing, with the signer's
-  # format tests, and handed on by sha256 like every artifact.
+  # updater checks it, with few dependencies), built from this repository's
+  # locked sources in a job of its own that holds nothing, with its format
+  # tests, and handed on by sha256 like every artifact. As WebAssembly, so
+  # that Linux can build what the release job's Mac runs, with
+  # desktop/update-signer/sign.mjs and the runner's own Node: Rust links it by
+  # itself, with nothing of Apple's. sign.test.sh holds it to the native
+  # program: the updater accepts both signatures of one file, with one key.
+  # mac-build runs the same test on a Mac.
   signer:
     needs: meta
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
-      manifest_sha: ${{ steps.pack.outputs.manifest_sha }}
+      # The program's own, which sign.mjs checks each time it runs it.
+      wasm_sha: ${{ steps.pack.outputs.wasm_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the signer and the manifest tool
+      # The Node of GitHub's macOS 26 runners, the oldest sign.mjs takes.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Build and test the signer
         id: pack
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target-signer
         run: |
           set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-          signer=$RUNNER_TEMP/out/signer
-          mkdir -p "$signer/bin"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-signer" cargo test --locked --manifest-path desktop/update-signer/Cargo.toml
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-signer" cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml
-          cp "$RUNNER_TEMP/target-signer/release/droppen-update-signer" "$signer/bin/"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target-manifest" cargo build --release --locked \
-            --manifest-path desktop/Cargo.toml -p droppen-desktop-core --bin droppen-update-manifest
-          cp "$RUNNER_TEMP/target-manifest/release/droppen-update-manifest" "$signer/bin/"
-          # Apart: the signer goes to the job with the updater key, the
-          # manifest tool only to the one without secrets.
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/signer.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-signer
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/manifest-tool.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-manifest
+          rustup target add wasm32-wasip1
+          cd desktop/update-signer
+          cargo test --locked
+          cargo build --release --locked --bins --examples
+          cargo build --release --locked --target wasm32-wasip1
+          mkdir -p "$RUNNER_TEMP/out/signer/bin"
+          cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/droppen-update-signer.wasm" "$RUNNER_TEMP/out/signer/bin/"
+          wasm=$RUNNER_TEMP/out/signer/bin/droppen-update-signer.wasm
+          wasm_sha=$(shasum -a 256 "$wasm" | cut -d' ' -f1)
+          DROPPEN_UPDATE_SIGNER_WASM=$wasm DROPPEN_UPDATE_SIGNER_SHA256=$wasm_sha \
+            ./sign.test.sh "$CARGO_TARGET_DIR/release/examples/updater-accepts" "$CARGO_TARGET_DIR/release/droppen-update-signer"
+          tar -cf "$RUNNER_TEMP/signer.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-signer.wasm
           {
             echo "sha=$(shasum -a 256 "$RUNNER_TEMP/signer.tar" | cut -d' ' -f1)"
-            echo "manifest_sha=$(shasum -a 256 "$RUNNER_TEMP/manifest-tool.tar" | cut -d' ' -f1)"
+            echo "wasm_sha=$wasm_sha"
           } | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -580,6 +635,36 @@ jobs:
           path: ${{ runner.temp }}/signer.tar
           if-no-files-found: error
           retention-days: 3
+
+  # droppen-update-manifest (desktop/core: latest.json and its checks), which
+  # only `verify` runs, on Linux like this. Apart from the signer, whose
+  # program goes to the job with the updater key: none of this one's build
+  # scripts runs beside it.
+  manifest-tool:
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.pack.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the manifest tool
+        id: pack
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          tool=$RUNNER_TEMP/out/signer
+          mkdir -p "$tool/bin"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target-manifest" cargo build --release --locked \
+            --manifest-path desktop/Cargo.toml -p droppen-desktop-core --bin droppen-update-manifest
+          cp "$RUNNER_TEMP/target-manifest/release/droppen-update-manifest" "$tool/bin/"
+          tar -cf "$RUNNER_TEMP/manifest-tool.tar" -C "$RUNNER_TEMP/out" signer/bin/droppen-update-manifest
+          echo "sha=$(shasum -a 256 "$RUNNER_TEMP/manifest-tool.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: manifest-tool
@@ -591,13 +676,12 @@ jobs:
   # and of the desktop app (desktop/third-party-notices.sh, and with the Linux
   # app its --platform linux one): cargo-about over
   # the locked crates, and the npm packages the web app bundles. Beside the
-  # builds rather than after them: cargo-about reads the dependency graph, not
-  # the binaries. Handed to stage and the desktop jobs by sha256. Then, with
-  # the packages already installed, the web app built once more, on macOS,
-  # which must give web-dist's bytes (as CI's web-reproducible-macos checks).
+  # builds rather than after them: cargo-about reads the dependency graph for
+  # the targets it is given, not the binaries, so any machine writes the same
+  # file. Handed to stage and the desktop jobs by sha256.
   notices:
-    needs: [meta, web, tools]
-    runs-on: macos-latest
+    needs: [meta, tools]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -647,23 +731,8 @@ jobs:
             desktop/third-party-notices.sh --platform linux "$GITHUB_WORKSPACE" "$RUNNER_TEMP/out/desktop-linux/THIRD_PARTY_NOTICES" "$crate" "$crate" "$REV"
             members+=(desktop-linux/THIRD_PARTY_NOTICES)
           fi
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/notices.tar" -C "$RUNNER_TEMP/out" "${members[@]}"
+          tar -cf "$RUNNER_TEMP/notices.tar" -C "$RUNNER_TEMP/out" "${members[@]}"
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/notices.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web-dist
-          path: ${{ runner.temp }}/dl/web-dist
-      - name: The web app built here is web-dist, byte for byte
-        env:
-          WEB_SHA: ${{ needs.web.outputs.sha }}
-          TZ: UTC
-        run: |
-          set -euo pipefail
-          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/web-dist/web-dist.tar" "$WEB_SHA" "$RUNNER_TEMP/a/web" "$ALLOW_WEB"
-          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
-          pnpm --filter @droppen/web build
-          diff -r "$RUNNER_TEMP/a/web/dist" web/dist
-          echo "ok: the macOS build of the web app is web-dist ($(find web/dist -type f | wc -l | tr -d ' ') files)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notices
@@ -671,13 +740,18 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # The macOS server binaries, as scripts/release-public.sh builds them: from
-  # an export of the commit, with web-dist embedded and the builder's paths
-  # remapped out.
-  server-macos:
-    needs: [meta, web]
+  # Everything that is compiled for macOS, one job per architecture: the
+  # server, as scripts/release-public.sh builds it (from an export of the
+  # commit, with web-dist embedded and the builder's paths remapped out), and
+  # the desktop app around it (desktop/build.sh --arch; no DMG). In this
+  # order, on purpose: the server is built, started once and checked, packed,
+  # its sha256 put out and the artifact uploaded before anything of the app's
+  # build is even downloaded. `stage` and `desktop` fuse the two
+  # architectures.
+  mac-build:
+    needs: [meta, web, tools, notices, signer]
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -687,30 +761,32 @@ jobs:
             key: aarch64
           - target: x86_64-apple-darwin
             key: x86_64
-    # Each leg sets only its own output.
+    # Each leg sets only its own outputs.
     outputs:
-      sha_aarch64: ${{ steps.pack.outputs.sha_aarch64 }}
-      sha_x86_64: ${{ steps.pack.outputs.sha_x86_64 }}
+      server_sha_aarch64: ${{ steps.server.outputs.sha_aarch64 }}
+      server_sha_x86_64: ${{ steps.server.outputs.sha_x86_64 }}
+      app_sha_aarch64: ${{ steps.app.outputs.sha_aarch64 }}
+      app_sha_x86_64: ${{ steps.app.outputs.sha_x86_64 }}
+    env:
+      TARGET: ${{ matrix.target }}
+      KEY: ${{ matrix.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust
-        env:
-          TARGET: ${{ matrix.target }}
+      - name: Rust, and Rosetta to run the x86_64 server
         run: |
+          set -euo pipefail
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
           rustup target add "$TARGET"
+          [ "$KEY" != x86_64 ] || /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
           path: ${{ runner.temp }}/dl/web-dist
-      - name: Build
-        id: pack
+      - name: Build the server
         env:
-          TARGET: ${{ matrix.target }}
-          KEY: ${{ matrix.key }}
           REV: ${{ needs.meta.outputs.rev }}
           WEB_SHA: ${{ needs.web.outputs.sha }}
         run: |
@@ -725,12 +801,91 @@ jobs:
             RUSTFLAGS="--remap-path-prefix=$src=/droppen --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
             cargo build --release --locked --target "$TARGET" --manifest-path "$src/Cargo.toml" -p droppen-server
           cp "$RUNNER_TEMP/target/$TARGET/release/droppen-server" "$RUNNER_TEMP/out/$TARGET/"
+          # Its intermediates, before the app's.
+          rm -rf "$RUNNER_TEMP/target" "$RUNNER_TEMP/build"
+      # The only place a Mac runs the server before it is released: `stage`
+      # holds the tarballs' programs, and the universal binary's slices, to
+      # this one byte for byte. Under both of its names, and any failure
+      # stops the release, the x86_64 one under Rosetta included.
+      - name: Smoke tests (.github/scripts/smoke-macos.sh)
+        env:
+          EXPECT_VERSION: +g${{ needs.meta.outputs.rev }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smoke"
+          for name in droppen-server droppen; do
+            cp "$RUNNER_TEMP/out/$TARGET/droppen-server" "$RUNNER_TEMP/smoke/$name"
+            bash .github/scripts/smoke-macos.sh "$RUNNER_TEMP/smoke/$name"
+            cmp "$RUNNER_TEMP/out/$TARGET/droppen-server" "$RUNNER_TEMP/smoke/$name"
+          done
+      - name: Pack the server
+        id: server
+        run: |
+          set -euo pipefail
           COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/server-$TARGET.tar" -C "$RUNNER_TEMP/out" "$TARGET"
           echo "sha_$KEY=$(shasum -a 256 "$RUNNER_TEMP/server-$TARGET.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-${{ matrix.target }}
           path: ${{ runner.temp }}/server-${{ matrix.target }}.tar
+          if-no-files-found: error
+          retention-days: 3
+      # The updater's signer as the release job will run it: the same program,
+      # the same sign.mjs, the same runner image and its Node, with a public
+      # test key. A runner that cannot run it stops the release here, before
+      # anyone is asked to approve it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.meta.outputs.desktop == 'true' && matrix.key == 'aarch64'
+        with:
+          name: signer
+          path: ${{ runner.temp }}/dl/signer
+      - name: The updater's signer on this Mac (desktop/update-signer/sign.test.sh)
+        if: needs.meta.outputs.desktop == 'true' && matrix.key == 'aarch64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target-signer
+          SIGNER_SHA: ${{ needs.signer.outputs.sha }}
+          DROPPEN_UPDATE_SIGNER_SHA256: ${{ needs.signer.outputs.wasm_sha }}
+        run: |
+          set -euo pipefail
+          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/signer/signer.tar" "$SIGNER_SHA" "$RUNNER_TEMP/a/signer" "$ALLOW_SIGNER"
+          cargo build --release --locked --manifest-path desktop/update-signer/Cargo.toml --bins --examples
+          DROPPEN_UPDATE_SIGNER_WASM=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer.wasm \
+            desktop/update-signer/sign.test.sh "$CARGO_TARGET_DIR/release/examples/updater-accepts" "$CARGO_TARGET_DIR/release/droppen-update-signer"
+      # The app, when the release has it, around the very server uploaded above.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.meta.outputs.desktop == 'true'
+        with:
+          name: tools
+          path: ${{ runner.temp }}/dl/tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.meta.outputs.desktop == 'true'
+        with:
+          name: notices
+          path: ${{ runner.temp }}/dl/notices
+      - name: Build the app (desktop/build.sh --arch)
+        if: needs.meta.outputs.desktop == 'true'
+        id: app
+        env:
+          SHA: ${{ needs.meta.outputs.sha }}
+          TOOLS_SHA: ${{ needs.tools.outputs.sha }}
+          NOTICES_SHA: ${{ needs.notices.outputs.sha }}
+          DROPPEN_RELEASE_NAMES_DEFERRED: "1"
+        run: |
+          set -euo pipefail
+          a=$RUNNER_TEMP/a
+          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/tools/tools.tar" "$TOOLS_SHA" "$a/tools" "$ALLOW_TOOLS"
+          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/notices/notices.tar" "$NOTICES_SHA" "$a/notices" "$ALLOW_NOTICES"
+          export DROPPEN_TOOLS_DIR=$a/tools PATH="$a/tools/bin:$PATH"
+          DROPPEN_BUILD_JOBS=$(sysctl -n hw.ncpu); export DROPPEN_BUILD_JOBS
+          desktop/build.sh --ref "$SHA" --arch "$KEY" --sidecar "$RUNNER_TEMP/out/$TARGET/droppen-server" \
+            --notices "$a/notices/desktop/THIRD_PARTY_NOTICES" --no-dmg --out "$RUNNER_TEMP/desktop"
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/desktop-app-$KEY.tar" -C "$RUNNER_TEMP/desktop" Droppen.app
+          echo "sha_$KEY=$(shasum -a 256 "$RUNNER_TEMP/desktop-app-$KEY.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.meta.outputs.desktop == 'true'
+        with:
+          name: desktop-app-${{ matrix.key }}
+          path: ${{ runner.temp }}/desktop-app-${{ matrix.key }}.tar
           if-no-files-found: error
           retention-days: 3
 
@@ -784,13 +939,15 @@ jobs:
           retention-days: 3
 
   # scripts/release-public.sh with the binaries above (--prebuilt): the binary
-  # checks, THIRD_PARTY_NOTICES, the macOS smoke tests, the universal binary,
-  # the tarballs and their checks, SHA256SUMS, NOTES.md, web-manifest.json.
-  # The Linux smoke tests need Docker, which macOS runners lack: smoke-linux.
-  # The text check's names are left to the jobs that have them.
+  # checks, THIRD_PARTY_NOTICES, the universal binary, the tarballs and their
+  # checks, SHA256SUMS, NOTES.md, web-manifest.json. Nothing here runs a
+  # program for macOS: mac-build smoke-tested each architecture's server, and
+  # the universal binary's slices must be those two, byte for byte. The Linux
+  # smoke tests are smoke-linux's, on each architecture. The text check's
+  # names are left to the jobs that have them.
   stage:
-    needs: [meta, web, notices, server-macos, server-linux]
-    runs-on: macos-latest
+    needs: [meta, web, tools, notices, mac-build, server-linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -812,6 +969,10 @@ jobs:
         with:
           name: web-site
           path: ${{ runner.temp }}/dl/web-site
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lipo
+          path: ${{ runner.temp }}/dl/lipo
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notices
@@ -837,8 +998,9 @@ jobs:
           WEB_SHA: ${{ needs.web.outputs.sha }}
           SITE_SHA: ${{ needs.web.outputs.site_sha }}
           NOTICES_SHA: ${{ needs.notices.outputs.sha }}
-          MAC_AARCH64_SHA: ${{ needs.server-macos.outputs.sha_aarch64 }}
-          MAC_X86_64_SHA: ${{ needs.server-macos.outputs.sha_x86_64 }}
+          LIPO_SHA: ${{ needs.tools.outputs.lipo_sha }}
+          MAC_AARCH64_SHA: ${{ needs.mac-build.outputs.server_sha_aarch64 }}
+          MAC_X86_64_SHA: ${{ needs.mac-build.outputs.server_sha_x86_64 }}
           LINUX_X86_64_SHA: ${{ needs.server-linux.outputs.sha_x86_64 }}
           LINUX_AARCH64_SHA: ${{ needs.server-linux.outputs.sha_aarch64 }}
         run: |
@@ -848,6 +1010,7 @@ jobs:
           unpack=.github/scripts/unpack-artifact.sh
           $unpack "$dl/web-dist/web-dist.tar" "$WEB_SHA" "$a/web" "$ALLOW_WEB"
           $unpack "$dl/web-site/web-site.tar" "$SITE_SHA" "$a/site" "$ALLOW_WEB"
+          $unpack "$dl/lipo/lipo.tar" "$LIPO_SHA" "$a/lipo" "$ALLOW_LIPO"
           $unpack "$dl/notices/notices.tar" "$NOTICES_SHA" "$a/notices" "$ALLOW_NOTICES"
           $unpack "$dl/server-aarch64-apple-darwin/server-aarch64-apple-darwin.tar" "$MAC_AARCH64_SHA" "$a/mac-aarch64" '^aarch64-apple-darwin(/droppen-server)?$'
           $unpack "$dl/server-x86_64-apple-darwin/server-x86_64-apple-darwin.tar" "$MAC_X86_64_SHA" "$a/mac-x86_64" '^x86_64-apple-darwin(/droppen-server)?$'
@@ -859,8 +1022,6 @@ jobs:
           mv "$a/mac-aarch64/aarch64-apple-darwin" "$a/mac-x86_64/x86_64-apple-darwin" "$prebuilt/"
           mv "$a/linux-x86_64/x86_64" "$a/linux-aarch64/aarch64" "$prebuilt/linux/"
           chmod 755 "$prebuilt"/*/droppen-server "$prebuilt"/linux/*/droppen-server
-      - name: Rosetta, to smoke-test the x86_64 slice
-        run: /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
       - name: Stage the release (scripts/release-public.sh --prebuilt)
         env:
           VERSION: ${{ needs.meta.outputs.version }}
@@ -871,7 +1032,8 @@ jobs:
           set -euo pipefail
           # The binaries, the web app they embed and the notices are other
           # jobs' (checked by sha256 above); nothing is installed or built here.
-          args=("$VERSION" --ref "$SHA" --out "$RUNNER_TEMP/release" --prebuilt "$RUNNER_TEMP/prebuilt" --no-linux-smoke
+          export PATH="$RUNNER_TEMP/a/lipo/bin:$PATH"
+          args=("$VERSION" --ref "$SHA" --out "$RUNNER_TEMP/release" --prebuilt "$RUNNER_TEMP/prebuilt" --no-linux-smoke --no-macos-smoke
             --web-dist "$RUNNER_TEMP/a/web/dist" --site-dist "$RUNNER_TEMP/a/site/dist" --notices "$RUNNER_TEMP/a/notices/THIRD_PARTY_NOTICES")
           [ "$SNAPSHOT" = false ] || args+=(--snapshot)
           scripts/release-public.sh "${args[@]}"
@@ -880,7 +1042,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/web-manifest.mjs "$RUNNER_TEMP/a/web/dist" --site "$RUNNER_TEMP/a/site/dist" --check "$RUNNER_TEMP/release/web-manifest.json"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/staged.tar" -C "$RUNNER_TEMP" release
+          tar -cf "$RUNNER_TEMP/staged.tar" -C "$RUNNER_TEMP" release
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/staged.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -927,90 +1089,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/a/staged/release/droppen-$VERSION-linux-$ARCH.tar.gz" -C "$RUNNER_TEMP/unpacked/droppen"
           EXPECT_VERSION="+g$REV" bash .github/scripts/smoke-linux.sh "$RUNNER_TEMP/unpacked/droppen/droppen" "$ARCH"
 
-  # The desktop app for each architecture, beside stage: desktop/build.sh
-  # --arch with that architecture's server (server-macos, the very binary the
-  # tarballs hold) and the notices from `notices`; no DMG. `desktop` fuses
-  # the two.
-  desktop-arch:
-    needs: [meta, tools, notices, server-macos]
-    if: needs.meta.outputs.desktop == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    strategy:
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            key: aarch64
-          - target: x86_64-apple-darwin
-            key: x86_64
-    # Each leg sets only its own output.
-    outputs:
-      sha_aarch64: ${{ steps.pack.outputs.sha_aarch64 }}
-      sha_x86_64: ${{ steps.pack.outputs.sha_x86_64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust, and Rosetta for the x86_64 server's --version
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          rustup default "$RUST_TOOLCHAIN"
-          rustup target add "$TARGET"
-          [ "$TARGET" != x86_64-apple-darwin ] || /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: tools
-          path: ${{ runner.temp }}/dl/tools
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: notices
-          path: ${{ runner.temp }}/dl/notices
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: server-${{ matrix.target }}
-          path: ${{ runner.temp }}/dl/server
-      - name: Build the app (desktop/build.sh --arch)
-        id: pack
-        env:
-          TARGET: ${{ matrix.target }}
-          KEY: ${{ matrix.key }}
-          SHA: ${{ needs.meta.outputs.sha }}
-          TOOLS_SHA: ${{ needs.tools.outputs.sha }}
-          NOTICES_SHA: ${{ needs.notices.outputs.sha }}
-          SERVER_SHA: ${{ matrix.key == 'aarch64' && needs.server-macos.outputs.sha_aarch64 || needs.server-macos.outputs.sha_x86_64 }}
-          DROPPEN_RELEASE_NAMES_DEFERRED: "1"
-        run: |
-          set -euo pipefail
-          a=$RUNNER_TEMP/a
-          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/tools/tools.tar" "$TOOLS_SHA" "$a/tools" "$ALLOW_TOOLS"
-          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/notices/notices.tar" "$NOTICES_SHA" "$a/notices" "$ALLOW_NOTICES"
-          .github/scripts/unpack-artifact.sh "$RUNNER_TEMP/dl/server/server-$TARGET.tar" "$SERVER_SHA" "$a/server" "^$TARGET(/droppen-server)?\$"
-          chmod 755 "$a/server/$TARGET/droppen-server"
-          export DROPPEN_TOOLS_DIR=$a/tools PATH="$a/tools/bin:$PATH"
-          DROPPEN_BUILD_JOBS=$(sysctl -n hw.ncpu); export DROPPEN_BUILD_JOBS
-          desktop/build.sh --ref "$SHA" --arch "$KEY" --sidecar "$a/server/$TARGET/droppen-server" \
-            --notices "$a/notices/desktop/THIRD_PARTY_NOTICES" --no-dmg --out "$RUNNER_TEMP/desktop"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/desktop-app-$KEY.tar" -C "$RUNNER_TEMP/desktop" Droppen.app
-          echo "sha_$KEY=$(shasum -a 256 "$RUNNER_TEMP/desktop-app-$KEY.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-app-${{ matrix.key }}
-          path: ${{ runner.temp }}/desktop-app-${{ matrix.key }}.tar
-          if-no-files-found: error
-          retention-days: 3
-
   # The universal app (desktop/SIGNING.md, "Making a release", step 2): the
   # two builds fused (desktop/build.sh --from-apps: their main programs with
-  # lipo, the staged universal server, sealed ad hoc), then the same checks
-  # as a build. Unsigned; nothing compiled.
+  # lipo, and the staged universal server), then the same checks as a build.
+  # Nothing is compiled, and nothing seals it: only a Mac can, and
+  # desktop/notarise.sh signs over any seal in the release job, then checks
+  # the signature and the entitlements. To open the app of a dry run on a
+  # Mac, take mac-build's desktop-app-<arch>, which is sealed.
   desktop:
-    needs: [meta, notices, stage, desktop-arch]
+    needs: [meta, tools, notices, stage, mac-build]
     if: needs.meta.outputs.desktop == 'true'
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1020,6 +1109,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lipo
+          path: ${{ runner.temp }}/dl/lipo
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notices
@@ -1043,22 +1136,25 @@ jobs:
           SHA: ${{ needs.meta.outputs.sha }}
           NOTICES_SHA: ${{ needs.notices.outputs.sha }}
           STAGED_SHA: ${{ needs.stage.outputs.sha }}
-          A64_SHA: ${{ needs.desktop-arch.outputs.sha_aarch64 }}
-          X64_SHA: ${{ needs.desktop-arch.outputs.sha_x86_64 }}
+          LIPO_SHA: ${{ needs.tools.outputs.lipo_sha }}
+          A64_SHA: ${{ needs.mac-build.outputs.app_sha_aarch64 }}
+          X64_SHA: ${{ needs.mac-build.outputs.app_sha_x86_64 }}
           DROPPEN_RELEASE_NAMES_DEFERRED: "1"
         run: |
           set -euo pipefail
           a=$RUNNER_TEMP/a
           unpack=.github/scripts/unpack-artifact.sh
+          $unpack "$RUNNER_TEMP/dl/lipo/lipo.tar" "$LIPO_SHA" "$a/lipo" "$ALLOW_LIPO"
           $unpack "$RUNNER_TEMP/dl/notices/notices.tar" "$NOTICES_SHA" "$a/notices" "$ALLOW_NOTICES"
           $unpack "$RUNNER_TEMP/dl/staged/staged.tar" "$STAGED_SHA" "$a/staged" "$ALLOW_STAGED"
           $unpack "$RUNNER_TEMP/dl/desktop-app-aarch64/desktop-app-aarch64.tar" "$A64_SHA" "$a/app-aarch64" "$ALLOW_APP"
           $unpack "$RUNNER_TEMP/dl/desktop-app-x86_64/desktop-app-x86_64.tar" "$X64_SHA" "$a/app-x86_64" "$ALLOW_APP"
+          export PATH="$a/lipo/bin:$PATH"
           mkdir -p "$RUNNER_TEMP/sidecar"
           tar -xzf "$a/staged/release/droppen-$VERSION-macos-universal.tar.gz" -C "$RUNNER_TEMP/sidecar" droppen
           desktop/build.sh --ref "$SHA" --sidecar "$RUNNER_TEMP/sidecar/droppen" --notices "$a/notices/desktop/THIRD_PARTY_NOTICES" \
             --from-apps "$a/app-aarch64/Droppen.app" "$a/app-x86_64/Droppen.app" --no-dmg --out "$RUNNER_TEMP/desktop"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/desktop-app.tar" -C "$RUNNER_TEMP/desktop" Droppen.app
+          tar -cf "$RUNNER_TEMP/desktop-app.tar" -C "$RUNNER_TEMP/desktop" Droppen.app
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/desktop-app.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1098,16 +1194,20 @@ jobs:
   # step gets only the secrets it uses. What runs here: this repository's
   # scripts, Apple's tools (codesign, notarytool, stapler, hdiutil, spctl) and
   # one small program of ours, droppen-update-signer from `signer`, checked by
-  # sha256; nothing from an artifact, no third-party build tool, no cache, no
-  # write token and no OIDC token (those are `publish`'s).
+  # sha256 and run by the runner's own Node, which gives it the key and the
+  # one directory it signs in (desktop/update-signer/sign.mjs); nothing else
+  # from an artifact, no third-party build tool, no cache, no write token and
+  # no OIDC token (those are `publish`'s).
   release:
-    needs: [meta, stage, smoke-linux, desktop, desktop-linux, signer]
+    needs: [meta, stage, smoke-linux, desktop, desktop-linux, signer, manifest-tool]
     # On main (a dry run) or a `v*` tag only: anywhere else the environment
-    # would refuse it anyway.
+    # would refuse it anyway. (Nothing here takes the manifest tool; a run
+    # that `verify` cannot finish is not worth an approval.)
     if: >-
       ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
       && needs.meta.result == 'success' && needs.stage.result == 'success'
       && needs.smoke-linux.result == 'success' && needs.signer.result == 'success'
+      && needs.manifest-tool.result == 'success'
       && (needs.meta.outputs.desktop != 'true' || needs.desktop.result == 'success')
       && (needs.meta.outputs.desktop_linux != 'true' || needs.desktop-linux.result == 'success') }}
     runs-on: macos-latest
@@ -1123,6 +1223,9 @@ jobs:
       DESKTOP_LINUX: ${{ needs.meta.outputs.desktop_linux }}
     outputs:
       sha: ${{ steps.pack.outputs.sha }}
+      # The DMG stapler and Gatekeeper accepted here; verify and publish, on
+      # Linux, take no other (publish-release.sh --notarised-dmg).
+      dmg_sha: ${{ steps.notarised.outputs.dmg_sha }}
       # The AppImages' update signatures (signed-linux), with the Linux app.
       linux_sha: ${{ steps.pack-linux.outputs.sha }}
       # The installer's signature over SHA256SUMS-server, base64 (empty while
@@ -1160,6 +1263,7 @@ jobs:
         env:
           STAGED_SHA: ${{ needs.stage.outputs.sha }}
           SIGNER_SHA: ${{ needs.signer.outputs.sha }}
+          SIGNER_WASM_SHA: ${{ needs.signer.outputs.wasm_sha }}
           APP_SHA: ${{ needs.desktop.outputs.sha }}
           LINUX_X86_64_SHA: ${{ needs.desktop-linux.outputs.sha_x86_64 }}
           LINUX_AARCH64_SHA: ${{ needs.desktop-linux.outputs.sha_aarch64 }}
@@ -1170,7 +1274,11 @@ jobs:
           if [ "$DESKTOP" = true ]; then
             $unpack "$RUNNER_TEMP/dl/signer/signer.tar" "$SIGNER_SHA" "$RUNNER_TEMP/a/signer" "$ALLOW_SIGNER"
             $unpack "$RUNNER_TEMP/dl/desktop-app/desktop-app.tar" "$APP_SHA" "$RUNNER_TEMP/desktop" "$ALLOW_APP"
-            echo "DROPPEN_UPDATE_SIGNER=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer" >> "$GITHUB_ENV"
+            {
+              echo "DROPPEN_UPDATE_SIGNER=$GITHUB_WORKSPACE/desktop/update-signer/sign.mjs"
+              echo "DROPPEN_UPDATE_SIGNER_WASM=$RUNNER_TEMP/a/signer/signer/bin/droppen-update-signer.wasm"
+              echo "DROPPEN_UPDATE_SIGNER_SHA256=$SIGNER_WASM_SHA"
+            } >> "$GITHUB_ENV"
           fi
           # The AppImages, the .debs and LIBRARIES-<arch>.txt: read and
           # signed here, never run.
@@ -1327,6 +1435,15 @@ jobs:
         env:
           DROPPEN_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: desktop/notarise.sh "$RUNNER_TEMP/desktop" "$PLAIN"
+      # The step above ends with `stapler validate` and `spctl` on this file,
+      # and fails unless both accept it. Nothing writes to it afterwards; the
+      # step that packs it checks.
+      - name: The DMG that was accepted
+        if: env.DESKTOP == 'true'
+        id: notarised
+        run: |
+          set -euo pipefail
+          echo "dmg_sha=$(shasum -a 256 "$RUNNER_TEMP/desktop/Droppen-$PLAIN.dmg" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       # Gone before anything else runs, whatever happened.
       - name: Remove the signing keychain
         if: always() && env.DESKTOP == 'true'
@@ -1374,8 +1491,11 @@ jobs:
       - name: Pack the signed files
         if: env.DESKTOP == 'true'
         id: pack
+        env:
+          DMG_SHA: ${{ steps.notarised.outputs.dmg_sha }}
         run: |
           set -euo pipefail
+          echo "$DMG_SHA  $RUNNER_TEMP/desktop/Droppen-$PLAIN.dmg" | shasum -a 256 -c -
           COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/signed.tar" -C "$RUNNER_TEMP/desktop" \
             "Droppen-$PLAIN.dmg" updater/Droppen.app.tar.gz updater/Droppen.app.tar.gz.sig
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/signed.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
@@ -1393,11 +1513,13 @@ jobs:
   # against this repository's releases (read-only), latest.json against its
   # archive and the key included. Its SHA256SUMS is what `publish` attests and
   # is held to. With the Linux app, latest.json offers the AppImages too, and
-  # the dry run checks the Linux app's files (--desktop-linux).
+  # the dry run checks the Linux app's files (--desktop-linux). On Linux,
+  # where nothing can ask Gatekeeper: the DMG must be the very file the
+  # release job's Mac accepted, with its ticket (--notarised-dmg).
   verify:
-    needs: [meta, stage, signer, release, desktop-linux]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: macos-latest
+    needs: [meta, stage, manifest-tool, release, desktop-linux]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.manifest-tool.result == 'success' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -1449,7 +1571,7 @@ jobs:
       - name: Unpack
         env:
           STAGED_SHA: ${{ needs.stage.outputs.sha }}
-          MANIFEST_SHA: ${{ needs.signer.outputs.manifest_sha }}
+          MANIFEST_SHA: ${{ needs.manifest-tool.outputs.sha }}
           SIGNED_SHA: ${{ needs.release.outputs.sha }}
           LINUX_X86_64_SHA: ${{ needs.desktop-linux.outputs.sha_x86_64 }}
           LINUX_AARCH64_SHA: ${{ needs.desktop-linux.outputs.sha_aarch64 }}
@@ -1495,6 +1617,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INSTALL_SIG: ${{ needs.release.outputs.install_sig }}
+          DMG_SHA: ${{ needs.release.outputs.dmg_sha }}
         run: |
           set -euo pipefail
           # The release job's signature, which publish-release.sh checks
@@ -1502,7 +1625,7 @@ jobs:
           [ -z "$INSTALL_SIG" ] || printf '%s' "$INSTALL_SIG" | base64 --decode > "$RUNNER_TEMP/a/staged/release/SHA256SUMS-server.sig"
           mkdir -p "$RUNNER_TEMP/out/checked"
           args=("$VERSION" --server "$RUNNER_TEMP/a/staged/release" --dry-run --sums-out "$RUNNER_TEMP/out/checked/SHA256SUMS")
-          [ "$DESKTOP" != true ] || args+=(--desktop "$RUNNER_TEMP/desktop")
+          [ "$DESKTOP" != true ] || args+=(--desktop "$RUNNER_TEMP/desktop" --notarised-dmg "$DMG_SHA")
           [ "$DESKTOP_LINUX" != true ] || args+=(--desktop-linux "$RUNNER_TEMP/desktop-linux")
           if [ "$PUBLISH" != true ] && gh release view "$VERSION" --repo "$DROPPEN_RELEASE_REPO" >/dev/null 2>&1; then
             echo "::notice::$DROPPEN_RELEASE_REPO has $VERSION already: this dry run checks the files only (--local-only)"
@@ -1510,7 +1633,7 @@ jobs:
           fi
           scripts/publish-release.sh "${args[@]}"
           [ "$DESKTOP" != true ] || cp "$RUNNER_TEMP/desktop/updater/latest.json" "$RUNNER_TEMP/out/checked/"
-          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/checked.tar" -C "$RUNNER_TEMP/out" checked
+          tar -cf "$RUNNER_TEMP/checked.tar" -C "$RUNNER_TEMP/out" checked
           echo "sha=$(shasum -a 256 "$RUNNER_TEMP/checked.tar" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1535,16 +1658,17 @@ jobs:
   # Attestations and the release, only when publishing, after the approved
   # `release` job and `verify`. No environment and no secret: the run's own
   # write token and OIDC token, which only this job gets. It runs this
-  # repository's scripts, gh, Apple's stapler and GitHub's attest action,
-  # on files handed over by sha256 (publish-release.sh --skip-manifest-check:
-  # verify checked latest.json; --sums-expected: the attested SHA256SUMS).
+  # repository's scripts, gh and GitHub's attest action, on files handed over
+  # by sha256 (publish-release.sh --skip-manifest-check: verify checked
+  # latest.json; --notarised-dmg: the DMG the release job's Mac accepted;
+  # --sums-expected: the attested SHA256SUMS).
   # With the Linux app, its nine files go up too, attested like every other.
   publish:
     needs: [meta, stage, release, verify, desktop-linux]
     if: >-
       ${{ !cancelled() && needs.meta.outputs.publish == 'true' && startsWith(github.ref, 'refs/tags/v')
       && needs.release.result == 'success' && needs.verify.result == 'success' }}
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
@@ -1656,6 +1780,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ALL_BUNDLE: ${{ steps.attest-all.outputs.bundle-path }}
           WEB_BUNDLE: ${{ steps.attest-web.outputs.bundle-path }}
+          DMG_SHA: ${{ needs.release.outputs.dmg_sha }}
         run: |
           set -euo pipefail
           rel=$RUNNER_TEMP/a/staged/release
@@ -1666,7 +1791,7 @@ jobs:
           # The release of the very tag this run is on, with the SHA256SUMS
           # attested above.
           args=("$VERSION" --server "$rel" --verify-tag --skip-manifest-check --sums-expected "$RUNNER_TEMP/attest/SHA256SUMS")
-          [ "$DESKTOP" != true ] || args+=(--desktop "$RUNNER_TEMP/desktop")
+          [ "$DESKTOP" != true ] || args+=(--desktop "$RUNNER_TEMP/desktop" --notarised-dmg "$DMG_SHA")
           [ "$DESKTOP_LINUX" != true ] || args+=(--desktop-linux "$RUNNER_TEMP/desktop-linux")
           scripts/publish-release.sh "${args[@]}"
           echo "Published: https://github.com/$DROPPEN_RELEASE_REPO/releases/tag/$VERSION" >> "$GITHUB_STEP_SUMMARY"

@@ -32,7 +32,18 @@ export const phoneJoinZhCN: Record<string, string> = {
   "Look at both codes first: the button works in a moment.": "先看看两边的码：按钮马上就能按。",
   "They match: add it": "一致，添加",
   "Your phone is in.": "手机已经进来了。",
-  "It opens Droppen by itself.": "它会自己打开 Droppen。",
+  "The phone is not answering.": "手机没有回应。",
+  "It may be locked or offline. Open the page on it again: it goes on by itself. Or show a new code.":
+    "它可能锁屏了，或者断了网。在手机上重新打开那个页面，它会自动继续。也可以换一个新的二维码。",
+  "The phone may have stopped waiting.": "手机可能已经不等了。",
+  "Look at your phone again. If it still shows this very code, add it. If it shows something else, choose “Not mine”. If it shows no code any more, show a new one here and scan it.":
+    "再看一眼你的手机。如果还显示着这串码，就添加它。如果显示的不一样，请选「不是我的」。如果已经没有码了，就在这里显示一个新的二维码，再扫一次。",
+  "Added. Waiting for your phone.": "已添加，正在等手机连上。",
+  "It opens Droppen by itself as soon as it is connected. If it is locked, unlock it.": "手机一连上，就会自己打开 Droppen。如果它锁屏了，请解锁。",
+  "Added, but your phone has not come in yet.": "已添加，但手机还没有进来。",
+  "Unlock it and keep its page open: it goes on by itself. If that page has stopped or is gone, remove the phone in my devices, then show a new code and scan it again.":
+    "请解锁手机，让那个页面开着，它会自动继续。如果那个页面已经停下或关掉了，请在「我的设备」里移除这部手机，再显示一个新的二维码，重新扫一次。",
+  "Go to my devices": "去「我的设备」",
   "Turning it away…": "正在拒绝它…",
   "Not finished yet. Don't close this page.": "还没完成，先别关这个页面。",
   "This device is offline. It tries again by itself as soon as it is back.": "这台设备断网了。一恢复就会自动再试一次。",
@@ -75,6 +86,8 @@ export const phoneJoinZhCN: Record<string, string> = {
   "It should show this code:": "它上面应该显示这个码：",
   "If it does, choose “They match: add it” there. If it shows a different code, choose “Not mine”.": "如果一样，在那边选「一致，添加」。如果显示的是别的码，选「不是我的」。",
   "Keep this page open. It goes on by itself.": "让这个页面开着，它会自动继续。",
+  "This phone is offline. Keep this page open: it goes on as soon as it is back.": "这部手机断网了。让这个页面开着，网络一恢复就会继续。",
+  "Droppen is not answering right now. Keep this page open: it goes on by itself.": "Droppen 暂时没有响应。让这个页面开着，它会自动继续。",
   "Nothing there any more? Show a new code on that device and scan it.": "那边什么都没有了？在那台设备上重新显示一个二维码，再扫一次。",
   "Opening Droppen…": "正在打开 Droppen…",
   "Scan the code again": "请重新扫二维码",
