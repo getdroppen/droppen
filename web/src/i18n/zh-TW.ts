@@ -444,8 +444,10 @@ export const zhTW: Record<string, string> = {
     "當工作階段完成一輪回覆或需要你輸入時，提醒這個瀏覽器。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "已被該網站封鎖 —— 請在瀏覽器的網站設定裡重新允許通知。",
-  "Unavailable here: push needs a service worker, which means a production build over https (or localhost).":
-    "此處不可用：推播依賴 service worker，需要透過 https（或 localhost）存取的正式建置。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
+    "在 iPhone 和 iPad 上，必須先把 Droppen 加入主畫面才能收通知。點「分享」，再點「加入主畫面」，從主畫面開啟 Droppen（可能需要重新登入），然後在這裡開啟。",
+  "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
+    "這裡無法使用。通知需要支援網頁推播的瀏覽器，並且網頁必須透過 https 或 localhost 開啟。",
   "phone notifications": "手機推播",
   "Lets a session interrupt you on purpose — when it is blocked on a decision, has found something you would want to stop for, or has finished. Delivered by Bark on iOS; the device key stays on the server and is never given to the agent.":
     "讓工作階段在真正需要時主動打擾你 —— 卡在需要你決策、發現了你會想立刻停下來看的問題，或者任務真的完成了。透過 iOS 上的 Bark 送達；裝置金鑰只留在伺服器端，永遠不會交給 agent。",

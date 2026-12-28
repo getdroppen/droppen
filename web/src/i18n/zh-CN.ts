@@ -444,8 +444,10 @@ export const zhCN: Record<string, string> = {
     "当会话完成一轮回复或需要你输入时，提醒这个浏览器。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "已被该站点屏蔽 —— 请在浏览器的网站设置里重新允许通知。",
-  "Unavailable here: push needs a service worker, which means a production build over https (or localhost).":
-    "此处不可用：推送依赖 service worker，需要通过 https（或 localhost）访问的生产构建。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
+    "在 iPhone 和 iPad 上，要先把 Droppen 加到主屏幕才能收通知。点「分享」，再点「添加到主屏幕」，从主屏幕打开 Droppen（可能要再登录一次），然后在这里打开。",
+  "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
+    "这里用不了。通知需要支持网页推送的浏览器，并且网页要用 https 或 localhost 打开。",
   "phone notifications": "手机推送",
   "Lets a session interrupt you on purpose — when it is blocked on a decision, has found something you would want to stop for, or has finished. Delivered by Bark on iOS; the device key stays on the server and is never given to the agent.":
     "让会话在真正需要时主动打扰你 —— 卡在需要你决策、发现了你会想立刻停下来看的问题，或者任务真的做完了。通过 iOS 上的 Bark 送达；设备密钥只留在服务端，永远不会交给 agent。",

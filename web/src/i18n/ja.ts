@@ -444,8 +444,10 @@ export const ja: Record<string, string> = {
     "セッションが応答を終えたとき、または入力を求めたときにこのブラウザへ通知します。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "このサイトではブロックされています。ブラウザのサイト設定で通知を再度許可してください。",
-  "Unavailable here: push needs a service worker, which means a production build over https (or localhost).":
-    "ここでは利用できません: プッシュには service worker が必要で、https（または localhost）で配信される本番ビルドが要ります。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
+    "iPhone や iPad で通知を受け取るには、Droppen をホーム画面に追加する必要があります。共有ボタンをタップして「ホーム画面に追加」を選び、ホーム画面から Droppen を開いて（再度ログインが必要になる場合があります）、ここをオンにしてください。",
+  "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
+    "ここでは利用できません。通知には、Web プッシュに対応したブラウザと、https または localhost で開いたページが必要です。",
   "phone notifications": "スマホ通知",
   "Lets a session interrupt you on purpose — when it is blocked on a decision, has found something you would want to stop for, or has finished. Delivered by Bark on iOS; the device key stays on the server and is never given to the agent.":
     "セッションが本当に必要なときだけ割り込めるようにします —— 判断を待って止まっているとき、すぐ確認したい問題を見つけたとき、作業が本当に終わったとき。iOS の Bark 経由で届きます。デバイスキーはサーバー側に留まり、エージェントには渡りません。",
