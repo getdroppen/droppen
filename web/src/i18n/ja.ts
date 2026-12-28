@@ -1255,7 +1255,7 @@ export const ja: Record<string, string> = {
   "reaching the hub…": "ハブに接続中…",
   "no hub": "ハブ不通",
   "tab limit": "タブ超過",
-  "Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.": "Droppen のページを開きすぎています。別のタブ（または他のデバイスの Droppen）を閉じると、自動で再接続します。",
+  "Too many Droppen pages are open. Close another tab and this page will reconnect on its own.": "Droppen のページを開きすぎています。別のタブを閉じると、自動で再接続します。",
   "no reply": "応答なし",
   "finding the device…": "デバイスを探しています…",
   "{{city}} relay…": "{{city}}の中継…",

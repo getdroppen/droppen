@@ -1250,7 +1250,7 @@ export const zhCN: Record<string, string> = {
   "reaching the hub…": "正在连接云端…",
   "no hub": "连不上云端",
   "tab limit": "页面开太多",
-  "Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.": "Droppen 开着的页面太多了。关掉一个别的标签页（或别的设备上的 Droppen），这里会自己接上。",
+  "Too many Droppen pages are open. Close another tab and this page will reconnect on its own.": "Droppen 开着的页面太多了。关掉一个别的标签页，这里会自己接上。",
   "no reply": "连不上设备",
   "finding the device…": "正在查找设备…",
   "{{city}} relay…": "正在连接{{city}}中继…",

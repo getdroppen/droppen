@@ -225,7 +225,7 @@ test("too_many_connections strings are translated in zh-CN, zh-TW, and ja withou
   assert.equal((ja as Record<string, string>)["tab limit"], "タブ超過");
   const keys = [
     "tab limit",
-    "Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.",
+    "Too many Droppen pages are open. Close another tab and this page will reconnect on its own.",
   ];
   for (const [lang, table] of Object.entries({ "zh-CN": zhCN, "zh-TW": zhTW, ja })) {
     for (const key of keys) {

@@ -4,8 +4,8 @@
  *
  * Existing connections stay open while new ones are refused, so this page
  * keeps retrying on its normal backoff and reconnects on its own once another
- * tab (or Droppen on another device) is closed. Never hardcodes a limit count:
- * the limit is configured on the hub and may be per-device or per-account.
+ * tab is closed. Never hardcodes a limit count: the limit is configured on the
+ * hub.
  */
 import { useTranslation } from "react-i18next";
 import { WarningIcon } from "@phosphor-icons/react";
@@ -26,7 +26,7 @@ export function TooManyConnectionsNotice({ onRetry }: { onRetry?: () => void }) 
       <span className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-2.5">
         <WarningIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-warn-fg" />
         <span className="min-w-0 flex-1 text-xs leading-5 text-fg">
-          {t("Too many Droppen pages are open. Close another tab (or Droppen on another device) and this page will reconnect on its own.")}
+          {t("Too many Droppen pages are open. Close another tab and this page will reconnect on its own.")}
         </span>
       </span>
       {onRetry && (
