@@ -27,8 +27,14 @@ interface CachedEntry extends EnrollCodeCacheKey {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+interface PendingCommit extends EnrollCodeCacheKey {
+  machine: string;
+  promise: Promise<void>;
+  onClear: Set<() => void>;
+}
+
 let active: CachedEntry | null = null;
-let pendingCommit: (EnrollCodeCacheKey & { machine: string; promise: Promise<void> }) | null = null;
+let pendingCommit: PendingCommit | null = null;
 
 function sameKey(a: EnrollCodeCacheKey, b: EnrollCodeCacheKey): boolean {
   return a.account === b.account && a.deviceId === b.deviceId && a.origin === b.origin;
@@ -49,7 +55,12 @@ export function zeroEnrollCode(code: EnrollCode): void {
 
 /** Drop and zero any cached enrollment code in memory. */
 export function clearCachedEnrollCode(): void {
+  const droppedCommit = pendingCommit;
   pendingCommit = null;
+  if (droppedCommit) {
+    for (const fn of droppedCommit.onClear) fn();
+    droppedCommit.onClear.clear();
+  }
   if (!active) return;
   const old = active;
   active = null;
@@ -60,17 +71,34 @@ export function clearCachedEnrollCode(): void {
 
 /** Remember an in-flight chain commit for `key` so an immediate return waits for its outcome instead of asking again. */
 export function trackEnrollCommit(key: EnrollCodeCacheKey, machine: string, promise: Promise<void>): void {
-  const entry = { account: key.account, deviceId: key.deviceId, origin: key.origin, machine, promise };
+  const entry: PendingCommit = { account: key.account, deviceId: key.deviceId, origin: key.origin, machine, promise, onClear: new Set() };
   pendingCommit = entry;
-  void promise.finally(() => {
+  const drop = () => {
     if (pendingCommit === entry) pendingCommit = null;
-  });
+  };
+  void promise.then(drop, drop);
 }
 
 /** Return the in-flight chain commit for `key`, or `null`. */
-export function getEnrollCommit(key: EnrollCodeCacheKey): { machine: string; promise: Promise<void> } | null {
+export function getEnrollCommit(
+  key: EnrollCodeCacheKey,
+): { machine: string; promise: Promise<void>; onClear: (fn: () => void) => () => void } | null {
   if (!pendingCommit || !sameKey(pendingCommit, key)) return null;
-  return { machine: pendingCommit.machine, promise: pendingCommit.promise };
+  const entry = pendingCommit;
+  return {
+    machine: entry.machine,
+    promise: entry.promise,
+    onClear: (fn) => {
+      if (pendingCommit !== entry) {
+        fn();
+        return () => undefined;
+      }
+      entry.onClear.add(fn);
+      return () => {
+        entry.onClear.delete(fn);
+      };
+    },
+  };
 }
 
 /**

@@ -26,7 +26,7 @@ const { HubApiError } = await import("../src/lib/hub/api.js");
 const { enrollProof, formatEnrollCode, generateDeviceKeys, generateEnrollCode, hex } = await import("../src/lib/e2e/index.js");
 const { AddMachine } = await import("../src/features/cloud/add-computer.js");
 const cacheMod = await import("../src/features/cloud/enroll-code-cache.js") as Record<string, unknown>;
-const { clearCachedEnrollCode, getCachedEnrollCode, rememberEnrollCode, zeroEnrollCode } = cacheMod as typeof import("../src/features/cloud/enroll-code-cache.js");
+const { clearCachedEnrollCode, getCachedEnrollCode, getEnrollCommit, rememberEnrollCode, trackEnrollCommit, zeroEnrollCode } = cacheMod as typeof import("../src/features/cloud/enroll-code-cache.js");
 const { LimitNote, limitText } = await import("../src/features/cloud/plan.js");
 const { signOut, wipeAccountHere } = await import("../src/features/cloud/sign-out.js");
 const { FakeKeysHub } = await import("./fake-keys-hub.js");
@@ -289,6 +289,22 @@ test("reused code already proved while away asks with ID verification hint and d
   await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
   await until(() => container.querySelector('[data-testid="plan-limit"]') !== null, "limit banner shown after reject");
   assert.ok(container.querySelector('[data-testid="enroll-discarded-note"]'), "discarded notice still shown on limit screen");
+
+  // Rejecting when issuing a fresh code fails with a general error still displays the discarded notice on the error screen.
+  await leave();
+  const errCase = await realHubAccount();
+  await mount(<AddMachine account={errCase.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "code shown before error reject");
+  await leave();
+  await errCase.prove(errCase.issued[0]!, "m-err-away");
+  await mount(<AddMachine account={errCase.account} link={fakeLink()} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm before error");
+  errCase.account.startTimedEnrollment = async () => {
+    throw new Error("hub temporarily unavailable");
+  };
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  await until(() => container.querySelector('[data-testid="enroll-new-code"]') !== null && container.querySelector('[data-testid="enroll-confirm-away-panel"]') === null, "error screen shown after reject");
+  assert.match(container.querySelector('[data-testid="enroll-discarded-note"]')?.textContent ?? "", /not added/i, "discarded notice shown on error screen after reject");
 });
 
 test("leaving while chain append is in flight waits for the in-flight commit on return instead of asking and lying", async () => {
@@ -365,12 +381,170 @@ test("rejecting when chain sync fails reports uncertainty rather than claiming t
   await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
   await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm shown");
 
-  account.sync = async () => {
-    throw new TypeError("network offline");
-  };
+  let releaseSync!: () => void;
+  account.sync = () =>
+    new Promise<number>((_resolve, reject) => {
+      releaseSync = () => reject(new TypeError("network offline"));
+    });
   await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  assert.equal(container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')?.disabled, true, "reject button disabled while syncing chain");
+  assert.equal(container.querySelector<HTMLButtonElement>('[data-testid="enroll-confirm-away"]')?.disabled, true, "confirm button disabled while syncing chain");
+  releaseSync();
   await until(() => container.querySelector('[data-testid="enroll-sync-uncertain"]') !== null, "uncertainty notice shown when sync fails");
   assert.equal(container.querySelector('[data-testid="enroll-discarded-note"]'), null, "never claims not added when sync failed");
+});
+
+test("hung in-flight commit and hung reject sync time out to the uncertain screen, and clearing the code stops waiting immediately", async () => {
+  // 1. Hung in-flight commit times out after waitMs to syncUncertain naming the device; clicking new code clears pendingCommit and issues a fresh code.
+  const c1 = await realHubAccount();
+  const link1 = fakeLink();
+  const AddWithWait = AddMachine as unknown as React.FC<{ account: CloudAccount; link: HubLink; origin: string; onDone: () => void; waitMs?: number }>;
+  await mount(<AddWithWait account={c1.account} link={link1} origin={ORIGIN} onDone={() => undefined} waitMs={150} />);
+  await until(() => shownCode() !== null, "first code shown");
+  let atChain = false;
+  c1.hub.gate = async (req: string) => {
+    if (req.startsWith("POST /v1/chain") && !atChain) {
+      atChain = true;
+      await new Promise(() => undefined);
+    }
+  };
+  await c1.prove(c1.issued[0]!, "m-hung-write");
+  await until(() => atChain, "chain write hung");
+  await leave();
+
+  await mount(<AddWithWait account={c1.account} link={link1} origin={ORIGIN} onDone={() => undefined} waitMs={150} />);
+  await until(() => container.querySelector('[data-testid="enroll-sync-uncertain"]') !== null, "timed out hung commit to uncertain view", 1_000);
+  assert.match(container.textContent ?? "", /m-hung-write/, "uncertain screen names the in-flight device ID");
+  assert.ok(container.querySelector('[data-testid="enroll-open-devices"]'), "uncertain screen offers My devices button");
+  const newCodeBtn = container.querySelector<HTMLButtonElement>('[data-testid="enroll-new-code"]');
+  assert.ok(newCodeBtn, "uncertain screen offers new code button");
+  await act(async () => newCodeBtn.click());
+  await until(() => shownCode() !== null && c1.issued.length === 2, "new code drops pendingCommit and starts fresh", 1_500);
+  assert.equal(getEnrollCommit({ account: c1.account.account, deviceId: c1.account.deviceId, origin: ORIGIN }), null, "pendingCommit cleared by new code");
+  await leave();
+  clearCachedEnrollCode();
+
+  // 2. Code expiring / cache clearing while the returned page is waiting stops the open page immediately without waiting for waitMs.
+  const c2 = await realHubAccount();
+  const link2 = fakeLink();
+  await mount(<AddWithWait account={c2.account} link={link2} origin={ORIGIN} onDone={() => undefined} waitMs={20_000} />);
+  await until(() => shownCode() !== null, "code shown for expiry-while-waiting");
+  let atChain2 = false;
+  c2.hub.gate = async (req: string) => {
+    if (req.startsWith("POST /v1/chain") && !atChain2) {
+      atChain2 = true;
+      await new Promise(() => undefined);
+    }
+  };
+  await c2.prove(c2.issued[0]!, "m-expiring-wait");
+  await until(() => atChain2, "second chain write hung");
+  await leave();
+  await mount(<AddWithWait account={c2.account} link={link2} origin={ORIGIN} onDone={() => undefined} waitMs={20_000} />);
+  await until(() => container.querySelector('[data-testid="enroll-code"]')?.getAttribute("data-state") === "adding", "returned page waiting on commit");
+  await act(async () => clearCachedEnrollCode());
+  await until(() => container.querySelector('[data-testid="enroll-sync-uncertain"]') !== null, "cache clear stopped waiting page immediately", 1_000);
+  await leave();
+  clearCachedEnrollCode();
+
+  // 3. Hung chain sync after clicking Not mine times out after waitMs to syncUncertain with both buttons enabled.
+  const c3 = await realHubAccount();
+  const link3 = fakeLink();
+  await mount(<AddWithWait account={c3.account} link={link3} origin={ORIGIN} onDone={() => undefined} waitMs={150} />);
+  await until(() => shownCode() !== null, "code shown for hung reject sync");
+  await leave();
+  await c3.prove(c3.issued[0]!, "m-hung-sync");
+  await mount(<AddWithWait account={c3.account} link={link3} origin={ORIGIN} onDone={() => undefined} waitMs={150} />);
+  await until(() => container.querySelector('[data-testid="enroll-confirm-away-panel"]') !== null, "away confirm shown");
+  c3.account.sync = () => new Promise<number>(() => undefined);
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="enroll-reject-away"]')!.click());
+  await until(() => container.querySelector('[data-testid="enroll-sync-uncertain"]') !== null, "hung reject sync timed out to uncertain view", 1_000);
+  assert.ok(container.querySelector('[data-testid="enroll-open-devices"]'));
+  assert.ok(container.querySelector('[data-testid="enroll-new-code"]'));
+});
+
+test("returning with a reused code syncs the chain first so a lost chain-append reply finishes key handover cleanly without an internal error", async () => {
+  const { hub, account, issued, prove } = await realHubAccount();
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "code shown");
+
+  // Hub commits the chain append, then drops the reply before the page hears back.
+  let dropOnce = true;
+  hub.afterAppend = async () => {
+    if (dropOnce) {
+      dropOnce = false;
+      throw new TypeError("Failed to fetch");
+    }
+  };
+  await prove(issued[0]!, "m-lost-reply");
+  await until(() => container.querySelector('[data-testid="enroll-new-code"]') !== null && container.querySelector('[data-testid="enroll-code"]') === null, "network error shown after lost reply");
+  assert.ok(hub.state?.machine("m-lost-reply"), "hub accepted the chain append");
+  assert.equal(account.chain?.machine("m-lost-reply"), undefined, "page local chain is still stale");
+
+  // Returning syncs the chain first and hands over the key instead of failing with an untranslated already-used chain error.
+  await leave();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => (container.textContent ?? "").includes("device added: m-lost-reply"), "finished key handover cleanly after syncing chain");
+  assert.doesNotMatch(container.textContent ?? "", /already used|chain would not take/i);
+  assert.ok(account.chain?.machine("m-lost-reply"), "local chain now includes m-lost-reply");
+});
+
+test("a late-finishing earlier round does not clear a newer round's cached code, and a rejecting tracked commit leaves no unhandled rejection", async () => {
+  // 1. Late key handover completion from round 1 must not drop round 2's cached code.
+  let call = 0;
+  let releaseFirstHandOver!: () => void;
+  const firstHandOverHeld = new Promise<void>((r) => { releaseFirstHandOver = r; });
+  let resolveFirstComplete!: (m: { id: string }) => void;
+  const { account, issued } = fakeAccount({
+    accountId: "a-late-handover",
+    completeEnrollment: (_code, signal) => {
+      if (++call === 1) return new Promise((r) => { resolveFirstComplete = r; });
+      return new Promise((_r, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
+    },
+    handOverMachineKey: async () => {
+      await firstHandOverHeld;
+      return { mkEpoch: 1, result: { via: "channel" } };
+    },
+  });
+  const link = fakeLink();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "first code shown");
+  const first = shownCode();
+  await act(async () => resolveFirstComplete({ id: "m-first" }));
+  await until(() => container.querySelector('[data-testid="enroll-code"]')?.getAttribute("data-state") === "key", "round 1 entered key step");
+
+  // Leave while round 1's key handover is still pending, return and get round 2's code.
+  await leave();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null && shownCode() !== first, "second code shown");
+  const second = shownCode();
+
+  // Round 1 finishes its handover while round 2 is active.
+  releaseFirstHandOver();
+  await act(async () => sleep(80));
+  const key = { account: account.account, deviceId: account.deviceId, origin: ORIGIN };
+  assert.ok(getCachedEnrollCode(key), "round 2's cached code survived round 1 completion");
+
+  await leave();
+  await mount(<AddMachine account={account} link={link} origin={ORIGIN} onDone={() => undefined} />);
+  await until(() => shownCode() !== null, "third visit shows code");
+  assert.equal(shownCode(), second, "returning still reuses round 2's code instead of issuing a third");
+  assert.equal(issued.length, 2, "only two codes issued");
+
+  // 2. trackEnrollCommit with a rejecting promise must not trigger an unhandledRejection.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (err: unknown) => { unhandled.push(err); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const rejecting = Promise.reject(new Error("commit failed"));
+    trackEnrollCommit(key, "m-fail", rejecting);
+    await rejecting.catch(() => undefined);
+    await sleep(30);
+    assert.equal(getEnrollCommit(key), null, "failed tracked commit cleared itself");
+    assert.equal(unhandled.length, 0, "no unhandled rejection from trackEnrollCommit");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("enrollment safety invariants: abort after confirmation prevents commit, key mismatch is not treated as already added, and appendWaitingFor respects abort signal", async () => {
@@ -559,6 +733,12 @@ test("cached code is dropped and zeroed on expiry timer, device mismatch, accoun
   zeroEnrollCode(scratch);
   assert.ok(scratch.secret.every((b) => b === 0), "secret bytes zeroed");
   assert.ok(scratch.accountFingerprint.every((b) => b === 0), "accountFingerprint bytes zeroed");
+
+  // clearCachedEnrollCode clears any tracked in-flight commit as well.
+  trackEnrollCommit(key, "m-tracked", new Promise(() => undefined));
+  assert.equal(getEnrollCommit(key)?.machine, "m-tracked");
+  clearCachedEnrollCode();
+  assert.equal(getEnrollCommit(key), null, "clearCachedEnrollCode drops pendingCommit");
 
   // Device mismatch evicts immediately.
   rememberEnrollCode(key, code, Date.now() + 60_000);

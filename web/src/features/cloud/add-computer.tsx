@@ -86,13 +86,29 @@ export function codeTimeLeft(deadline: number, now: number): number {
   return Math.max(0, deadline - now);
 }
 
-/**
- * The enrollment-code way: a code for `agent enroll`, the agent's proof
- * checked, the computer added (v2's `addMachine` — or, on a chain upgraded to
- * v3, `addDevice3{host}`), and its first key handed over. The code is good
- * for {@link ENROLL_CODE_MS}, counted down on screen; once it runs out, a new
- * one is a click away (a new round: everything starts again).
- */
+/** How long the page waits for an earlier in-flight chain write or chain sync before offering an exit. */
+export const ENROLL_WAIT_MS = 20_000;
+
+function bounded(promise: Promise<unknown> | undefined, ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (!promise) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(ok);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(false), ms);
+    (timer as { unref?: () => void }).unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void promise.then(() => finish(true), () => finish(false));
+  });
+}
+
 function DiscardedNotice({ reason }: { reason: DiscardedReason }) {
   const { t } = useTranslation();
   if (reason === "none") return null;
@@ -107,7 +123,14 @@ function DiscardedNotice({ reason }: { reason: DiscardedReason }) {
   );
 }
 
-export function AddMachine(props: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void }) {
+/**
+ * The enrollment-code way: a code for `agent enroll`, the agent's proof
+ * checked, the computer added (v2's `addMachine` — or, on a chain upgraded to
+ * v3, `addDevice3{host}`), and its first key handed over. The code is good
+ * for {@link ENROLL_CODE_MS}, counted down on screen; once it runs out, a new
+ * one is a click away (a new round: everything starts again).
+ */
+export function AddMachine(props: { account: CloudAccount; link: HubLink; origin: string; onDone: () => void; waitMs?: number }) {
   const [round, setRound] = useState(0);
   const [discardedReason, setDiscardedReason] = useState<DiscardedReason>("none");
   const onNewCode = useCallback((reason: DiscardedReason = "none") => {
@@ -125,6 +148,7 @@ function AddMachineRound({
   onDone,
   onNewCode,
   discardedReason,
+  waitMs = ENROLL_WAIT_MS,
 }: {
   account: CloudAccount;
   link: HubLink;
@@ -132,6 +156,7 @@ function AddMachineRound({
   onDone: () => void;
   onNewCode: (reason?: DiscardedReason) => void;
   discardedReason: DiscardedReason;
+  waitMs?: number;
 }) {
   const { t } = useTranslation();
   const [state, setState] = useState<AddState>({ kind: "starting" });
@@ -140,7 +165,7 @@ function AddMachineRound({
   const hubUrl = agentHub(origin);
   useEffect(() => {
     const abort = new AbortController();
-    let unmounted = false;
+    const mount = new AbortController();
     const cacheKey = { account: account.account, deviceId: account.deviceId, origin };
     void (async () => {
       const store = me;
@@ -166,17 +191,36 @@ function AddMachineRound({
         const inflight = cached ? getEnrollCommit(cacheKey) : null;
         if (cached && inflight) {
           setState({ kind: "adding", code: cached.code });
+          let late = false;
+          const remaining = Math.min(waitMs, Math.max(0, cached.deadline - Date.now()));
           await new Promise<void>((resolve) => {
             if (abort.signal.aborted) return resolve();
+            let settled = false;
+            let offClear: () => void = () => undefined;
             const done = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              offClear();
               abort.signal.removeEventListener("abort", done);
               resolve();
             };
+            const expire = () => {
+              late = true;
+              done();
+            };
+            const timer = setTimeout(expire, remaining);
+            (timer as { unref?: () => void }).unref?.();
+            offClear = inflight.onClear(expire);
             abort.signal.addEventListener("abort", done, { once: true });
             void inflight.promise.then(done, done);
           });
           if (abort.signal.aborted) return;
+          if (late) return setState({ kind: "syncUncertain", machine: inflight.machine });
         }
+        // Sync the chain before reusing a code so a device whose earlier append reply was lost is recognized and handed its key.
+        if (cached) await bounded(account.sync?.(), waitMs, abort.signal);
+        if (abort.signal.aborted) return;
         const added = await addHostByCode(account, {
           // Read again as it is signed: on a v3 chain the hub must take v3 entries (it gates a new host).
           writable: () => chainV3Writable(store?.view),
@@ -223,13 +267,8 @@ function AddMachineRound({
                       onReject: handleReject,
                     });
                     void (async () => {
-                      let synced = true;
-                      try {
-                        await account.sync?.();
-                      } catch {
-                        synced = false;
-                      }
-                      if (unmounted) return;
+                      const synced = await bounded(account.sync?.(), waitMs, mount.signal);
+                      if (mount.signal.aborted) return;
                       if (account.chain?.machine(machine.id)) {
                         return setState({ kind: "alreadyAdded", machine: machine.id });
                       }
@@ -257,15 +296,15 @@ function AddMachineRound({
             if (!abort.signal.aborted) setState({ kind: "waiting", code, deadline });
           },
           onStep: (step) => {
-            if (step === "key") clearCachedEnrollCode();
+            if (step === "key" && !abort.signal.aborted) clearCachedEnrollCode();
             if (!abort.signal.aborted && step === "key") {
               setState((state) => (state.kind === "waiting" || state.kind === "adding" ? { kind: "key", code: state.code } : state));
             }
           },
           signal: abort.signal,
         });
-        clearCachedEnrollCode();
         if (abort.signal.aborted) return;
+        clearCachedEnrollCode();
         setState({ kind: "done", machine: added.machine, via: added.result, first: before === 0 });
         // Its usage and copy from now on.
         me?.soon();
@@ -289,10 +328,10 @@ function AddMachineRound({
       }
     })();
     return () => {
-      unmounted = true;
+      mount.abort();
       abort.abort();
     };
-  }, [account, link, me, onNewCode, origin]);
+  }, [account, link, me, onNewCode, origin, waitMs]);
 
   const pad = "px-6 py-5 max-md:px-4";
   if (state.kind === "starting") return <div className={pad}><CircleNotchIcon className="size-4 animate-spin text-faint" /></div>;
