@@ -7,7 +7,7 @@ import type { CloudAccount } from "@/lib/hub/account";
 import { tellOtherPages } from "@/lib/hub/account/life";
 import { CODE_PAIRING_WINDOW_MS } from "@/lib/hub/api";
 import { appHost } from "@/lib/hub/hosts";
-import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type ResponderState } from "@/lib/hub/pairing";
+import { DELIVERY_TIMEOUT_MS, type PairingCause, PairingResponder, type PairingTrouble, type ResponderState } from "@/lib/hub/pairing";
 import { watchSignInElsewhere } from "@/lib/hub/sign-in-elsewhere";
 import { meStore } from "@/lib/hub/me";
 import { atLimit, DEVICES_KEY, type LimitHit } from "@/lib/hub/plan";
@@ -79,9 +79,10 @@ export function pairingActions(cause: PairingCause, opts: { again: boolean; code
 }
 
 /** A responder for this mount (a remount — a new attempt — makes a new one: a new secret, a new code). */
-function useResponder(account: CloudAccount, startMode: Mode): { responder: PairingResponder | null; state: ResponderState } {
+function useResponder(account: CloudAccount, startMode: Mode): { responder: PairingResponder | null; state: ResponderState; trouble: PairingTrouble | null } {
   const [responder, setResponder] = useState<PairingResponder | null>(null);
   const [state, setState] = useState<ResponderState>({ kind: "idle" });
+  const [trouble, setTrouble] = useState<PairingTrouble | null>(null);
   const first = useRef(startMode);
   useEffect(() => {
     // Pairing mail is this screen's while it waits.
@@ -112,16 +113,18 @@ function useResponder(account: CloudAccount, startMode: Mode): { responder: Pair
         : undefined,
     });
     const off = r.onState(setState);
+    const offTrouble = r.onTrouble(setTrouble);
     setResponder(r);
     // Opening on the code (back from signing in again): the code is opened once it is chosen, below.
     if (first.current !== "code") void r.startOffer();
     return () => {
       off();
+      offTrouble();
       r.stop();
       account.pairing = false;
     };
   }, [account]);
-  return { responder, state };
+  return { responder, state, trouble };
 }
 
 /** How often the new device reads `/v1/me` while it waits: the account's device count, and when it registered. */
@@ -240,7 +243,7 @@ function PairingAttempt({
   onRestart: (mode: Mode) => void;
 }) {
   const { t } = useTranslation();
-  const { responder, state } = useResponder(account, startMode);
+  const { responder, state, trouble } = useResponder(account, startMode);
   const [mode, setMode] = useState<Mode>(startMode);
   // The code window: a device that is not a current admin of the chain (a new one; chain v3, one that does not manage the account).
   const windowApplies = !again || !account.isAdmin;
@@ -318,7 +321,7 @@ function PairingAttempt({
       return (
         <p className="flex items-center gap-2 text-2xs text-faint">
           <CircleNotchIcon className="size-3 animate-spin" />
-          {t("keys received; checking the account's device chain…")}
+          {trouble ? <Away trouble={trouble} /> : t("keys received; checking the account's device chain…")}
         </p>
       );
     }
@@ -341,7 +344,7 @@ function PairingAttempt({
       if (codeOpen) {
         // (`now` may lag the code's opening by up to a second: never more than its whole life.)
         const codeLeftMs = state.kind === "code" ? Math.min(state.expiresMs - now, DELIVERY_TIMEOUT_MS) : null;
-        return <CodeShown state={state} again={listed} codeLeftMs={codeLeftMs} windowLeftMs={windowLeftMs} onRestart={() => onRestart("code")} />;
+        return <CodeShown state={state} trouble={trouble} again={listed} codeLeftMs={codeLeftMs} windowLeftMs={windowLeftMs} onRestart={() => onRestart("code")} />;
       }
       // Shut before a code was opened: said up front, never asked of the hub.
       if (codeClosed && !holdsCode && !noCodeHere) return <PairingStopped cause="windowClosed" actions={pairingActions("windowClosed", { again: listed, codePath: true, codeClosed })} again={listed} windowLeftMs={null} onAction={(a) => act(a, false)} />;
@@ -363,7 +366,7 @@ function PairingAttempt({
           </p>
           <p className="flex items-center gap-2 text-2xs text-faint">
             <CircleNotchIcon className="size-3 animate-spin" />
-            {t("waiting for the other device…")}
+            {trouble ? <Away trouble={trouble} /> : t("waiting for the other device…")}
           </p>
         </div>
       );
@@ -438,6 +441,16 @@ function PairingAttempt({
   );
 }
 
+/** Why nothing is heard for now, in place of what it waits for: what is on the screen still works, and it goes on by itself. */
+function Away({ trouble }: { trouble: PairingTrouble }) {
+  const { t } = useTranslation();
+  return (
+    <span role="status" data-testid="pairing-away" data-signal="warn" className="text-warn-fg">
+      {trouble === "offline" ? t("This device is offline. It goes on as soon as it is back.") : t("Droppen is not answering right now. Keep this page open: it goes on by itself.")}
+    </span>
+  );
+}
+
 /**
  * The code on screen, for the other device to type: how long it has left
  * (it lapses at the hub ten minutes after it opened, used or not), and —
@@ -446,12 +459,15 @@ function PairingAttempt({
  */
 export function CodeShown({
   state,
+  trouble = null,
   again,
   codeLeftMs,
   windowLeftMs,
   onRestart,
 }: {
   state: Extract<ResponderState, { kind: "code" | "answered" }>;
+  /** The hub is not reached for now. */
+  trouble?: PairingTrouble | null;
   again: boolean;
   /** Until the code lapses (`null`: typed already). */
   codeLeftMs: number | null;
@@ -478,6 +494,11 @@ export function CodeShown({
           ? t("code entered on the other device; waiting for it to confirm…")
           : t("waiting for the code to be entered: {{time}} left, once", { time: formatCountdown(codeLeftMs ?? 0) })}
       </p>
+      {trouble && (
+        <p className="text-2xs leading-4">
+          <Away trouble={trouble} />
+        </p>
+      )}
       {lastCode && (
         <p data-testid="pairing-window-left" className="text-2xs leading-4 text-warn-fg">
           {windowLeftMs > 0

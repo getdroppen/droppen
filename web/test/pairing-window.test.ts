@@ -157,7 +157,7 @@ test("an answer that says nothing of the device itself turns nobody away: not a 
   assert.equal(b.refusal, "deleted");
 });
 
-test("a moment offline is waited through; offline for longer stops the pairing as `offline`", async () => {
+test("offline, for a moment or for longer: waited through, said once it is more than a moment, and gone on from", async () => {
   const { b } = await twoDevices();
   let clock = Date.now();
   const r = responderFor(b, () => clock);
@@ -170,14 +170,15 @@ test("a moment offline is waited through; offline for longer stops the pairing a
   };
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(r.state.kind, "offer", "still waiting, its QR code still good");
-  down = false;
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  down = true;
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  clock += 61_000;
+  assert.equal(r.trouble, "offline");
+  clock += 30 * 60_000;
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(r.state.kind, "failed");
-  assert.equal((r.state as { cause: string }).cause, "offline");
+  assert.equal(r.state.kind, "offer", "and after half an hour");
+  down = false;
+  const end = Date.now() + 8_000;
+  while (r.trouble !== null && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(r.trouble, null);
+  assert.equal(r.state.kind, "offer");
 });
 
 test("sign in again: the next sign-in registers this browser afresh — same keys, a window open again — and only then leaves the old id", async () => {

@@ -116,18 +116,22 @@ export function PhoneJoin({ account, link, start = false, onCode, onDevices, onD
   off.current = onCode;
   useEffect(() => {
     const made = new JoinOffer({ account, link, me, guard: me?.joins });
+    /** A phone came in by it: what offers this has done its work. */
+    const joined = () => dismissHint("phone-join", account.account);
     setOffer(made);
     setState(made.state);
     const stop = made.onState((next) => {
       setState(next);
       if (next.kind === "making") asked.current = true;
       if (next.kind === "off") off.current("off");
-      if (next.kind === "added") dismissHint("phone-join", account.account);
+      if (next.kind === "added" && next.phone === "in") joined();
     });
     // Not in the effect itself: one undone at once (a strict render) makes no code. One made anew (the account's answers came in) makes its own.
     const timer = asked.current ? setTimeout(() => void made.start(), 0) : null;
     return () => {
       if (timer) clearTimeout(timer);
+      // Left just after "they match": as good as in, unless it was said that it is not.
+      if (made.state.kind === "added" && made.state.phone === "coming") joined();
       stop();
       made.close();
     };
@@ -189,6 +193,9 @@ export const LOOK_FIRST_MS = 1_000;
 
 type Say = { title: string; tone?: "ok" | "danger" | "warn"; alert?: boolean };
 
+/** Whether the phone is said not to answer: not while this device is offline itself, and would not know. */
+const silent = (state: JoinOfferState): boolean => state.kind === "scanned" && state.gone && !state.offline;
+
 /** Each state as it reads: its heading, and whether it is one to interrupt for. */
 function useSaid(state: JoinOfferState): Say {
   const { t } = useTranslation();
@@ -202,12 +209,18 @@ function useSaid(state: JoinOfferState): Say {
     case "waiting":
       return { title: isPhone() ? t("Scan this with the other phone's camera") : t("Scan this with your phone's camera") };
     case "scanned":
-      return { title: t("A phone scanned the code") };
+      return silent(state) ? { title: t("The phone is not answering."), tone: "warn" } : { title: t("A phone scanned the code") };
     case "confirm":
     case "adding":
-      return { title: t("A phone wants to join. Does it show this code?"), alert: true };
+      return state.kind === "confirm" && state.left
+        ? { title: t("The phone may have stopped waiting."), tone: "warn", alert: true }
+        : { title: t("A phone wants to join. Does it show this code?"), alert: true };
     case "added":
-      return { title: t("Your phone is in."), tone: "ok" };
+      return state.phone === "in"
+        ? { title: t("Your phone is in."), tone: "ok" }
+        : state.phone === "late"
+          ? { title: t("Added, but your phone has not come in yet."), tone: "warn", alert: true }
+          : { title: t("Added. Waiting for your phone.") };
     case "rejecting":
       return state.offline ? { title: t("Not finished yet. Don't close this page."), tone: "warn", alert: true } : { title: t("Turning it away…") };
     case "rejectFailed":
@@ -265,6 +278,12 @@ export function PhoneJoinCard({
       {t("Show a new code")}
     </button>
   );
+  /** The same, beside something else to do. */
+  const orAnother = (
+    <button type="button" data-testid="phone-join-again" className={cn(secondary, "max-md:h-11")} onClick={() => void offer.start()}>
+      {t("Show a new code")}
+    </button>
+  );
   const notMine = (
     <button type="button" data-testid="phone-join-not-mine" className={cn(secondary, "max-md:h-11")} disabled={state.kind === "adding"} onClick={() => void offer.reject()}>
       {t("Not mine")}
@@ -280,6 +299,7 @@ export function PhoneJoinCard({
       ref={card}
       data-testid="phone-join"
       data-state={state.kind}
+      data-phone={state.kind === "added" ? state.phone : undefined}
       data-signal={said.tone}
       className={cn(
         "flex flex-col gap-3 rounded-md border border-border p-4",
@@ -293,32 +313,41 @@ export function PhoneJoinCard({
       <div role="status" className="sr-only">{said.alert ? "" : said.title}</div>
       <div role="alert" className="sr-only">{said.alert ? said.title : ""}</div>
       <h3 ref={heading} tabIndex={-1} className="flex items-center gap-2 text-sm leading-5 font-semibold text-fg outline-none">
-        {(state.kind === "making" || state.kind === "scanned" || state.kind === "rejecting") && <CircleNotchIcon aria-hidden="true" className="size-4 shrink-0 animate-spin text-faint" />}
-        {state.kind === "added" && <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-ok" />}
+        {(state.kind === "making" || (state.kind === "scanned" && !silent(state)) || state.kind === "rejecting" || (state.kind === "added" && state.phone === "coming")) && <CircleNotchIcon aria-hidden="true" className="size-4 shrink-0 animate-spin text-faint" />}
+        {state.kind === "added" && state.phone === "in" && <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-ok" />}
         {said.title}
       </h3>
       {state.kind === "prove" && <Prove account={account} error={state.error} onProof={(proof) => offer.start(proof)} onCancel={onDone} />}
       {state.kind === "waiting" && <Waiting state={state} onCode={onCode} onCancel={onDone} />}
       {state.kind === "scanned" && (
         <>
-          <Text>{state.offline ? t("This device is offline. It goes on as soon as it is back.") : t("Getting its check code…")}</Text>
-          {state.slow && <Text>{t("This is taking long. Keep the page open on the phone, or show a new code.")}</Text>}
+          <Text>
+            {state.offline
+              ? t("This device is offline. It goes on as soon as it is back.")
+              : state.gone
+                ? t("It may be locked or offline. Open the page on it again: it goes on by itself. Or show a new code.")
+                : t("Getting its check code…")}
+          </Text>
+          {state.slow && !state.gone && <Text>{t("This is taking long. Keep the page open on the phone, or show a new code.")}</Text>}
           <Row>
             {notMine}
-            {state.slow && (
-              <button type="button" data-testid="phone-join-again" className={cn(secondary, "max-md:h-11")} onClick={() => void offer.start()}>
-                {t("Show a new code")}
-              </button>
-            )}
+            {state.slow && orAnother}
           </Row>
         </>
       )}
-      {(state.kind === "confirm" || state.kind === "adding") && <Compare state={state} offer={offer} notMine={notMine} onDevices={onDevices} />}
+      {(state.kind === "confirm" || state.kind === "adding") && <Compare state={state} offer={offer} notMine={notMine} another={orAnother} onDevices={onDevices} />}
       {state.kind === "added" && (
         <>
-          <Text>{t("It opens Droppen by itself.")}</Text>
-          <RetireReplaced account={account} link={link} added={state.device} />
+          {state.phone === "coming" && <Text>{t("It opens Droppen by itself as soon as it is connected. If it is locked, unlock it.")}</Text>}
+          {state.phone === "late" && <Text>{t("Unlock it and keep its page open: it goes on by itself. If that page has stopped or is gone, remove the phone in my devices, then show a new code and scan it again.")}</Text>}
+          {/* The one it takes the place of may be all the phone has until it is in. */}
+          {state.phone === "in" && <RetireReplaced account={account} link={link} added={state.device} />}
           <Row>
+            {state.phone === "late" && (
+              <button type="button" data-testid="phone-join-remove" className={cn(secondary, "max-md:h-11")} onClick={onDevices}>
+                {t("Go to my devices")}
+              </button>
+            )}
             <button type="button" data-testid="phone-join-done" className={cn(secondary, "max-md:h-11")} onClick={onDone}>
               {t("done")}
             </button>
@@ -432,25 +461,37 @@ function Compare({
   state,
   offer,
   notMine,
+  another,
   onDevices,
 }: {
   state: Extract<JoinOfferState, { kind: "confirm" | "adding" }>;
   offer: Pick<JoinOffer, "add">;
   notMine: ReactNode;
+  another: ReactNode;
   onDevices: () => void;
 }) {
   const { t } = useTranslation();
   const why = useId();
   const [looked, setLooked] = useState(false);
+  const left = state.kind === "confirm" && state.left;
+  // And as it is said to look again: the second half of a double click is no answer to that.
   useEffect(() => {
+    setLooked(false);
     const timer = setTimeout(() => setLooked(true), LOOK_FIRST_MS);
     return () => clearTimeout(timer);
-  }, []);
+  }, [left]);
   const adding = state.kind === "adding";
   return (
     <>
       <CheckCode value={state.fingerprint} />
-      <Text>{t("Compare all of it. If your phone shows something else, or nothing, choose “Not mine”.")}</Text>
+      {left ? (
+        <>
+          <Text>{t("Look at your phone again. If it still shows this very code, add it. If it shows something else, choose “Not mine”. If it shows no code any more, show a new one here and scan it.")}</Text>
+          <div className="flex max-md:flex-col">{another}</div>
+        </>
+      ) : (
+        <Text>{t("Compare all of it. If your phone shows something else, or nothing, choose “Not mine”.")}</Text>
+      )}
       {state.kind === "confirm" && state.limit && <LimitNote hit={state.limit} action={{ label: t("devices"), onClick: onDevices }} />}
       {state.kind === "confirm" && state.error != null && <ErrorLine message={errorText(state.error)} />}
       <div className="flex items-center justify-between gap-6 max-md:flex-col-reverse max-md:items-stretch">

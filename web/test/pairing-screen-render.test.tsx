@@ -158,6 +158,19 @@ test("the code's countdown, and — when the window shuts first — that a new c
   assert.ok(typed.includes("另一台设备已输入数字码，等待它确认…"));
 });
 
+test("away from the hub: said beside the code, which stays with its time left, and nothing is to be clicked", async () => {
+  const code = { kind: "code" as const, code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 };
+  const away = (lng: "en" | "zh-CN", trouble: "offline" | "unavailable" | "rate") => draw(<CodeShown state={code} trouble={trouble} again={false} codeLeftMs={7 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, lng);
+  const en = await away("en", "offline");
+  assert.ok(text(en).includes("1234 5678"));
+  assert.ok(text(en).includes("7:00 left, once"));
+  assert.match(en, /role="status"[^>]*data-testid="pairing-away"[^>]*>This device is offline\. It goes on as soon as it is back\.</);
+  assert.doesNotMatch(en, /<button/);
+  assert.ok(text(await away("zh-CN", "offline")).includes("这台设备断网了。一恢复就会继续。"));
+  for (const trouble of ["unavailable", "rate"] as const) assert.ok(text(await away("en", trouble)).includes("Droppen is not answering right now. Keep this page open: it goes on by itself."));
+  assert.doesNotMatch(await draw(<CodeShown state={code} again={false} codeLeftMs={MIN} windowLeftMs={null} onRestart={noop} />, "en"), /pairing-away/);
+});
+
 // ------------------------------------------------------------ mounted
 
 /** A browser outside the chain, as the screen uses one: `/v1/me` lists it registered `registeredAgoMs` ago (`null`: not listed). */
@@ -299,6 +312,32 @@ test("neither another browser or phone nor the words: what that means, folded, f
     assert.ok(!again.shown().includes(title), "in the account already");
   } finally {
     again.root.unmount();
+  }
+});
+
+test("the hub out of reach with a code, or the QR code, on the screen: said there, what is shown stays, and it goes by as the hub answers", async () => {
+  for (const tab of ["code", "qr"] as const) {
+    sessionStorage.setItem(PAIRING_RESUME_KEY, tab);
+    const { account, calls } = browser({ registeredAgoMs: 2 * MIN });
+    let down = true;
+    (account.api as unknown as { mailbox: () => Promise<never[]> }).mailbox = async () => {
+      if (down) throw new TypeError("Failed to fetch");
+      return [];
+    };
+    const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} onSignInAgain={noop} />);
+    const still = tab === "code" ? "waiting for the code to be entered" : "scan this code";
+    try {
+      await waitFor(() => m.shown().includes("This device is offline. It goes on as soon as it is back."), 8_000);
+      assert.ok(m.shown().includes(still), m.shown());
+      assert.ok(!m.shown().includes("start again"));
+      down = false;
+      await waitFor(() => !m.shown().includes("This device is offline."), 8_000);
+      assert.ok(m.shown().includes(still), m.shown());
+      assert.equal(calls.openPairing, tab === "code" ? 1 : 0, "the same code all along");
+      assert.deepEqual(m.errors, []);
+    } finally {
+      m.root.unmount();
+    }
   }
 });
 

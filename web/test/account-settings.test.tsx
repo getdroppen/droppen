@@ -33,6 +33,7 @@ import { PasskeyJoin, PendingPasskeyBanner } from "../src/features/cloud/passkey
 import { PasskeyPendingScreen } from "../src/features/cloud/pairing-screen.js";
 import { SignInChangeList, signInChangeText } from "../src/features/cloud/plan.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
+import { phoneJoinJa, phoneJoinZhCN, phoneJoinZhTW } from "../src/i18n/phone-join.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
@@ -598,9 +599,9 @@ test("every string the page and the passkey join use is translated into zh-CN, z
   for (const m of account.slice(start, account.indexOf("Keep the `UK` epochs a pairing delivered", start)).matchAll(/AccountError\(\s*"[a-zA-Z]+",\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
   assert.ok(keys.size > 60, String(keys.size));
   for (const [name, table] of [
-    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...emailSignInZhCN, ...signOutZhCN, ...zhCN }],
-    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...emailSignInZhTW, ...signOutZhTW, ...zhTW }],
-    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...emailSignInJa, ...signOutJa, ...ja }],
+    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...emailSignInZhCN, ...signOutZhCN, ...phoneJoinZhCN, ...zhCN }],
+    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...emailSignInZhTW, ...signOutZhTW, ...phoneJoinZhTW, ...zhTW }],
+    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...emailSignInJa, ...signOutJa, ...phoneJoinJa, ...ja }],
   ] as const) {
     const missing = [...keys].filter((k) => !(k in table));
     assert.deepEqual(missing, [], `${name} lacks these`);
