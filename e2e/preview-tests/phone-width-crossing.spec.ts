@@ -270,9 +270,9 @@ test("a transcript read halfway up is in the same place once the phone is turned
     await page.mouse.wheel(0, -500);
     await page.waitForTimeout(60);
   }
+  await expect.poll(async () => (await reading(page)).left, { message: "scrolled up into the transcript" }).toBeGreaterThan(1_000);
   await page.waitForTimeout(400);
   const was = await reading(page);
-  expect(was.left).toBeGreaterThan(1_000);
   await page.setViewportSize(LYING);
   await page.waitForTimeout(500);
   expect((await reading(page)).left, "not thrown to either end").toBeGreaterThan(1_000);
