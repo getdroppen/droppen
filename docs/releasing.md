@@ -131,7 +131,7 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    gh run watch <run-id> --exit-status
    ```
 
-   That is one Mac for about 20 minutes; `-f check=web-reproducible`,
+   That is one Mac for about a quarter of an hour; `-f check=web-reproducible`,
    `install-launchd` or `fs-guard` runs one of them.
 
    Hosted macOS runners are scarce: a job left waiting for one for about 15
@@ -159,10 +159,10 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```sh
    gh workflow run release.yml --ref vX.Y.Z -f dry_run=false
    ```
-4. **Nothing more to do.** The build jobs run (about 40 minutes). Once they,
-   the smoke tests and the checks on macOS have passed, the `release` job
-   starts by itself. To stop a release that should not go out, cancel the run
-   before then.
+4. **Nothing more to do.** The build jobs run (about half an hour, if Macs
+   are to be had). Once they, the smoke tests and the checks on macOS have
+   passed, the `release` job starts by itself. To stop a release that should
+   not go out, cancel the run before then.
 5. It signs and notarises the app (Apple usually takes a few minutes), makes
    the updater's files, checks the release, attests every file and
    publishes: a draft with every file, `latest.json` last, checked, then
@@ -172,12 +172,14 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
 
 **When it fails.** Before publishing nothing is written: fix the cause and
 *Re-run failed jobs* (or, for a fix in the source, a new version). A red
-`mac-checks` means that a check failed on macOS: the red step in `mac-build
-(aarch64)` says which, and what it was doing. Re-run the failed jobs only for
-a fault of the network or the runner: that takes one Mac and runs again only
-the checks that did not pass, on the same source and artifacts; nothing is
-built again. A `mac-build` or `mac-checks` that was cancelled without a single
-step got no Mac, and has checked nothing.
+`mac-checks` means that a check failed on macOS, and names it. What the check
+was doing is in its own error, among the run's annotations and at the end of
+its step in `mac-build (aarch64)`; that step and that job show green, so that
+the artifacts are kept. Re-run the failed jobs only for a fault of the network
+or the runner: that takes one Mac and runs again only the checks that did not
+pass, on the same source and artifacts; nothing is built again. A `mac-build`
+or `mac-checks` that was cancelled without a single step got no Mac, and has
+checked nothing.
 
 If publishing failed after the draft was created, the draft stays (invisible):
 look at it, delete it (`gh release delete vX.Y.Z --repo getdroppen/droppen`;
