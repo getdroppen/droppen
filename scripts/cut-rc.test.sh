@@ -15,11 +15,17 @@ fail() { FAILED=$((FAILED + 1)); echo "FAIL: $*" >&2; }
 N=0
 
 # The fake gh: `api --paginate <url> --jq <filter>` runs jq with the filter
-# against $FAKE_JSON, with $FAKE_REPO and $FAKE_SHA in the environment the
+# against $FAKE_JSON (for a pull request's files, against $FAKE_FILES, or fails
+# when that is empty), with $FAKE_REPO and $FAKE_SHA in the environment the
 # filter reads (env.REPO, env.SHA); every call is logged to $FAKE_LOG.
 cat > "$TMP/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
+if [ "$1" = api ] && [ "$2" = --paginate ] && [[ $3 == */pulls/*/files\?* ]]; then
+  [ -n "$FAKE_FILES" ] || { echo "HTTP 502" >&2; exit 1; }
+  jq -r "$5" <<< "$FAKE_FILES"
+  exit 0
+fi
 if [ "$1" = api ] && [ "$2" = --paginate ]; then
   REPO=$FAKE_REPO SHA=$FAKE_SHA jq -r "$5" "$FAKE_JSON"
   exit 0
@@ -82,7 +88,7 @@ run() { # expected exit, description, fixture json, version, [tag state: gone|pr
   OUT=$TMP/out-$PASSED-$FAILED
   : > "$LOG"
   env PATH="$TMP:$PATH" GITHUB_REPOSITORY=getdroppen/droppen FAKE_LOG="$LOG" \
-    FAKE_JSON="$TMP/pulls.json" FAKE_REPO=getdroppen/droppen FAKE_SHA="$SHA" \
+    FAKE_FILES="${FILES-[]}" FAKE_JSON="$TMP/pulls.json" FAKE_REPO=getdroppen/droppen FAKE_SHA="$SHA" \
     bash "$SCRIPT" "$ver" > "$OUT" 2>&1 || got=$?
   [ "$got" = "$want" ] && ok || { fail "$what: exit $got, want $want"; cat "$OUT" >&2; }
   if [ "$want" = 1 ]; then
@@ -237,6 +243,30 @@ git tag -l --format='%(contents)' v0.2.0-rc.1 | grep -qx 'Droppen v0.2.0-rc.1' &
 [ -n "$(git ls-remote origin refs/tags/v0.2.0-rc.1)" ] && ok || fail "pushed the tag"
 grep -qF 'pull request: https://github.com/getdroppen/droppen/pull/7' "$OUT" && ok || fail "prints the pull request"
 grep -qF 'actions/workflows/release.yml' "$OUT" && ok || fail "prints the Actions URL"
+grep -qF 'changes no file that signs or publishes' "$OUT" && ok || fail "says that nothing sensitive changed"
+grep -qF 'cancel the run' "$OUT" && fail "warns about nothing" || ok
+
+# What signs and publishes: listed, before anything is pushed, and no reason to
+# stop. Not a file that only looks like one of them.
+begin
+write_notes v0.2.0-rc.1
+FILES='[{"filename":"web/src/main.tsx"},{"filename":".github/workflows/release.yml"},{"filename":"scripts/install.sh"},{"filename":"e2e/scripts/x.sh"}]' \
+  run 0 "a pull request that changes what signs" "$(good_pr)" v0.2.0-rc.1
+[ "$(sed -n '/changes files that sign and publish:$/,/^[^ ]/p' "$OUT" | grep '^  ' | tr -d ' ' | tr '\n' ' ')" = ".github/workflows/release.yml scripts/install.sh " ] && ok || { fail "lists the sensitive files, and only those"; cat "$OUT" >&2; }
+[ "$(grep -n 'scripts/install.sh' "$OUT" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'feat -> feat' "$OUT" | head -n 1 | cut -d: -f1)" ] && ok || fail "lists them before it pushes"
+[ -n "$(git ls-remote origin refs/tags/v0.2.0-rc.1)" ] && ok || fail "pushes the tag all the same"
+grep -qF 'cancel the run now' "$OUT" && ok || fail "says how to stop it"
+
+begin
+write_notes v0.2.0-rc.1
+FILES='' run 0 "a pull request whose files cannot be read" "$(good_pr)" v0.2.0-rc.1
+grep -qF 'cannot list what the pull request changes' "$OUT" && ok || fail "says that it could not look"
+grep -qF 'changes no file' "$OUT" && fail "calls an unread list clean" || ok
+[ -n "$(git ls-remote origin refs/tags/v0.2.0-rc.1)" ] && ok || fail "pushes the tag all the same"
+
+# The same paths as the run's own summary names.
+paths=$(sed -n "s/^sensitive='\(.*\)'\$/\1/p" "$SCRIPT")
+[ -n "$paths" ] && grep -qF "grep -E '$paths'" "$HERE/../.github/workflows/release.yml" && ok || fail "release.yml names other paths"
 
 echo "cut-rc: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

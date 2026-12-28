@@ -28,6 +28,10 @@
 # Then it bumps the server's version, commits it signed-off, pushes the branch,
 # tags the commit `Droppen v<version>` and pushes the tag. A push that fails
 # keeps the local commit and tag, so nothing is lost; it says so and exits 1.
+#
+# Before it pushes, it lists the files the pull request changes among those
+# that sign and publish: once the tag is up, the run signs with them and waits
+# for nobody. The list is for whoever cuts the RC to read; it stops nothing.
 set -euo pipefail
 
 die() { printf 'cut-rc: %s\n' "$*" >&2; exit 1; }
@@ -153,6 +157,23 @@ else
 fi
 git tag -a "$tag" -m "Droppen $tag" || die "cannot create the tag $tag"
 
+# The paths release.yml's summary of an RC names too. An unreadable list is
+# said, and stops nothing either.
+sensitive='^(\.github/(scripts|workflows)/|scripts/|install\.sh)'
+warn=""
+if changed=$(gh api --paginate "repos/$repo/pulls/$number/files?per_page=100" --jq '.[].filename'); then
+  if changed=$(printf '%s\n' "$changed" | grep -E "$sensitive"); then
+    warn="the pull request changes files that sign and publish"
+    printf 'cut-rc: %s:\n' "$warn"
+    printf '%s\n' "$changed" | sed 's/^/  /'
+  else
+    echo "cut-rc: the pull request changes no file that signs or publishes"
+  fi
+else
+  warn="cannot list what the pull request changes: whether it touches what signs and publishes is not known"
+  echo "cut-rc: $warn"
+fi
+
 failed=0
 # The tag is pushed only once the branch carries its commit: a tag on a commit
 # the branch does not have is admitted by nothing.
@@ -168,4 +189,5 @@ fi
 
 echo "pull request: $pr_url"
 echo "actions: https://github.com/$repo/actions/workflows/release.yml"
+[ -z "$warn" ] || echo "cut-rc: $warn. Nobody is asked before the run signs: if that diff was not reviewed, cancel the run now."
 [ "$failed" = 0 ] || exit 1

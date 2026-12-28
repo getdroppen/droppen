@@ -177,9 +177,12 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
 a fault of the network or the runner: that takes one Mac and runs again only
 the checks that did not pass, on the same source and artifacts; nothing is
 built again. A `mac-build` or `mac-checks` that was cancelled without a single
-step got no Mac, and has checked nothing. If publishing failed after the draft was created, the draft stays (invisible):
+step got no Mac, and has checked nothing.
+
+If publishing failed after the draft was created, the draft stays (invisible):
 look at it, delete it (`gh release delete vX.Y.Z --repo getdroppen/droppen`;
-the tag stays), and re-run the `release` job (it signs again). A published release is never changed.
+the tag stays), and re-run the `release` job (it signs again). A published
+release is never changed.
 
 **Not in the workflow**: a key rotation's transition release, and the
 server-only releases after it until the next app
@@ -230,7 +233,9 @@ orders *after* `X.Y.Z`: it would need `~rc.N` to sort below the final.
 `scripts/cut-rc.sh vX.Y.Z-rc.N` does steps 2–4: it checks the branch, the open
 pull request, that the version is not older than the newest RC and the tag
 does not exist, and the notes' banner and server-only content, then bumps,
-commits signed-off, pushes, tags and pushes the tag. Its test is in CI.
+commits signed-off, lists the signing-sensitive files the pull request changes
+(it stops for none of them), pushes, tags and pushes the tag. Its test is in
+CI.
 
 **The trust note.** An RC is released from a branch, so the `release` job —
 the one holding the secrets — runs that branch's scripts
@@ -350,9 +355,9 @@ The trust boundaries:
   its job puts out as a job output, which no other job can change. A job
   that takes one checks the download against that output, so an artifact
   replaced in the meantime is refused, however long the job waited, and
-  unpacks it
-  into an empty directory of its own, only if every member is a plain file or
-  directory on the expected paths (`.github/scripts/unpack-artifact.sh`).
+  unpacks it into an empty directory of its own, only if every member is a
+  plain file or directory on the expected paths
+  (`.github/scripts/unpack-artifact.sh`).
   Two artifacts never share a directory. An artifact is a plain tar, read by
   the system's `tar` with the system's `PATH`: tar picks a decompressor by an
   archive's first bytes, whatever its options say, and runs it from `PATH`,
@@ -363,9 +368,8 @@ The trust boundaries:
   only, whatever a workflow on another branch says. Nobody approves the run:
   what keeps the secrets is who can push a `v*` tag or merge into main, and
   what `release` waits for is that every job before it passed, `mac-checks`
-  among them. A job gets
-  all the secrets it names when it starts, for its whole run, so what runs
-  in it is kept to what can be read in a few minutes:
+  among them. A job gets all the secrets it names when it starts, for its
+  whole run, so what runs in it is kept to what can be read in a few minutes:
   - this repository's scripts (`desktop/notarise.sh`,
     `desktop/updater-artifacts.sh`, the text checks), read from the
     checked-out commit;
