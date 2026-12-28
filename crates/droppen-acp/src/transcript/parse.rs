@@ -131,165 +131,249 @@ impl AcpParser {
     }
 
     fn feed_line(&mut self, items: &mut ItemLog, line: &str) {
-        let Some(entry) = try_parse(line) else { return };
-        let at = entry.get("timestamp").and_then(Value::as_str);
-        let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
-        match field("type") {
-            "delta" => {
-                let kind = if field("kind") == "thinking" { "thinking" } else { "text" };
-                if self.run.as_ref().is_some_and(|(running, _, _)| running != kind) {
-                    self.close_run(items);
-                }
-                self.run
-                    .get_or_insert_with(|| (kind.to_string(), String::new(), at.map(str::to_owned)))
-                    .1
-                    .push_str(field("text"));
-            }
-            kind @ ("assistant" | "thinking") => {
-                let kind = if kind == "assistant" { "text" } else { "thinking" };
-                let started = match self.run.take() {
-                    Some((running, _, started)) if running == kind => started,
-                    other => {
-                        self.run = other;
-                        self.close_run(items);
-                        None
-                    }
-                };
-                items.push(agent_item(kind, field("text"), started.as_deref().or(at)));
-            }
+        let Some(raw) = try_parse(line) else { return };
+        let entry = LineEntry::new(&raw);
+        match entry.str("type") {
+            "delta" => self.feed_delta(items, &entry),
+            kind @ ("assistant" | "thinking") => self.feed_complete_run(items, kind, &entry),
             "session" | "session_switch" | "usage" | "config" => {}
             other => {
                 self.close_run(items);
-                match other {
-                    "user" => items.push(user_item(&entry, at)),
-                    "tool_call" => {
-                        let id = field("id").to_string();
-                        let name = tool_name(field("kind"));
-                        let input = entry.get("input").filter(|input| !input.is_null());
-                        let title = field("title");
-                        let refine = entry.get("refine").and_then(Value::as_bool).unwrap_or(false);
-                        if let Some(&index) = self.drawn.get(&id).filter(|_| refine && !id.is_empty()) {
-                            if let Some(item) = items.get_mut(index) {
-                                let effective_name = if name != "tool" {
-                                    name
-                                } else {
-                                    item.tool_name.0.as_deref().unwrap_or("tool")
-                                };
-                                let display = acp_tool_fields(effective_name, title, input);
-                                if let Some(text) = display.text {
-                                    if display.from_input || !self.structured_headlines.contains(&index) {
-                                        item.text = text;
-                                    }
-                                }
-                                if display.from_input {
-                                    self.structured_headlines.insert(index);
-                                }
-                                if let Some(meta) = display.meta {
-                                    item.meta = Nullable(Some(meta));
-                                }
-                                if let Some(detail) = display.detail {
-                                    item.detail = Nullable(Some(detail));
-                                }
-                                if name != "tool" {
-                                    item.tool_name = Nullable(Some(name.to_string()));
-                                    self.tools.insert(id, name.to_string());
-                                }
-                            }
-                            return;
-                        }
-                        let display = acp_tool_fields(name, title, input);
-                        self.tools.insert(id.clone(), name.to_string());
-                        let mut item = make_tool_item(
-                            Role::Assistant,
-                            ItemKind::ToolUse,
-                            ToolDisplay {
-                                tool_name: Some(name.to_string()),
-                                text: display.text.unwrap_or_else(|| name.to_string()),
-                                meta: display.meta,
-                                detail: display.detail,
-                                ..ToolDisplay::default()
-                            },
-                            at,
-                        );
-                        item.tool_use_id = Some(id.clone()).filter(|id| !id.is_empty());
-                        let index = items.len();
-                        if display.from_input {
-                            self.structured_headlines.insert(index);
-                        }
-                        self.drawn.insert(id, index);
-                        items.push(item);
-                    }
-                    "tool_result" => {
-                        let id = field("id").to_string();
-                        let output = field("output").replace("\r\n", "\n");
-                        let output = output.trim();
-                        let headline = first_line_of(output, LINE);
-                        let mut item = make_tool_item(
-                            Role::User,
-                            ItemKind::ToolResult,
-                            ToolDisplay {
-                                tool_name: self.tools.get(&id).cloned(),
-                                text: if headline.is_empty() { "no output".to_string() } else { headline },
-                                detail: (!output.is_empty()).then(|| output.to_string()),
-                                is_error: field("status") == "failed",
-                                ..ToolDisplay::default()
-                            },
-                            at,
-                        );
-                        item.result_of = Some(id).filter(|id| !id.is_empty());
-                        items.push(item);
-                    }
-                    "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", at)),
-                    "turn_end" => match field("stopReason") {
-                        "cancelled" => items.push(make_item(Role::System, ItemKind::Text, "Interrupted", at)),
-                        "max_tokens" => items.push(make_item(
-                            Role::System,
-                            ItemKind::Text,
-                            "Stopped: the model's output limit was reached",
-                            at,
-                        )),
-                        "max_turn_requests" => items.push(make_item(
-                            Role::System,
-                            ItemKind::Text,
-                            "Stopped: too many model requests in one turn",
-                            at,
-                        )),
-                        "refusal" => items.push(make_item(Role::System, ItemKind::Text, "The agent refused to continue", at)),
-                        _ => {}
-                    },
-                    "error" => {
-                        let mut item = make_item(Role::System, ItemKind::Text, field("message"), at);
-                        item.is_error = true;
-                        items.push(item);
-                    }
-                    "notice" => {
-                        let text = field("message");
-                        if !text.is_empty() {
-                            items.push(make_item(Role::System, ItemKind::Text, text, at));
-                        }
-                    }
-                    "turbo" => {
-                        let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);
-                        let flag = field("flag");
-                        let mode = Some(field("mode")).filter(|mode| !mode.is_empty());
-                        let text = match (on, mode) {
-                            (true, Some(mode)) => format!("Turbo on: this session's agent runs with {flag} + mode {mode}"),
-                            (true, None) => format!("Turbo on: this session's agent runs with {flag}"),
-                            (false, _) => format!("Turbo off: this session's agent runs without {flag}"),
-                        };
-                        let mut item = make_item(Role::System, ItemKind::Text, &text, at);
-                        item.turbo = Some(TurboChange {
-                            on,
-                            flag: flag.to_string(),
-                            mode: mode.map(str::to_owned),
-                        });
-                        items.push(item);
-                    }
-                    "mcp_notice" => McpNotice::item(&entry, at).into_iter().for_each(|item| items.push(item)),
-                    _ => {}
-                }
+                self.feed_closed_event(items, other, &entry);
             }
         }
+    }
+
+    /// Dispatch a record that always closes any open streaming run first.
+    /// Unrecognized types still close the open run and emit no item.
+    fn feed_closed_event(&mut self, items: &mut ItemLog, event_type: &str, entry: &LineEntry<'_>) {
+        match event_type {
+            "user" => items.push(user_item(entry.raw, entry.at)),
+            "tool_call" => self.feed_tool_call(items, entry),
+            "tool_result" => self.feed_tool_result(items, entry),
+            "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", entry.at)),
+            "turn_end" => {
+                if let Some(item) = entry.turn_end_item() {
+                    items.push(item);
+                }
+            }
+            "error" => items.push(entry.error_item()),
+            "notice" => {
+                if let Some(item) = entry.notice_item() {
+                    items.push(item);
+                }
+            }
+            "turbo" => items.push(entry.turbo_item()),
+            "mcp_notice" => {
+                if let Some(item) = McpNotice::item(entry.raw, entry.at) {
+                    items.push(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Append a `delta` chunk to the open run, closing the prior run if the
+    /// stream switches between `text` and `thinking`. Any `kind` other than
+    /// `"thinking"` is treated as `"text"`, and the first chunk's timestamp wins.
+    fn feed_delta(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+        let kind = if entry.str("kind") == "thinking" { "thinking" } else { "text" };
+        if self.run.as_ref().is_some_and(|(running, _, _)| running != kind) {
+            self.close_run(items);
+        }
+        self.run
+            .get_or_insert_with(|| (kind.to_string(), String::new(), entry.at.map(str::to_owned)))
+            .1
+            .push_str(entry.str("text"));
+    }
+
+    /// Finalize an `assistant` or `thinking` record: reuse the open run's start
+    /// timestamp and discard its buffered delta text when kinds match; otherwise
+    /// close the mismatched run before appending the new item.
+    fn feed_complete_run(&mut self, items: &mut ItemLog, record_type: &str, entry: &LineEntry<'_>) {
+        let kind = if record_type == "assistant" { "text" } else { "thinking" };
+        let started = match self.run.take() {
+            Some((running, _, started)) if running == kind => started,
+            other => {
+                self.run = other;
+                self.close_run(items);
+                None
+            }
+        };
+        items.push(agent_item(kind, entry.str("text"), started.as_deref().or(entry.at)));
+    }
+
+    /// Record a `tool_call`, refining an existing item in place when `refine`
+    /// hits a tracked non-empty `id`. Empty ids omit `tool_use_id` but still
+    /// register in `tools` and `drawn` to preserve existing parser state.
+    fn feed_tool_call(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+        let id = entry.str("id");
+        let name = tool_name(entry.str("kind"));
+        if entry.bool("refine") && self.refine_tool_call(items, id, name, entry) {
+            return;
+        }
+        let display = acp_tool_fields(name, entry.str("title"), entry.non_null("input"));
+        self.tools.insert(id.to_owned(), name.to_string());
+        let mut item = make_tool_item(
+            Role::Assistant,
+            ItemKind::ToolUse,
+            ToolDisplay {
+                tool_name: Some(name.to_string()),
+                text: display.text.unwrap_or_else(|| name.to_string()),
+                meta: display.meta,
+                detail: display.detail,
+                ..ToolDisplay::default()
+            },
+            entry.at,
+        );
+        item.tool_use_id = (!id.is_empty()).then(|| id.to_owned());
+        let index = items.len();
+        if display.from_input {
+            self.structured_headlines.insert(index);
+        }
+        self.drawn.insert(id.to_owned(), index);
+        items.push(item);
+    }
+
+    /// Refine an already-drawn tool call in place. Returns `true` whenever `id`
+    /// hits `drawn` (even if `index` is out of bounds in `items`) so the caller
+    /// does not emit a duplicate item; a generic `"tool"` kind keeps the
+    /// existing tool name, and structured input headlines resist title-only overwrites.
+    fn refine_tool_call(&mut self, items: &mut ItemLog, id: &str, name: &str, entry: &LineEntry<'_>) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let Some(&index) = self.drawn.get(id) else {
+            return false;
+        };
+        let Some(item) = items.get_mut(index) else {
+            return true;
+        };
+        let effective_name = if name != "tool" {
+            name
+        } else {
+            item.tool_name.0.as_deref().unwrap_or("tool")
+        };
+        let display = acp_tool_fields(effective_name, entry.str("title"), entry.non_null("input"));
+        if let Some(text) = display.text {
+            if display.from_input || !self.structured_headlines.contains(&index) {
+                item.text = text;
+            }
+        }
+        if display.from_input {
+            self.structured_headlines.insert(index);
+        }
+        if let Some(meta) = display.meta {
+            item.meta = Nullable(Some(meta));
+        }
+        if let Some(detail) = display.detail {
+            item.detail = Nullable(Some(detail));
+        }
+        if name != "tool" {
+            item.tool_name = Nullable(Some(name.to_string()));
+            self.tools.insert(id.to_owned(), name.to_string());
+        }
+        true
+    }
+
+    /// Record a `tool_result`, normalizing CRLF line endings, trimming blank
+    /// output to `"no output"`, and inheriting `tool_name` from `self.tools`.
+    fn feed_tool_result(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+        let id = entry.str("id");
+        let output = entry.str("output").replace("\r\n", "\n");
+        let output = output.trim();
+        let headline = first_line_of(output, LINE);
+        let mut item = make_tool_item(
+            Role::User,
+            ItemKind::ToolResult,
+            ToolDisplay {
+                tool_name: self.tools.get(id).cloned(),
+                text: if headline.is_empty() { "no output".to_string() } else { headline },
+                detail: (!output.is_empty()).then(|| output.to_string()),
+                is_error: entry.str("status") == "failed",
+                ..ToolDisplay::default()
+            },
+            entry.at,
+        );
+        item.result_of = (!id.is_empty()).then(|| id.to_owned());
+        items.push(item);
+    }
+}
+
+/// Borrowed JSONL record with its parsed timestamp and typed field readers,
+/// avoiding passing `(entry, at)` and lookup closures across event handlers.
+struct LineEntry<'a> {
+    raw: &'a Map<String, Value>,
+    at: Option<&'a str>,
+}
+
+impl<'a> LineEntry<'a> {
+    /// Wrap a parsed JSON object and extract its optional `timestamp`.
+    fn new(raw: &'a Map<String, Value>) -> Self {
+        let at = raw.get("timestamp").and_then(Value::as_str);
+        Self { raw, at }
+    }
+
+    /// Read a string field, defaulting to `""` when missing or non-string.
+    fn str(&self, key: &str) -> &'a str {
+        self.raw.get(key).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    /// Read a boolean field, defaulting to `false` when missing or non-boolean.
+    fn bool(&self, key: &str) -> bool {
+        self.raw.get(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// Read a field only when present and not JSON `null`.
+    fn non_null(&self, key: &str) -> Option<&'a Value> {
+        self.raw.get(key).filter(|value| !value.is_null())
+    }
+
+    /// Map a `turn_end` stop reason to a system notice, returning `None` for
+    /// normal endings and unrecognized reasons.
+    fn turn_end_item(&self) -> Option<TranscriptItem> {
+        let message = match self.str("stopReason") {
+            "cancelled" => "Interrupted",
+            "max_tokens" => "Stopped: the model's output limit was reached",
+            "max_turn_requests" => "Stopped: too many model requests in one turn",
+            "refusal" => "The agent refused to continue",
+            _ => return None,
+        };
+        Some(make_item(Role::System, ItemKind::Text, message, self.at))
+    }
+
+    /// Build a system error row from an `error` record.
+    fn error_item(&self) -> TranscriptItem {
+        let mut item = make_item(Role::System, ItemKind::Text, self.str("message"), self.at);
+        item.is_error = true;
+        item
+    }
+
+    /// Build a system notice row, omitting records whose `message` is empty.
+    fn notice_item(&self) -> Option<TranscriptItem> {
+        let text = self.str("message");
+        (!text.is_empty()).then(|| make_item(Role::System, ItemKind::Text, text, self.at))
+    }
+
+    /// Build a system row describing a Turbo mode transition with its
+    /// structured [`TurboChange`] payload; when `on` is false, the text omits
+    /// `mode` while the payload preserves any non-empty value.
+    fn turbo_item(&self) -> TranscriptItem {
+        let on = self.bool("on");
+        let flag = self.str("flag");
+        let mode = Some(self.str("mode")).filter(|mode| !mode.is_empty());
+        let text = match (on, mode) {
+            (true, Some(mode)) => format!("Turbo on: this session's agent runs with {flag} + mode {mode}"),
+            (true, None) => format!("Turbo on: this session's agent runs with {flag}"),
+            (false, _) => format!("Turbo off: this session's agent runs without {flag}"),
+        };
+        let mut item = make_item(Role::System, ItemKind::Text, &text, self.at);
+        item.turbo = Some(TurboChange {
+            on,
+            flag: flag.to_string(),
+            mode: mode.map(str::to_owned),
+        });
+        item
     }
 }
 
