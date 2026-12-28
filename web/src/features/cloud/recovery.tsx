@@ -274,8 +274,9 @@ export function PendingScreen({ account, onActive, onRemoved, onSignOut }: { acc
     const poll = async () => {
       try {
         await account.sync();
-      } catch {
-        // the next round
+      } catch (error) {
+        // Turned away by the hub, the app has a page for it; anything else, the next round.
+        if (account.turnedAway(error)) return;
       }
       if (stopped) return;
       setNow(Date.now());

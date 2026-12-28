@@ -14,6 +14,7 @@ export * from "./flow";
 export * from "./frame";
 export * from "./handshake";
 export * from "./identity";
+export * from "./join-code";
 export * from "./keys";
 export * from "./keystore";
 export * from "./link-return";

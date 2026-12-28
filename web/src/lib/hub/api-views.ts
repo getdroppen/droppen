@@ -432,21 +432,21 @@ export function passkeyOnly(credentials: CredentialsView | null | undefined): bo
   return !!credentials && !credentials.password && credentials.passkeys > 0;
 }
 
-/** What changed in how the account signs in: a passkey added, renamed or removed, the password set, changed or removed. */
-export type SignInChangeKind = "passkey_added" | "passkey_renamed" | "passkey_removed" | "password_set" | "password_changed" | "password_removed";
+/** What changed in how the account signs in — a passkey added, renamed or removed, the password set, changed or removed — or that a link sent by e-mail signed someone in. */
+export type SignInChangeKind = "passkey_added" | "passkey_renamed" | "passkey_removed" | "password_set" | "password_changed" | "password_removed" | "email_link_used";
 
 /** One change to the account's ways to sign in (`/v1/me` `sign_in_changes`, the `sign_in_changed` control message). */
 export interface SignInChange {
   id: number;
   kind: SignInChangeKind;
-  /** The device that made it (`null`: the hub does not say). */
+  /** The device that made it (`null`: the hub does not say, as for a link sent by e-mail: nothing was a device yet). */
   device: string | null;
   /** The passkey's name, for a passkey's change. */
   label: string | null;
   atMs: number;
 }
 
-const SIGN_IN_CHANGE_KINDS: ReadonlySet<string> = new Set(["passkey_added", "passkey_renamed", "passkey_removed", "password_set", "password_changed", "password_removed"]);
+const SIGN_IN_CHANGE_KINDS: ReadonlySet<string> = new Set(["passkey_added", "passkey_renamed", "passkey_removed", "password_set", "password_changed", "password_removed", "email_link_used"]);
 
 /** One `sign_in_changes` item, or a `sign_in_changed` message (its `t` aside): `null` when it is not one this page knows. */
 export function signInChange(raw: unknown): SignInChange | null {
@@ -599,10 +599,13 @@ export function hubErrorKind(
   | "exists"
   | "removed"
   | "emailUnverified"
+  | "joinCodesOff"
   | "rate"
   | "deviceRate"
   | "tooManyPendingDevices"
   | "tooManyEnrollments"
+  | "signInLinkUsed"
+  | "emailSignInOff"
   | "pairingWindowClosed"
   | "tooManyPairings"
   | "pairingFull"
@@ -644,6 +647,10 @@ export function hubErrorKind(
   if (error.status === 429 && error.code === "device_rate") return "deviceRate";
   if (error.status === 429 && error.code === "too_many_pending_devices") return "tooManyPendingDevices";
   if (error.status === 429 && error.code === "too_many_enrollments") return "tooManyEnrollments";
+  // A sign-in by a link sent by e-mail (`email-sign-in.ts`): its one device is registered already, or the hub
+  // turned such sign-ins off, for whatever came of one that is not in the account yet too.
+  if (error.status === 409 && error.code === "sign_in_link_used") return "signInLinkUsed";
+  if (error.status === 403 && error.code === "email_sign_in_off") return "emailSignInOff";
   // The numeric-code pairing's rendezvous (`docs/hub-api/http.md` `POST /v1/pairings`).
   if (error.status === 403 && error.code === "pairing_window_closed") return "pairingWindowClosed";
   if (error.status === 429 && error.code === "too_many_pairings") return "tooManyPairings";
@@ -660,6 +667,8 @@ export function hubErrorKind(
   if (error.status === 409 && error.code === "exists") return "exists";
   if (error.status === 403 && error.code === "device_removed") return "removed";
   if (error.status === 403 && error.code === "email_unverified") return "emailUnverified";
+  // Join codes (`join-codes.ts`): switched off, and with them whatever came of one and is not in the account yet.
+  if (error.status === 403 && error.code === "join_codes_off") return "joinCodesOff";
   if (error.status === 429 && error.code === "rate") return "rate";
   // The hub (or what is in front of it) not answering properly: try again later.
   if (error.status >= 500 || error.status === 408) return "unavailable";

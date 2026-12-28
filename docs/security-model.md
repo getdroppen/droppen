@@ -39,6 +39,31 @@ how to check them.
 - **Every device has its own keys.** A Droppen install, a browser and a phone
   each have their own key pair. A signed device chain, which every device and
   computer checks for itself, decides which devices belong to your account.
+- **Signing in opens nothing by itself.** A password, a passkey or a link sent
+  by e-mail lets a browser register as a device; what it may read is decided by
+  the chain, which a device already in the account, or your recovery words, has
+  to add it to. Someone who can read your mail can therefore sign in with a link
+  and wait there, and every device of the account is told so; they cannot
+  read a session, add a passkey, or change the password without the current
+  one or one of your passkeys. A browser that signed out keeps its device keys
+  and stays in the account: signed in again, by whichever way, it opens your
+  sessions at once. Whoever has both that browser and your mailbox can do the
+  same, so remove a browser you gave away in my devices. The token in such a
+  link works once, for 15 minutes; it is after the link's `#`, which no
+  browser sends to a server, and the page takes it off the address first thing
+  and keeps it in memory only.
+- **A phone that joins by a QR code is let in by you, not by the Hub.** The code
+  a device of your account shows carries a secret and your account key's
+  fingerprint after the link's `#`, which no browser sends to a server. The Hub
+  gets a value made from the secret, enough to let the phone register and no
+  more. The two devices prove to each other that they have the secret, the phone
+  stops if the account it is served is not the one in the code, and nothing is
+  added before you have compared the check code on both screens and confirmed
+  it. That last step is yours alone: someone who scanned the code before you did
+  gets as far as that question, with another check code. A code works once,
+  within 5 minutes. The phone's page takes it off the address as it opens, but
+  the browser may have noted the address as it was opened in its own history
+  ([passkeys.md](passkeys.md), §3.11, in Chinese).
 - **Content is end-to-end encrypted.** Devices control a computer over a Noise
   channel, through a Droppen relay that only forwards its ciphertext or over a
   direct path; Droppen Hub carries no channel. Session lists and transcripts
@@ -52,13 +77,19 @@ how to check them.
     with, if any), and the usage it is counted on (bytes stored and
     transferred);
   - a record of the last 30 days' changes to how you sign in: which change,
-    from which device, and the passkey's name;
+    from which device, and the passkey's name; and that a link sent by e-mail
+    signed someone in;
+  - for a sign-in link you ask for: that it was asked for, sent and used, when,
+    and which device registered with it, until some days after it ran out;
   - the IP address of every request and connection (its rate limits are keyed
     on it);
   - the User-Agent of every request, of which it keeps only a short name for
     each browser or phone — what the device is and which browser, such as
     "iPhone · Safari" — so the devices page can tell them apart; never the
     User-Agent itself;
+  - for a code that lets a phone join: a keyed digest of the value made from its
+    secret, which device made it, when, and which device registered with it, for
+    2 days after it ran out;
   - each device's and computer's random id and public keys, when it was
     registered and last seen, when a computer went online or offline, which
     relays it is on and its round trip to each (a rough location), and the

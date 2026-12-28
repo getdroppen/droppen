@@ -25,7 +25,8 @@ const { setHostMode } = await import("../src/lib/hub/hosts.js");
 const { formatCountdown } = await import("../src/lib/format.js");
 const { AuthScreen } = await import("../src/features/cloud/cloud-app.js");
 const { PAIRING_RESUME_KEY } = await import("../src/features/cloud/sign-out.js");
-const { HubApiError } = await import("../src/lib/hub/api.js");
+const { clearSession, HubApiError, saveSession } = await import("../src/lib/hub/api.js");
+const { tellOtherPages } = await import("../src/lib/hub/account/life.js");
 type CloudAccount = import("../src/lib/hub/account.js").CloudAccount;
 type PairingCause = import("../src/lib/hub/pairing.js").PairingCause;
 
@@ -200,6 +201,7 @@ function browser(opts: { registeredAgoMs: number | null; openPairing?: () => Pro
     standing: opts.again ? "active" : "absent",
     isAdmin: opts.isAdmin ?? false,
     pairing: false,
+    turnedAway: () => false,
   };
   return { account: account as unknown as CloudAccount, calls };
 }
@@ -241,6 +243,62 @@ test("back from signing in again on the code tab, the window shut already: said 
     assert.deepEqual(m.errors, []);
   } finally {
     m.root.unmount();
+  }
+});
+
+test("let in from another tab of the browser while it waits: this one goes on too, once it can read the account", async () => {
+  const { account } = browser({ registeredAgoMs: MIN });
+  const now = account as unknown as { standing: string; lacksKeys: () => Promise<boolean>; sync: () => Promise<number> };
+  let synced = 0;
+  let lacks = true;
+  now.sync = async () => ++synced;
+  now.lacksKeys = async () => lacks;
+  saveSession({ account: "a-1", token: "t", expiresMs: Date.now() + MIN, device: "d-new" });
+  let on = 0;
+  const m = await mount(<PairingScreen account={account} onPaired={() => void on++} onPending={noop} onSignOut={noop} />);
+  try {
+    await waitFor(() => m.shown().includes("scan this code"));
+    const quiet = synced;
+    await flush(80);
+    assert.equal(synced, quiet, "it asks nothing on its own");
+    // Added, its keys still on their way: not yet.
+    now.standing = "active";
+    tellOtherPages();
+    await waitFor(() => synced > quiet);
+    await flush(30);
+    assert.equal(on, 0);
+    lacks = false;
+    // The next word within five seconds of a look is held until they are over.
+    const asked = synced;
+    tellOtherPages();
+    await flush(80);
+    assert.equal(synced, asked);
+    await waitFor(() => on === 1, 7_000);
+    assert.equal(on, 1);
+    assert.deepEqual(m.errors, []);
+  } finally {
+    m.root.unmount();
+    clearSession();
+  }
+});
+
+test("neither another browser or phone nor the words: what that means, folded, for a new browser alone", async () => {
+  const title = "No other browser or phone, and no recovery words?";
+  const fresh = await mount(<PairingScreen account={browser({ registeredAgoMs: MIN }).account} onPaired={noop} onPending={noop} onSignOut={noop} />);
+  try {
+    await waitFor(() => fresh.shown().includes(title));
+    const said = fresh.shown().slice(fresh.shown().indexOf(title));
+    assert.match(said, /nobody can open the sessions stored in this account, not even Droppen/);
+    assert.match(said, /its own sessions are still on it: open Droppen there/);
+  } finally {
+    fresh.root.unmount();
+  }
+  const again = await mount(<PairingScreen account={browser({ registeredAgoMs: MIN, again: true }).account} again onPaired={noop} onPending={noop} onSignOut={noop} />);
+  try {
+    await waitFor(() => again.shown().includes("scan this code"));
+    assert.ok(!again.shown().includes(title), "in the account already");
+  } finally {
+    again.root.unmount();
   }
 });
 
@@ -343,9 +401,9 @@ test("the pairing screen includes the configured app address on both QR and code
   setHostMode({ origin: "wss://api.selfhosted.test", app: "https://my.selfhosted.test", site: null, apexMode: "app" }, "app");
   try {
     const codeEn = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "en"));
-    assert.ok(codeEn.includes("open my.selfhosted.test → my devices → add a device → a browser or phone → enter a code"), codeEn);
+    assert.ok(codeEn.includes("open my.selfhosted.test → my devices → add a device → a browser or phone, choose the 8-digit code there, and type:"), codeEn);
     const codeZh = text(await draw(<CodeShown state={{ kind: "code", code: "12345678", fingerprint: "ABCD-EFGH", expiresMs: 0 }} again={false} codeLeftMs={5 * MIN} windowLeftMs={25 * MIN} onRestart={noop} />, "zh-CN"));
-    assert.ok(codeZh.includes("打开 my.selfhosted.test → 我的设备 → 添加设备 → 浏览器或手机 → 输入数字码"), codeZh);
+    assert.ok(codeZh.includes("打开 my.selfhosted.test → 我的设备 → 添加设备 → 浏览器或手机，选里面的 8 位数字码，输入："), codeZh);
 
     const { account } = browser({ registeredAgoMs: 2 * MIN });
     const m = await mount(<PairingScreen account={account} onPaired={noop} onPending={noop} onSignOut={noop} />, "en");

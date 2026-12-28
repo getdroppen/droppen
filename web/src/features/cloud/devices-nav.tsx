@@ -47,11 +47,11 @@ let asks = 0;
 
 /**
  * Over to 「我的设备」 with 「添加浏览器或手机」 open, from anywhere on the
- * page: on the code (`mode`), about the new device `device`, or on what
- * suits this device. Adding it is as ever: its code or QR code, then the
+ * page: on a phone's QR code or a new device's code (`mode`), about the new
+ * device `device`, or on what suits this device. Adding it is as ever: its code or QR code, then the
  * fingerprints compared.
  */
-export function openAddBrowser(ask: { mode?: "code"; device?: string } = {}): void {
+export function openAddBrowser(ask: { mode?: "phone" | "code"; device?: string } = {}): void {
   asks += 1;
   browserAsked.set({ n: asks, ...ask });
   openMyDevices();

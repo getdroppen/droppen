@@ -74,7 +74,7 @@ Served the same on every host of the hub that serves the web app (the origin,
 the app host, the site host), as is `/.well-known/security.txt`.
 
 ### `GET /.well-known/droppen-hub` — which hosts this hub serves
-→ `{origin: "wss://<host>", app: "https://<host>", site?: "https://<host>" | null, apex_mode?: "app" | "move" | "redirect"}`.
+→ `{origin: "wss://<host>", app: "https://<host>", site?: "https://<host>" | null, apex_mode?: "app" | "move" | "redirect", email_sign_in?: true}`.
 `origin` is the hub as agents, relays and the pages' own sign-in dial it on
 the host this answer came from: the origin that host binds — the hub's
 canonical origin, or the alias whose host was dialled while a move keeps both.
@@ -96,6 +96,13 @@ its path, query and fragment), or redirects them to `app` (`redirect`). The
 answer is the same on every host the hub serves but for `origin`, which names
 the origin that host binds: a client takes `app` only when `origin` is the hub
 it dialled.
+
+`email_sign_in: true` says the hub sends links to sign in with ([below](#a-link-sent-by-e-mail)).
+Absent on one that sends no mail, on one whose operator turned them off, and
+on a hub from before them. A page asks the hub itself, at its API's origin:
+the document a static app or site host serves is its build's, which knows the
+hosts and none of the hub's switches. The answer may say so on one request and
+not on the next.
 
 The web app reads it before anything else of a hub's page starts
 (`web/src/lib/hub/hosts.ts`, README "Hosts"): on `app` it is the app (`/`
@@ -374,6 +381,75 @@ which its failures are answered `429` — a valid assertion never is; and 30
 logins per 10 minutes per passkey, spent only by its own valid assertions
 (past them `429 rate`, which counts as no failure).
 
+### `POST /v1/join-codes/look`
+`{token}` → `{email, expires_in_ms}`: whose account a [join
+code](#join-codes) is for and how much longer it works, for the person to say
+yes to before they join. Spends nothing; asked again, it answers again.
+Errors: `400 bad_request` (`token` is not 32 lower-case hex digits), `403
+join_codes_off`, `404 join_code_invalid`, `429 rate`. Limits: 30 per 10
+minutes per address, spent whatever the token.
+
+### `POST /v1/join-codes/redeem`
+`{token}` → a login session, as `POST /v1/login`'s but with no `known_client`
+(nobody proved the password). It works once, whoever asks first. The session
+registers one device (`POST /v1/devices`; a second is `409 join_code_used`).
+An answer that is lost cannot be had again: a new code has to be made.
+Errors and limits as `look`'s; the two are counted apart.
+
+### A link sent by e-mail
+
+For a person who forgot the password and has no passkey at hand. The hub mails
+a link, `https://<the hub's name>/signin#t=<token>`, that signs its reader in.
+It works once, for 15 minutes; asking for another leaves it working, and using
+one ends the others. So does any change to how the account signs in (the
+password, a passkey added or removed), with the sign-ins links gave and the
+devices those registered that are not in the chain yet.
+
+**A link gives a login session and nothing more**: a password's, without
+`known_client` (nobody proved the password), and good for registering one
+device. It is no proof that this is still the person: a password or a passkey
+changes only as [below](#the-accounts-ways-to-sign-in-docspasskeysmd-34-b-36-k2),
+with the current password or one of the account's passkeys. It reads nothing:
+a new device still waits to be added by one of the account's, or recovers with
+the recovery words. (A browser that signed out and still has its device's keys
+is that device again, as after any sign-in.)
+
+A page takes the token off its address before anything else runs, keeps it in
+memory only, asks whose link it is, shows that, and redeems it on the person's
+click: mail programs open links by themselves, and a link may be someone
+else's, sent to get a person into an account that is not theirs. Whoever is
+told that a link was used is every device of the account: `sign_in_changed`
+with `kind: "email_link_used"`.
+
+Every route here: `403 email_sign_in_off` while the hub sends no links (which
+also ends what links gave: a device one registered that is not in the chain is
+refused so until its row goes, or the hub sends links again), and `404` from a
+hub that never heard of them.
+
+#### `POST /v1/login/email`
+`{email, turnstile?}` → `202 {expires_in_ms}`, whether or not an account has
+the address: the lookup and the mail come after the answer, and nothing says
+what came of them. A mail goes only to an address its account verified, and
+only so many to one mailbox in an hour and a day, whoever asks; one held back
+is not said either, so a page spaces its own "send again" and names the spam
+folder.
+Errors: `400 bad_request` (`email` over 254 bytes),
+`403 email_sign_in_off | turnstile_required | turnstile_retry | turnstile_failed`
+(`turnstile_*` only with Turnstile, action `login`), `429 rate` (the caller's
+address or network, never the e-mail's).
+
+#### `POST /v1/login/email/look`
+`{token}` → `{email, expires_in_ms}`: the address of the account the link signs
+in to, and how much longer it works. Spends nothing.
+Errors: `404 sign_in_link_invalid` (run out, used, ended, never made: which one
+is not said), `403 email_sign_in_off`, `429 rate`.
+
+#### `POST /v1/login/email/redeem`
+`{token}` → a login session as `POST /v1/login`'s, without `known_client`. Once,
+however many ask at the same time.
+Errors: as `look`'s. With the session, `POST /v1/devices` registers one device;
+a second is `409 sign_in_link_used`.
+
 ### `POST /v1/email/verify`
 `{token}` (from the link's fragment) → `{account, verified: true}`. No
 session: the token is the proof, and it verifies only the account it was
@@ -497,7 +573,10 @@ device. Metadata only, like `kind`: kept and shown in `GET /v1/me`
 remove the old one — the web app asks first and writes the ordinary
 removal only if the person confirms; the hub never removes anything for it.
 An id of no device of this account is kept as `null`.
-Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified`, `429 device_rate | too_many_pending_devices`.
+Errors: `400 bad_request` (also a malformed `kind`, `host` or `replaces`), `403 email_unverified | not_in_chain` (a device session whose device is outside the chain: only a login session registers one), `409 join_code_used` ([join codes](#join-codes)), `429 device_rate | too_many_pending_devices`;
+with a login session a [link sent by e-mail](#a-link-sent-by-e-mail) gave,
+`409 sign_in_link_used` once it registered its one device, and
+`403 email_sign_in_off`.
 Limits: 10/hour per address, 10/day per account, 3 waiting at once (both
 counted with the registration itself, so requests at once cannot each slip
 under them). A device
@@ -530,7 +609,7 @@ login session. Any other value is no hint.
 - `machines[]`: `{id, sign_key, dh_key, created_ms, last_seen_ms, in_chain, presence, copy: {streams, bytes, last_write_ms}, reads_v3, rotates}` (`presence` as in websocket.md; `copy`: the machine's encrypted offline copy on the hub; `in_chain`: a current host; `reads_v3`: its agent declared `chain/3` and `policy/1`; `rotates`: it declared `rotate/1`, it can renew its identity key).
 - A host that signed in as a device (`POST /v1/session`) is listed in `devices[]` too, with `kind: "host"`.
 - `credentials`: `{password, passkeys}` — whether the account has a password (an account made with a passkey, or one whose password was removed, has none) and how many passkeys; a hub from before passkeys leaves it out.
-- `sign_in_changes`: `[{id, kind, device, label, at_ms}]` — how the account's sign-in changed in the last 30 days (below, "The account's ways to sign in"), oldest first, at most the newest 50, each exactly as `sign_in_changed` told the account's devices at the time (websocket.md): `kind` `passkey_added | passkey_renamed | passkey_removed | password_set | password_changed | password_removed`; `device` the device session that made it; `label` the passkey's (the new one, for a rename), `null` for the password. A hub from before it leaves it out.
+- `sign_in_changes`: `[{id, kind, device, label, at_ms}]` — how the account's sign-in changed in the last 30 days (below, "The account's ways to sign in"), oldest first, at most the newest 50, each exactly as `sign_in_changed` told the account's devices at the time (websocket.md): `kind` `passkey_added | passkey_renamed | passkey_removed | password_set | password_changed | password_removed`, and `email_link_used` (a [link sent by e-mail](#a-link-sent-by-e-mail) signed someone in); `device` the device session that made it, `null` for a link, which no device used; `label` the passkey's (the new one, for a rename), `null` for the password and a link. A kind a client does not know is one from after it. A hub from before `sign_in_changes` leaves it out.
 
 ### `GET /v1/chain?from=N`
 → `{entries: [hex], seq}`: the account's chain entries from index `N`
@@ -725,6 +804,76 @@ Errors: `404 not_found`, `403 not_a_full_device`.
 Closes (burns) it: its opener, or any current full device — which also
 revokes the opener if it is still outside the chain. `204`, also when there
 is nothing to close.
+
+### Join codes
+
+A device of the account shows a QR code; a phone opens it and joins, with
+nothing typed on it (`docs/passkeys.md` §3.11). The code's secret stays with
+the two of them. The hub knows it by a **token** made from it,
+`HMAC-SHA256(secret, "rh/v1 join-token")[..16]`, and keeps only a keyed digest
+of that. What a code gives is a login session and nothing more: the device it
+registers is outside the chain, as any other, until a full device adds it —
+which the two do by a numeric-code pairing whose 8 digits both make from the
+secret (`HMAC-SHA256(secret, "rh/v1 join-pairing-code")`, the first 8 bytes as
+a big-endian integer modulo 10⁸), and which no hub can make from the token.
+
+- Works for 5 minutes, once. One at a time per account: another one made ends
+  the one before, with the session it gave and the device that registered with
+  it, unless that device is in the chain already.
+- So do setting, changing or removing the password, adding or removing a
+  passkey, and the device that made it leaving the chain or no longer being a
+  full device.
+- `404 join_code_invalid` says one thing for every reason a code does not
+  work: unknown, run out, used, rejected, replaced. A device that was turned
+  away hears `403 device_removed` when it asks for a session.
+- `DROPPEN_HUB_JOIN_CODES=off` switches them off: `403 join_codes_off` from
+  every route here, and from every other but `POST /v1/logout` for a session a
+  code gave and for a device registered with one that is not in the chain
+  (`/v1/client`: an `error` with that code, then close `4403`). A hub from
+  before them answers `404 not_found`.
+- A code's row — the digest, the device that made it, its times and the device
+  that registered; no secret, address or browser — is deleted 2 days after it
+  ran out, and with the account.
+
+#### `POST /v1/join-codes` — requires a current full device
+`{token, current_password? | passkey?}` → `{id, expires_in_ms}`. A device that
+signed in within the last 10 minutes, or proved within them that it is still
+the person to make a code, needs no proof; any other one gives it as for
+[the account's ways to sign in](#the-accounts-ways-to-sign-in-docspasskeysmd-34-b-36-k2)
+(`403 reauth_required` without). A device that itself joined by a code always
+proves it, and so does one after another device changed how the account signs
+in. The same token may be sent again with the proof.
+Errors: `400 bad_request`, `403 not_a_full_device | email_unverified |
+reauth_required | reauth_failed | passkeys_off | join_codes_off`, `409 exists`
+(a token used before), `429 rate`. Limits: 10 an hour per device, 20 an hour
+per account; the password is checked under the limits it has everywhere. They
+are checked in this order, so a request with no token at all is refused `400`
+by a hub that takes codes, and spends nothing.
+
+#### `GET /v1/join-codes/{id}`
+→ `{id, state, device?, expires_in_ms?}`, for the device that made it only
+(`404 not_found` for any other). `device` is the one that registered with it;
+`expires_in_ms` is there while it is `waiting`.
+
+| `state` | |
+|---|---|
+| `waiting` | works, not used yet |
+| `redeemed` | used; its device has not registered yet (within 15 minutes, or it is `expired`) |
+| `registered` | `device` registered, and stays so once it is in the chain |
+| `rejected` | turned away (`DELETE`) |
+| `void` | replaced by a newer one, or ended by a change above |
+| `expired` | ran out unused, or used and never registered |
+
+The last three are final. `device_registered` (websocket.md) says at once when
+a device registers; the page asks here which one it is. Errors: `403
+join_codes_off`, `404 not_found`.
+
+#### `DELETE /v1/join-codes/{id}` — requires a current full device
+"Not mine": the code ends, and with it the session it gave and the device that
+registered, its connections and its pairing, all at once. `204`, again for one
+that ended already; for the device that made it only. Errors: `403
+not_a_full_device | join_codes_off`, `404 not_found`, `409 in_chain` (that
+device is in the account's chain: remove it there).
 
 ### `GET /v1/streams/{stream}/pages/{hash}` — requires a current device
 A sealed snapshot page of one of the account's streams
@@ -1037,7 +1186,9 @@ removed, and the password set, changed or removed, is written with the
 change itself — its kind, the device session that made it, the passkey's
 label — and once made every device of the account signed in on
 `/v1/client` hears `sign_in_changed` (websocket.md); `GET /v1/me` lists the
-last 30 days' (`sign_in_changes`). A change nobody on the account's devices
+last 30 days' (`sign_in_changes`). A sign-in by a [link sent by
+e-mail](#a-link-sent-by-e-mail) is recorded and pushed the same way, as
+`email_link_used`. A change nobody on the account's devices
 made is then seen, wherever it came from. A refused change records nothing.
 
 #### `GET /v1/passkeys` — requires a current device that runs no AI

@@ -5,7 +5,7 @@
  * else (the local `/link/return`, `features/link/link-return.tsx`) loads this
  * and not the hub client `ui.tsx` reads errors with.
  */
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { RegMark } from "@/components/reg-mark";
@@ -60,11 +60,26 @@ export function Centered({ children, aside }: { children: ReactNode; aside?: Rea
  * One step's column: a caps label, a display headline, then the content. The
  * headline is the screen's one large type moment (docs/ui-spec.md §1).
  */
-export function Panel({ title, label, children, wide }: { title: string; label?: string; children: ReactNode; wide?: boolean }) {
+export function Panel({
+  title,
+  titleRef,
+  label,
+  children,
+  wide,
+}: {
+  title: string;
+  /** Given, the headline can take the focus: where a step comes in place of another, a reader starts at its title. */
+  titleRef?: Ref<HTMLHeadingElement>;
+  label?: string;
+  children: ReactNode;
+  wide?: boolean;
+}) {
   return (
     <div className={cn("flex w-full flex-col gap-3", wide ? "max-w-xl" : "max-w-[26rem]")}>
       <CapsLabel>{label ?? "Droppen cloud"}</CapsLabel>
-      <h1 className="mb-2 text-[28px] leading-[1.1] font-semibold tracking-[-0.03em] text-fg">{title}</h1>
+      <h1 ref={titleRef} tabIndex={titleRef ? -1 : undefined} className={cn("mb-2 text-[28px] leading-[1.1] font-semibold tracking-[-0.03em] text-fg", titleRef && "outline-none")}>
+        {title}
+      </h1>
       {children}
     </div>
   );

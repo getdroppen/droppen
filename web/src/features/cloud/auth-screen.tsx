@@ -8,18 +8,25 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { lazyView } from "@/components/lazy-boundary";
+import { useEmailSignIn } from "@/lib/hub/email-sign-in";
 import { authErrorKind, HubApi, type HubSession, type PasskeySignedIn, PASSWORD_MIN_CHARS, SIGNUP_CONFIG, type SignedIn, type SignupConfig } from "@/lib/hub/api";
 import { finishPasskeyLogin, type PasskeyAnswer, PasskeyAutofill, passkeyCancelled, passkeyLogin, passkeySignUp, pageCredentials, probePasskeys, webAuthnAvailable } from "@/lib/hub/passkey";
 import { rememberPasskeySignIn } from "@/lib/hub/passkey-join";
+import { useJoinCodes } from "@/lib/hub/join-codes";
 import { pairingResume, takeAccountDeleted, takeSignOutFailures, takeStillListed } from "./sign-out";
 import { StillListedNote } from "./sign-out-dialog";
 import { BAR_PLACES } from "./devices-nav";
-import { authErrorText, CloudPage, ErrorLine, Field, field, Note, primary, quiet, Tabs } from "./ui";
+import { isPhone } from "./is-phone";
+import { authErrorText, CloudPage, ErrorLine, Field, field, Note, primary, quiet, secondary, Tabs } from "./ui";
 import { CheckEmailScreen } from "./email-verify";
+import type { SignInLinks } from "./email-sign-in";
 import { BrandMark } from "@/components/brand-mark";
 import { PrefsControls } from "@/components/prefs-controls";
 import { cn } from "@/lib/cn";
 import { goPublic, isAuthPath, PRIVACY_PATH, publicHref, publicLink, SIGN_IN_PATH, SIGN_UP_PATH, TERMS_PATH } from "@/features/landing/route";
+
+const EmailSignInScreen = lazyView(() => import("./email-sign-in"), "EmailSignInScreen", { autoReload: false });
 
 /** The languages the verification mail is written in (the page's, else English). */
 const MAIL_LANGS = ["en", "zh-CN", "zh-TW", "ja"];
@@ -49,6 +56,10 @@ export function authMethod(webauthn: boolean, config: SignupConfig | "failed" | 
  * first (docs/passkeys.md §3.4 A, §3.5): sign-up makes one, sign-in asks for
  * one, modally or from the e-mail field's autofill, and the password is a step
  * away. A passkey sign-in goes on exactly as a password one does.
+ *
+ * Where the hub sends sign-in links, "Can't sign in?" offers one to a person
+ * who forgot the password (`email-sign-in.tsx`); the hub is asked as the page
+ * opens, which waits for no answer.
  * Exported so the screen can be previewed on its own.
  */
 export function AuthScreen({
@@ -56,10 +67,13 @@ export function AuthScreen({
   onSignedIn,
   initialMode = "signin",
   above,
+  links,
 }: {
   api: HubApi;
   onSignedIn: (session: HubSession) => void;
   initialMode?: "signin" | "signup";
+  /** What the page does for a sign-in link; without it, none is offered. */
+  links?: SignInLinks;
   /**
    * Shown above the sign-in form (not sign-up's: a new account has nothing to
    * bring over): on the app host, the offer to bring this browser's device over
@@ -98,6 +112,10 @@ export function AuthScreen({
   // The person chose the password over a passkey.
   const [wantPassword, setWantPassword] = useState(false);
   const autofill = useRef<PasskeyAutofill | null>(null);
+  // A link to sign in with, by e-mail: offered once the hub says it sends them, and asked for on a page of its own.
+  const { on: sendsLinks, turnOff: noLinks } = useEmailSignIn(links !== undefined);
+  const [askingLink, setAskingLink] = useState(links?.asking === true);
+  const [linksOff, setLinksOff] = useState(links?.off === true);
 
   useEffect(() => {
     if (!webauthn) return;
@@ -178,7 +196,7 @@ export function AuthScreen({
   });
 
   // Signing in: the e-mail field's autofill offers this hub's passkeys (§3.5 step 1), asked afresh before each challenge expires.
-  const autofillOn = mode === "signin" && passkeys !== null && autofillable && waiting === null;
+  const autofillOn = mode === "signin" && passkeys !== null && autofillable && waiting === null && !askingLink;
   useEffect(() => {
     const credentials = autofillOn ? pageCredentials() : null;
     if (!credentials) return;
@@ -257,6 +275,25 @@ export function AuthScreen({
     );
   }
 
+  if (links && askingLink) {
+    return (
+      <EmailSignInScreen
+        api={api}
+        address={email.trim()}
+        links={links}
+        onBack={(address) => {
+          setEmail(address);
+          setAskingLink(false);
+        }}
+        onOff={() => {
+          noLinks();
+          setLinksOff(true);
+          setAskingLink(false);
+        }}
+      />
+    );
+  }
+
   const choose = (usePassword: boolean) => {
     setWantPassword(usePassword);
     clearSaid();
@@ -296,6 +333,15 @@ export function AuthScreen({
               <Note tone="warn">
                 <p data-testid="signin-to-pair" className="text-xs leading-5 text-muted">
                   {t("Sign in again to go on adding this browser: you come back to where you were.")}
+                </p>
+              </Note>
+            </div>
+          )}
+          {linksOff && mode === "signin" && (
+            <div className="mb-6">
+              <Note tone="warn">
+                <p data-testid="links-off" role="status" className="text-xs leading-5 text-muted">
+                  {t("Signing in by e-mail is switched off for now. Sign in another way.")}
                 </p>
               </Note>
             </div>
@@ -413,7 +459,22 @@ export function AuthScreen({
               ) : null
             )}
           </form>
-          {mode === "signin" && <SignInHelp open={help} onToggle={() => setHelp((v) => !v)} />}
+          {mode === "signin" && (
+            <SignInHelp
+              api={api}
+              open={help}
+              onToggle={() => setHelp((v) => !v)}
+              onLink={
+                links && sendsLinks
+                  ? () => {
+                      clearSaid();
+                      setLinksOff(false);
+                      setAskingLink(true);
+                    }
+                  : undefined
+              }
+            />
+          )}
           <a {...publicLink("/")} className="mt-6 self-center text-xs text-muted underline-offset-4 hover:text-fg hover:underline">
             {t("What is Droppen?")}
           </a>
@@ -461,10 +522,16 @@ function SignInNext({ hint, onHelp }: { hint: SignInHint; onHelp: () => void }) 
 /**
  * "Can't sign in?", under the form: folded until asked for, then the two ways
  * a person is stuck here and what helps — said to anyone, before or after a
- * try, so it says nothing of any account.
+ * try, so it says nothing of any account. A phone can also join with no
+ * sign-in at all, by a QR code (`phone-join.tsx`): said first on a phone,
+ * where the hub takes those — which it is asked once this is opened, not
+ * before, and with nothing of what was typed. `onLink`: the hub sends links
+ * to sign in with, and asking for one is how a forgotten password is got
+ * around; without it nothing is said of them.
  */
-function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+function SignInHelp({ api, open, onToggle, onLink }: { api: HubApi; open: boolean; onToggle: () => void; onLink?: () => void }) {
   const { t } = useTranslation();
+  const byCode = useJoinCodes(api, "", null, open && isPhone());
   const body = useId();
   return (
     <div id={HELP_ID} data-testid="signin-help" className="mt-3 flex flex-col">
@@ -473,6 +540,17 @@ function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void })
         {t("Can't sign in?")}
       </button>
       <div id={body} hidden={!open} data-testid="signin-help-body" className="mt-2 flex flex-col gap-3 rounded-md border border-border p-3 text-xs leading-5 text-muted">
+        {byCode === true && isPhone() && (
+          <div data-testid="signin-help-phone" className="flex flex-col gap-0.5">
+            <h2 className="font-medium text-fg">{t("Signing in on a phone?")}</h2>
+            <p>
+              <Trans
+                i18nKey="On a device where you are already signed in, open <devices>my devices</devices> → add a device → a browser or phone, and choose “show the QR code”. Scan it with this phone's camera: nothing to type here."
+                components={BAR_PLACES}
+              />
+            </p>
+          </div>
+        )}
         <div className="flex flex-col gap-0.5">
           <h2 className="font-medium text-fg">{t("Passkey not on this device?")}</h2>
           <p>
@@ -484,7 +562,20 @@ function SignInHelp({ open, onToggle }: { open: boolean; onToggle: () => void })
         </div>
         <div className="flex flex-col gap-0.5">
           <h2 className="font-medium text-fg">{t("Forgot your password?")}</h2>
-          <p>{t("Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.")}</p>
+          {onLink ? (
+            <>
+              <p>
+                {t(
+                  "Droppen can e-mail you a link that signs you in. It does not change your password. Signing in alone does not open your sessions in a new browser: a browser or phone already in your account has to let it in, or your recovery words can, after 24 hours.",
+                )}
+              </p>
+              <button type="button" data-testid="signin-by-link" className={cn(secondary, "mt-1.5 self-start max-md:h-auto max-md:min-h-11 max-md:py-2")} onClick={onLink}>
+                {t("send a sign-in link")}
+              </button>
+            </>
+          ) : (
+            <p>{t("Droppen cannot reset it by e-mail yet. A device where you are already signed in keeps working. If you also have a passkey, sign in with that.")}</p>
+          )}
         </div>
       </div>
     </div>

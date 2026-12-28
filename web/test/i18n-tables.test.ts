@@ -20,6 +20,7 @@ import { sourceFiles } from "./screen-text.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
 import { ja } from "../src/i18n/ja.js";
+import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
 import langCloudZhTW from "../src/i18n/lang-cloud-zh-TW.js";
@@ -28,6 +29,7 @@ import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
+import { phoneJoinJa, phoneJoinZhCN, phoneJoinZhTW } from "../src/i18n/phone-join.js";
 import { setupJa, setupZhCN, setupZhTW } from "../src/i18n/setup.js";
 import { signOutJa, signOutZhCN, signOutZhTW } from "../src/i18n/sign-out.js";
 import { updatesJa, updatesZhCN, updatesZhTW } from "../src/i18n/updates.js";
@@ -45,6 +47,8 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceZhCN,
     link: linkZhCN,
     "cloud-devices": cloudDevicesZhCN,
+    "email-sign-in": emailSignInZhCN,
+    "phone-join": phoneJoinZhCN,
     "sign-out": signOutZhCN,
     updates: updatesZhCN,
     voice: voiceZhCN,
@@ -57,6 +61,8 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceZhTW,
     link: linkZhTW,
     "cloud-devices": cloudDevicesZhTW,
+    "email-sign-in": emailSignInZhTW,
+    "phone-join": phoneJoinZhTW,
     "sign-out": signOutZhTW,
     updates: updatesZhTW,
     voice: voiceZhTW,
@@ -69,6 +75,8 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cross-device": crossDeviceJa,
     link: linkJa,
     "cloud-devices": cloudDevicesJa,
+    "email-sign-in": emailSignInJa,
+    "phone-join": phoneJoinJa,
     "sign-out": signOutJa,
     updates: updatesJa,
     voice: voiceJa,

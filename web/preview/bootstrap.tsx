@@ -14,6 +14,7 @@ import { ACCOUNT_PATH, DEVICES_PATH, isAccountPath } from "@/features/cloud/devi
 import { MyDevicesScreen, openAccount, openMyDevices } from "@/features/cloud/my-devices";
 import { AddDeviceHint, SideBySideTip } from "@/features/cloud/onboarding-hints";
 import { PairingScreen } from "@/features/cloud/pairing-screen";
+import { usePhoneJoin } from "@/features/cloud/phone-join";
 import { useNeedsPassword } from "@/features/cloud/phone-password";
 import { CopyWindowNotice } from "@/features/cloud/plan";
 import { goPublic, usePathname } from "@/features/landing/route";
@@ -127,8 +128,12 @@ interface PreviewHubAnswer {
 declare global {
   interface Window {
     __previewSharedHub?: (call: PreviewHubCall) => Promise<PreviewHubAnswer>;
+    /** Set before the page loads: its mock hub takes no join codes. */
+    __previewJoinCodesOff?: boolean;
   }
 }
+// For specs: this page's hub's join codes, to run out or answer otherwise (`fixtures/join-codes.ts`).
+Object.defineProperty(window, "__previewJoinCodes", { configurable: true, get: () => activeCloud?.hub.joinCodes });
 Object.defineProperty(window, "__previewHub", {
   configurable: true,
   value: async (call: PreviewHubCall): Promise<PreviewHubAnswer> => {
@@ -298,7 +303,7 @@ async function mountScenario(
   // Busy from the start, so a screenshot cannot be taken before `driveVoice` begins.
   if (scenario.voice?.drive) document.documentElement.setAttribute("data-preview-busy", "voice");
   // The sign-in page checks what the browser can do before it asks for anything, IndexedDB included.
-  storage.closedIndexedDb(scenarioId === "cloud-sign-in");
+  storage.closedIndexedDb(scenarioId === "cloud-sign-in" || scenarioId === "cloud-email-sign-in");
   if (scenario.cloud && scenario.createCloudPreset) {
     syncPreviewHubMeta(true);
     if (!cloudPartsRegistered) {
@@ -313,6 +318,7 @@ async function mountScenario(
     const cloud = await createMockCloud(scenario.createCloudPreset(), queryClient);
     // The shell goes to a page of its own as it starts; production starts none in the sign-in window (`cloud-app.tsx`).
     if (isLinkPath(at)) window.history.replaceState(null, "", at);
+    if (window.__previewJoinCodesOff) cloud.hub.joinCodes.mode = "off";
     activeCloud = cloud;
     return { server: null, cloud };
   }
@@ -458,8 +464,9 @@ const NULL_FOCUS_STORE = constantStore<MachineKey | null>(null);
 /** The sign-in window after it added this device (`features/link`). What it opens in a tab of its own opens here: the mock hub is this page's. */
 function PreviewLinkDone({ cloud }: { cloud: MockCloudHandle }) {
   const needsPassword = useNeedsPassword(cloud.account, cloud.link);
+  const byPhone = usePhoneJoin(cloud.account);
   const machine = cloud.preset.hosts[0]?.id ?? "";
-  return <LinkDoneView machine={machine} already={false} needsPassword={needsPassword} onClose={() => undefined} onGo={(href) => goPublic(href)} />;
+  return <LinkDoneView machine={machine} already={false} needsPassword={needsPassword} phone={byPhone !== undefined && byPhone !== false ? { account: cloud.account, link: cloud.link } : undefined} onClose={() => undefined} onGo={(href) => goPublic(href)} />;
 }
 
 /** The whole of cloud mode from its sign-in page on, as a device that is new to the account opens it (keys in memory, gone with the page). */

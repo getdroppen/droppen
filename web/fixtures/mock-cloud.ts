@@ -959,6 +959,7 @@ export async function createMockCloud(
       })),
     },
     password: null,
+    emailSignIn: preset.emailSignIn === true,
     keys: hubKeys,
     mailbox: [],
     pairings: new Map(),

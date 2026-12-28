@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { type AccountPasskey, HubApi, HubApiError, type Reauth, type SignInChange, type SignInMethods } from "../src/lib/hub/api.js";
+import { signInChange } from "../src/lib/hub/api-views.js";
 import { MeStore } from "../src/lib/hub/me.js";
 import { type CreationOptionsJSON, type CredentialsLike, fromBase64Url, passkeyAdd, passkeyPrf, prfOutputOf, toBase64Url } from "../src/lib/hub/passkey.js";
 import { forgetPasskeySignIn, passkeySignIn, rememberPasskeySignIn } from "../src/lib/hub/passkey-join.js";
@@ -33,6 +34,7 @@ import { PasskeyPendingScreen } from "../src/features/cloud/pairing-screen.js";
 import { SignInChangeList, signInChangeText } from "../src/features/cloud/plan.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
+import { emailSignInJa, emailSignInZhCN, emailSignInZhTW } from "../src/i18n/email-sign-in.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
@@ -549,6 +551,26 @@ test("the notice: what changed, from which device, when — for every kind", () 
   }
 });
 
+test("a sign-in by a link sent by e-mail, pushed or read: its own sentence, no device named, and the way to the devices rather than the sign-in methods", async () => {
+  // As the hub gives it, in `/v1/me` and on the device socket: nothing was a device yet.
+  const row = { id: 4, kind: "email_link_used", device: null, label: null, at_ms: 5 };
+  assert.deepEqual(signInChange(row), { id: 4, kind: "email_link_used", device: null, label: null, atMs: 5 });
+  const store = new MeStore(async () => ({ devices: [], signInChanges: [] }) as never, { storage: new MemoryStorage(), account: "a-1" });
+  await store.refresh();
+  store.control({ t: "sign_in_changed", ...row });
+  assert.deepEqual(store.signInChanges().map((c) => c.kind), ["email_link_used"]);
+  const html = draw(<SignInChangeList changes={store.signInChanges()} names={new Map()} onDismiss={() => undefined} onReview={() => undefined} onDevices={() => undefined} />);
+  const text = html.replace(/<[^>]+>/g, "");
+  assert.match(text, /Someone signed in to your account with a link sent to your e-mail, /);
+  assert.match(text, /If it was not you, look in my devices for one you do not know, and secure your mailbox: change its password\./);
+  assert.doesNotMatch(text, / from |a device of the account|check how your account signs in/);
+  assert.ok(html.includes(">my devices<") && html.includes(">that was me<") && !html.includes(">sign-in methods<"));
+  // On the devices' own page there is nowhere to go; beside another change, each keeps its own way.
+  const both = draw(<SignInChangeList changes={[change({ id: 9 }), signInChange(row)!]} names={new Map()} onDismiss={() => undefined} onReview={() => undefined} />);
+  assert.ok(both.includes(">sign-in methods<") && !both.includes(">my devices<"));
+  assert.ok(readFileSync(new URL("../src/features/cloud/account-alerts.tsx", import.meta.url), "utf8").includes('onDevices={where === "devices" ? undefined : () => openMyDevices()}'));
+});
+
 test("every string the page and the passkey join use is translated into zh-CN, zh-TW and ja", () => {
   const keys = new Set<string>();
   const files = ["account-settings.tsx", "password-settings.tsx", "passkey-join.tsx", "my-devices.tsx", "pairing-screen.tsx", "sign-out-dialog.tsx"].map((f) => readFileSync(new URL(`../src/features/cloud/${f}`, import.meta.url), "utf8"));
@@ -576,9 +598,9 @@ test("every string the page and the passkey join use is translated into zh-CN, z
   for (const m of account.slice(start, account.indexOf("Keep the `UK` epochs a pairing delivered", start)).matchAll(/AccountError\(\s*"[a-zA-Z]+",\s*"((?:[^"\\]|\\.)*)"/g)) keys.add(m[1]!);
   assert.ok(keys.size > 60, String(keys.size));
   for (const [name, table] of [
-    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...signOutZhCN, ...zhCN }],
-    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...signOutZhTW, ...zhTW }],
-    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...signOutJa, ...ja }],
+    ["zh-CN", { ...onboardingZhCN, ...crossDeviceZhCN, ...cloudDevicesZhCN, ...emailSignInZhCN, ...signOutZhCN, ...zhCN }],
+    ["zh-TW", { ...onboardingZhTW, ...crossDeviceZhTW, ...cloudDevicesZhTW, ...emailSignInZhTW, ...signOutZhTW, ...zhTW }],
+    ["ja", { ...onboardingJa, ...crossDeviceJa, ...cloudDevicesJa, ...emailSignInJa, ...signOutJa, ...ja }],
   ] as const) {
     const missing = [...keys].filter((k) => !(k in table));
     assert.deepEqual(missing, [], `${name} lacks these`);

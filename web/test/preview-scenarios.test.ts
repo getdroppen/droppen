@@ -28,12 +28,12 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 81);
+  assert.equal(PREVIEW_SCENARIOS.length, 83);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud === true);
-  assert.equal(cloudScenarios.length, 16);
+  assert.equal(cloudScenarios.length, 18);
   for (const cs of cloudScenarios) {
     assert.equal(typeof cs.createCloudPreset, "function", `${cs.id} must provide createCloudPreset`);
     const preset = cs.createCloudPreset!();
@@ -320,6 +320,7 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
     "http://127.0.0.1:5181/?scenario=workspace-default&route=%2Ffiles%3Fpath%3D%2FUsers%2Falex",
   );
   assert.equal(resolveInitialRoute({ pathname: "/", search: "" }, withRoute), "/files?path=/Users/alex");
+  assert.equal(resolveInitialRoute({ pathname: "/join", search: "?scenario=cloud-sign-in&lang=en", hash: "#J1-A-B" }, parsed), "/join#J1-A-B");
 
   assert.equal(sanitizePreviewRoute("//evil.example/phish"), null);
   assert.equal(sanitizePreviewRoute("/\\evil.example/phish"), null);
@@ -467,7 +468,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
   assert.equal(localScenarios.length, 65);
-  assert.equal(cloudScenarios.length, 16);
+  assert.equal(cloudScenarios.length, 18);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
   for (const scenario of PREVIEW_SCENARIOS) {

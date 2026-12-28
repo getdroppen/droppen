@@ -1,7 +1,11 @@
 // First, before any other module can read the address: a `#local-open=` token
-// comes off it (`lib/local-open.ts`), and so do the browser hand-off's
-// fragments — before the router or the service worker reads it.
+// comes off it (`lib/local-open.ts`), and so do a join code's secret
+// (`lib/join-boot.ts`), a sign-in link's token (`lib/sign-in-link-boot.ts`)
+// and the browser hand-off's fragments — before the router or the service
+// worker reads it.
 import "./lib/local-open-boot";
+import "./lib/join-boot";
+import { restoreSignInLink, signInLinkFragment } from "./lib/sign-in-link-boot";
 import { browserEnv, restoreReturn, takeReturn } from "./features/link/fragment-boot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
@@ -117,7 +121,8 @@ if (returning) {
   );
 } else {
   void resolveHostMode().then((mode) => {
-    const here = `${location.pathname}${location.search}${location.hash}`;
+    // A sign-in link goes along whole: what it says after the `#` is off this address already.
+    const here = `${location.pathname}${location.search}${signInLinkFragment() || location.hash}`;
     if (mode === "site") {
       // Not one of the public pages: the app's, on the app host.
       if (!frontPage(location.pathname)) return location.replace(appUrl(here));
@@ -137,18 +142,23 @@ if (returning) {
     const site = siteOrigin();
     if (site && frontPage(location.pathname)) return location.replace(`${site}${here}`);
     registerSw();
-    return loadPage(root, hubPages, ({ CloudApp }) =>
-      root.render(
-        <StrictMode>
-          <AppErrorBoundary>
-            <QueryClientProvider client={queryClient}>
-              <CloudApp>
-                <RouterProvider router={router} />
-              </CloudApp>
-            </QueryClientProvider>
-          </AppErrorBoundary>
-        </StrictMode>,
-      ),
+    return loadPage(
+      root,
+      hubPages,
+      ({ CloudApp }) =>
+        root.render(
+          <StrictMode>
+            <AppErrorBoundary>
+              <QueryClientProvider client={queryClient}>
+                <CloudApp>
+                  <RouterProvider router={router} />
+                </CloudApp>
+              </QueryClientProvider>
+            </AppErrorBoundary>
+          </StrictMode>,
+        ),
+      // A sign-in link lives in this page's memory only: back on the address for the reload, which takes it off again first thing.
+      { beforeReload: () => restoreSignInLink() },
     );
   });
 }

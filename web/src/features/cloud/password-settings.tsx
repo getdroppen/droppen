@@ -4,10 +4,11 @@ import { CircleNotchIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/cn";
 import type { CloudAccount } from "@/lib/hub/account";
 import { PASSWORD_MIN_CHARS, type Proof, type SignInMethods } from "@/lib/hub/api";
+import { useEmailSignIn } from "@/lib/hub/email-sign-in";
 import { pageCredentials, passkeyCancelled, passkeyReauth } from "@/lib/hub/passkey";
 import { openAddBrowser } from "./devices-nav";
 import { isPhone } from "./is-phone";
-import { danger, ErrorLine, errorText, field, Note, primary, quiet, secondary } from "./ui";
+import { danger, ErrorLine, errorText, field, Fold, Note, primary, quiet, secondary } from "./ui";
 
 /*
  * The account's password on its settings page (`account-settings.tsx`): the
@@ -104,6 +105,9 @@ export function PasswordForm({
 }) {
   const { t } = useTranslation();
   const proof = useProof(account, token, methods, webauthn);
+  // Signed in with a link and no idea of the password: only a person with no passkey is stuck here, and only where links are sent do they come.
+  const mayBeStuck = methods.password && methods.passkeys.length === 0;
+  const { on: sendsLinks } = useEmailSignIn(mayBeStuck);
   const [next, setNext] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -133,6 +137,11 @@ export function PasswordForm({
       )}
       <WaitingSignedOut waiting={waiting} />
       {proof.fields}
+      {mayBeStuck && sendsLinks && (
+        <Fold question={t("Don't know it?")} testId="password-unknown">
+          {t("Droppen cannot change it yet without the current password or one of your passkeys, and adding a passkey asks for the same. You can keep signing in with a link sent to your e-mail.")}
+        </Fold>
+      )}
       <label className="flex flex-col gap-1.5">
         <span className="text-2xs text-muted">{methods.password ? t("new password") : t("password")}</span>
         <input type="password" autoComplete="new-password" className={field} value={next} onChange={(e) => setNext(e.target.value)} autoFocus={forDevice} />

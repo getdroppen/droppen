@@ -29,14 +29,15 @@
  *   meanwhile stays. A read clears it and makes none; a record sealed
  *   installs the new key in the same transaction, so a store that will not
  *   take one clears nothing;
- * - forget: a wipe empties the whole key store, the two with it, in one
- *   transaction (`account/wipe.ts`).
+ * - forget: a wipe that finds no other account in the browser empties the
+ *   whole key store, the two with it, in one transaction; with another one
+ *   they stay, for what is sealed of it (`account/wipe.ts`).
  */
 import { hex, type KeyStore, type KeyStoreChange, type KeyStoreView, readKept, storeKeepsCryptoKeys } from "@/lib/e2e";
 import { isAesKey } from "./device-key";
 
 export const LOCAL_WRAP = "local-wrap/v1";
-const LOCAL_WRAP_ID = "local-wrap/v1#id";
+export const LOCAL_WRAP_ID = "local-wrap/v1#id";
 /** The records sealed under the local key, every account's: the user keys and the hosts' machine keys, with their lists, and the renewals under way. */
 const SEALED_LOCALLY = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/"];
 const UNREADABLE = "this browser could not read the key its user keys are sealed under; reload the page";

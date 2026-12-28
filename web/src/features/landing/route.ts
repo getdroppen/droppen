@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { appUrl, hostMode, siteOrigin } from "@/lib/hub/hosts";
+import { isJoinPath } from "@/lib/join-boot";
 
 /*
  * Cloud public pages live outside the app router, which mounts only when a
@@ -56,12 +57,14 @@ export function isFrontPath(pathname: string): boolean {
 }
 
 type FrontRoute = { [P in FrontPage]: { show: P } }[FrontPage];
-type BootRoute = FrontRoute | { show: "verify" } | { show: "auth" } | { show: "app"; replace?: string };
+type BootRoute = FrontRoute | { show: "verify" } | { show: "join" } | { show: "auth" } | { show: "app"; replace?: string };
 
 export function bootRoute(pathname: string, signedIn: boolean): BootRoute {
   const front = frontPage(pathname);
   if (front) return { show: front };
   if (publicPage(pathname) === "verify") return { show: "verify" };
+  // The link in a join code's QR code: a page of its own, which sees who is signed in here first.
+  if (isJoinPath(pathname)) return { show: "join" };
   if (!signedIn) return { show: "auth" };
   return isAuthPath(pathname) ? { show: "app", replace: APP_PATH } : { show: "app" };
 }

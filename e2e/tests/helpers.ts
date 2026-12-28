@@ -9,6 +9,10 @@ export const EVIL = process.env.E2E_EVIL_URL ?? "https://evil.test";
 export const HUB_WS = API.replace(/^https:/, "wss:");
 export const HOSTS = { app: new URL(APP).host, site: new URL(SITE).host, apex: new URL(APEX).host, api: new URL(API).host };
 
+/** The sign-in link the fake hub takes, and whose it is (`server/hub.mjs`). */
+export const LINK_TOKEN = "v1.e2e-link.1.sample";
+export const LINK_EMAIL = "ada@example.test";
+
 export const HUB_LOG = process.env.E2E_HUB_LOG ?? resolve(process.cwd(), ".e2e", "hub-log.jsonl");
 
 export interface HubEntry {
