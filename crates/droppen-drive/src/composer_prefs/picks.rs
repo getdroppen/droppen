@@ -1,7 +1,10 @@
 //! Driver callbacks ([`droppen_provider::PermissionPicks`]) and the
-//! [`ComposerPrefsStore`] methods that back them: permission fallbacks,
-//! dangerous-permission and stale-pick clearing, in-session model switches,
-//! and live-settings backfill with its per-session probe tracking.
+//! [`ComposerPrefsStore`] methods that write a session's row for them:
+//! permission fallbacks, dangerous-permission and stale-pick clearing,
+//! in-session model switches, and the backfill of missing fields from live
+//! settings or a transcript, with the record of which transcripts were
+//! already probed. The one read, [`ComposerPrefsStore::last_model_for_account`],
+//! stays with the store.
 
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Optional;
