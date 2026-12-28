@@ -47,7 +47,7 @@ question before it goes on. It is written in English and in Chinese (`say()` in
 | `app-split` | `tour-app` | A split screen: Claude Code with a diff and a test run, Codex, the dev server's terminal | Homepage |
 | `app-terminal` | `tour-app` | A terminal: `git log` and `npm test` | |
 | `cloud-devices` | `tour-devices` | my.droppen.app: the account's plan and devices | |
-| `phone-needs-you` | `tour-phone` | my.droppen.app on a phone: devices, and what needs you on all of them | Homepage, READMEs, social card |
+| `phone-needs-you` | `tour-phone` | my.droppen.app on a phone: what needs you across every device, and the devices below | Homepage, READMEs, social card |
 | `phone-session` | `tour-phone` | The question, opened from that list | Homepage, READMEs |
 | `security-pair` | `tour-pair` | A phone's QR code, to be let in to the account | |
 
