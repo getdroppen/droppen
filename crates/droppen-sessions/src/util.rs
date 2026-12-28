@@ -5,16 +5,18 @@
 //! its `.openapi()` name in the former TypeScript server's `schemas.ts` rather
 //! than after the internal `NormalizedItem`.
 
+mod readers;
+
 use std::path::{Path, PathBuf};
 
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use droppen_http::openapi_ext::Nullable;
 use droppen_base::text::is_image_ext;
 
-use crate::compressed;
+pub(crate) use readers::line_text;
+pub use readers::{read_head_lines, read_tail_lines, BackwardLines, LossyLines};
 
 /// Body text must never be cut in practice — there is no way to read the rest.
 /// These are emergency backstops for pathological items, not display budgets.
@@ -702,6 +704,7 @@ impl<T: Clone> FileCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compressed;
 
     /// A cross-session envelope is not what a title is for: the sender's words
     /// are. The envelope spans lines, so a title taken off the first line alone

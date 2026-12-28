@@ -1,3 +1,16 @@
+//! Bounded and lossy-UTF-8 line readers for JSONL transcript files.
+//!
+//! Provides byte-capped head and tail readers ([`read_head_lines`],
+//! [`read_tail_lines`]), a growing-chunk backwards line scanner
+//! ([`BackwardLines`]), and a streaming lossy line reader ([`LossyLines`])
+//! alongside its terminator-stripping helper ([`line_text`]).
+
+use std::path::Path;
+
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use crate::compressed;
+
 /// Read at most `max_bytes` from the tail of a file and return complete JSONL lines.
 ///
 /// The transcript in the form it is on disk ([`crate::compressed`]): a
