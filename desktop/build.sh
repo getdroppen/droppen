@@ -43,6 +43,10 @@
 #               their main programs fused with lipo, the universal --sidecar
 #               in, sealed ad hoc again, then the same checks as a build here.
 #               Nothing is compiled. release.yml builds the two in parallel.
+#               With --no-dmg this also runs on Linux (llvm-lipo and python3),
+#               where nothing can seal the app or read a seal: it is left
+#               unsealed, and desktop/notarise.sh, which signs every release
+#               over whatever seal it has, checks the seal and entitlements.
 #
 # The server is built exactly as scripts/release-public.sh builds the public
 # release (the web app as the public distribution, the builder's paths
@@ -143,7 +147,7 @@ PUBLIC_REPO=${DROPPEN_RELEASE_REPO:-getdroppen/droppen}
 MIN_FREE_GB=${DROPPEN_MIN_FREE_GB:-25}
 WORK=${DROPPEN_DESKTOP_WORK:-/tmp/droppen-desktop-build/work}
 TOOLS=${DROPPEN_TOOLS_DIR:-$HOME/.cache/droppen-desktop/tools}
-JOBS=${DROPPEN_BUILD_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}
+JOBS=${DROPPEN_BUILD_JOBS:-$(( $(getconf _NPROCESSORS_ONLN) / 2 ))}
 [ "$JOBS" -ge 1 ] || JOBS=1
 
 case "$ARCH" in
@@ -153,8 +157,13 @@ case "$ARCH" in
   *) echo "--arch is universal, aarch64 or x86_64, not $ARCH" >&2; exit 2 ;;
 esac
 
-[ "$(uname -s)" = Darwin ] || die "this builds a macOS app and needs a Mac"
-for tool in git cargo rustup lipo shasum hdiutil codesign ditto; do
+TOOLS_NEEDED=(git cargo rustup lipo shasum hdiutil codesign ditto)
+if ! on_mac; then
+  { [ "${#FROM_APPS[@]}" -gt 0 ] && [ -n "$NOTICES_FROM" ] && [ "$NO_DMG" = 1 ]; } \
+    || die "this builds a macOS app and needs a Mac (only --from-apps with --notices and --no-dmg does without one)"
+  TOOLS_NEEDED=(git llvm-lipo python3)
+fi
+for tool in "${TOOLS_NEEDED[@]}"; do
   command -v "$tool" >/dev/null || die "missing $tool"
 done
 # The licence and notices (every build but --e2e) need Node and cargo-about,
@@ -285,6 +294,8 @@ fi
 
 CARGO_HOME_DIR=${CARGO_HOME:-$HOME/.cargo}
 REMAP="--remap-path-prefix=$SRC=/droppen --remap-path-prefix=$CARGO_HOME_DIR=/cargo"
+# An app bundle, whole, as it is.
+copy_app() { if on_mac; then ditto "$1" "$2"; else cp -Rp "$1" "$2"; fi; }
 SIDECAR_OUT="$WORK/sidecar/$BIN_NAME"
 mkdir -p "$WORK/sidecar"
 
@@ -295,8 +306,9 @@ mkdir -p "$WORK/sidecar"
 # skips it.
 HOME_HINT=" (if the build said \"stripping debug info with rust-objcopy failed\", put rustup's cargo proxy first on PATH — Homebrew's is in /opt/homebrew/opt/rustup/bin — not a toolchain's bin/)"
 check_binary() { # path — the same checks as scripts/release-public.sh
-  local bin=$1
-  if LC_ALL=C grep -aqF "$HOME/" "$bin"; then die "$bin: still names paths under $HOME$HOME_HINT"; fi
+  local bin=$1 home
+  home=$(builder_home "$bin")
+  [ -z "$home" ] || die "$bin: still names paths under $home$HOME_HINT"
   echo "ok: $(lipo -archs "$bin") $bin: no \$HOME paths"
 }
 
@@ -317,14 +329,26 @@ if [ -n "$SIDECAR" ]; then
   # as release-public.sh builds it. Another one would ship under this app's
   # version, and the notices would not be its own. The revision is compared
   # as a commit, not as text: git's short form grows with the repository.
-  SIDE_VERSION=$("$SIDECAR_OUT" --version 2>/dev/null) || die "cannot run $SIDECAR --version to check it is the server of $SHA"
-  SIDE_REV=${SIDE_VERSION##*+g}
-  if [ "$SIDE_REV" = "$SIDE_VERSION" ] || [ "${SIDE_VERSION%+g*}" != "$SERVER_VERSION" ] \
-    || ! [[ "$SIDE_REV" =~ ^[0-9a-f]{7,40}$ ]] \
-    || [ "$(git -C "$REPO" rev-parse --verify --quiet "$SIDE_REV^{commit}" 2>/dev/null)" != "$SHA" ]; then
-    die "$SIDECAR says it is \"$SIDE_VERSION\", not $SERVER_VERSION+g<a revision of $SHA>: it is not the server of this ref"
+  if ! on_mac; then
+    # It cannot run here; the Mac that built each slice ran it. Every slice
+    # must carry this ref's version as text, its commit in any short form.
+    for slice in $(lipo -archs "$SIDECAR_OUT"); do
+      lipo -thin "$slice" -output "$WORK/sidecar/slice" "$SIDECAR_OUT"
+      names_commit "$WORK/sidecar/slice" "$SERVER_VERSION" "$SHA" "$REPO" \
+        || die "$SIDECAR's $slice slice does not say $SERVER_VERSION+g<a revision of $SHA>: it is not the server of this ref"
+    done
+    rm -f "$WORK/sidecar/slice"
+    echo "ok: every slice of the sidecar says it is $SERVER_VERSION built from $SHA, this ref's server"
+  else
+    SIDE_VERSION=$("$SIDECAR_OUT" --version 2>/dev/null) || die "cannot run $SIDECAR --version to check it is the server of $SHA"
+    SIDE_REV=${SIDE_VERSION##*+g}
+    if [ "$SIDE_REV" = "$SIDE_VERSION" ] || [ "${SIDE_VERSION%+g*}" != "$SERVER_VERSION" ] \
+      || ! [[ "$SIDE_REV" =~ ^[0-9a-f]{7,40}$ ]] \
+      || [ "$(git -C "$REPO" rev-parse --verify --quiet "$SIDE_REV^{commit}" 2>/dev/null)" != "$SHA" ]; then
+      die "$SIDECAR says it is \"$SIDE_VERSION\", not $SERVER_VERSION+g<a revision of $SHA>: it is not the server of this ref"
+    fi
+    echo "ok: the sidecar is $SIDE_VERSION, this ref's server"
   fi
-  echo "ok: the sidecar is $SIDE_VERSION, this ref's server"
 fi
 if [ -z "$SIDECAR" ] || { [ "$E2E" = 0 ] && [ -z "$NOTICES_FROM" ]; }; then
   say "web app"
@@ -350,7 +374,8 @@ if [ "$E2E" = 0 ]; then
     run_watched "${web_env[@]}" "$REPO/desktop/third-party-notices.sh" "$SRC" "$LEGAL/THIRD_PARTY_NOTICES" "$VERSION" "$SERVER_VERSION" "$REV" \
       || die "THIRD_PARTY_NOTICES failed (see above)"
   fi
-  if LC_ALL=C grep -qF "$HOME/" "$LEGAL/THIRD_PARTY_NOTICES"; then die "THIRD_PARTY_NOTICES names paths under $HOME"; fi
+  home=$(builder_home "$LEGAL/THIRD_PARTY_NOTICES")
+  [ -z "$home" ] || die "THIRD_PARTY_NOTICES names paths under $home"
   # The release text check (scripts/release-text-check.sh): no personal names
   # but the copyright holder's on the copyright line.
   for legal in LICENSE THIRD_PARTY_NOTICES; do
@@ -388,7 +413,7 @@ if [ -z "$SIDECAR" ]; then
 fi
 rm -rf "$SRC/node_modules" "$SRC/web/node_modules"
 chmod +x "$SIDECAR_OUT"
-if "$SIDECAR_OUT" --version >/dev/null 2>&1; then
+if on_mac && "$SIDECAR_OUT" --version >/dev/null 2>&1; then
   echo "sidecar: $("$SIDECAR_OUT" --version) [$(lipo -archs "$SIDECAR_OUT")]"
 fi
 # Tauri's sidecar naming: <name>-<target triple>. A universal build compiles
@@ -453,11 +478,11 @@ if [ "${#FROM_APPS[@]}" -gt 0 ]; then
   diff -r "$A64/Contents/Resources" "$X64/Contents/Resources" >/dev/null || die "the two apps' Resources differ"
   [ "$(cd "$A64" && find . -path ./Contents/_CodeSignature -prune -o -print | LC_ALL=C sort)" = "$(cd "$X64" && find . -path ./Contents/_CodeSignature -prune -o -print | LC_ALL=C sort)" ] \
     || die "the two apps do not hold the same files"
-  [ "$(ls "$A64/Contents/MacOS")" = "$(printf '%s\n' "$PRODUCT" "$BIN_NAME" | LC_ALL=C sort)" ] || die "the apps' Contents/MacOS is not $PRODUCT and $BIN_NAME"
+  [ "$(LC_ALL=C ls "$A64/Contents/MacOS")" = "$(printf '%s\n' "$PRODUCT" "$BIN_NAME" | LC_ALL=C sort)" ] || die "the apps' Contents/MacOS is not $PRODUCT and $BIN_NAME"
   BUNDLE="$WORK/assembled/bundle"
   APP="$BUNDLE/macos/$PRODUCT.app"
   mkdir -p "$BUNDLE/macos"
-  ditto "$A64" "$APP"
+  copy_app "$A64" "$APP"
   rm -rf "$APP/Contents/_CodeSignature"
   lipo -create -output "$APP/Contents/MacOS/$PRODUCT" "$A64/Contents/MacOS/$PRODUCT" "$X64/Contents/MacOS/$PRODUCT"
   cp "$SIDECAR_OUT" "$APP/Contents/MacOS/$BIN_NAME"
@@ -466,8 +491,10 @@ if [ "${#FROM_APPS[@]}" -gt 0 ]; then
   # were (desktop/notarise.sh signs the release with the Developer ID).
   ENTITLEMENTS=$SRC/desktop/src-tauri/Entitlements.plist
   [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
-  codesign --force --options runtime --sign - "$APP/Contents/MacOS/$BIN_NAME"
-  codesign --force --options runtime --sign - --entitlements "$ENTITLEMENTS" "$APP"
+  if on_mac; then
+    codesign --force --options runtime --sign - "$APP/Contents/MacOS/$BIN_NAME"
+    codesign --force --options runtime --sign - --entitlements "$ENTITLEMENTS" "$APP"
+  fi
 else
 say "app: $TAURI_TARGET$([ "$E2E" = 1 ] && echo ' (e2e test build)')"
 # CI=true keeps Tauri from scripting the Finder. Strip Apple signing /
@@ -510,7 +537,8 @@ for bin in "$APP/Contents/MacOS/Droppen" "$APP/Contents/MacOS/$BIN_NAME"; do
 done
 check_binary "$APP/Contents/MacOS/$BIN_NAME"
 # The app's own binary: no builder paths either.
-if LC_ALL=C grep -aqF "$HOME/" "$APP/Contents/MacOS/Droppen"; then die "Droppen: still names paths under $HOME$HOME_HINT"; fi
+home=$(builder_home "$APP/Contents/MacOS/Droppen")
+[ -z "$home" ] || die "Droppen: still names paths under $home$HOME_HINT"
 echo "ok: Droppen: no \$HOME paths"
 # What the app's program must contain is looked for in each architecture's
 # program on its own (a universal binary would pass with it in one slice
@@ -557,19 +585,27 @@ fi
 PUBKEY=$(sed -n 's/.*"pubkey": *"\([^"]*\)".*/\1/p' "$SRC/desktop/src-tauri/tauri.conf.json")
 { [ -n "$PUBKEY" ] && in_every_slice "$PUBKEY"; } || die "the app's program does not carry the updater public key of tauri.conf.json (in every architecture: $(lipo -archs "$APP/Contents/MacOS/Droppen"))"
 echo "ok: the updater public key is the one in tauri.conf.json, in each of $(lipo -archs "$APP/Contents/MacOS/Droppen") (key $(printf '%s' "$PUBKEY" | base64 -d | sed -n 's/^untrusted comment: minisign public key: //p'))"
-BUILT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
+BUILT_ID=$(plist_value "$APP/Contents/Info.plist" CFBundleIdentifier)
 [ "$BUILT_ID" = "$WANT_ID" ] || die "the bundle id is $BUILT_ID, but the app is compiled as $WANT_ID (desktop/core/src/identity.rs): it would refuse to start"
 echo "ok: bundle id $BUILT_ID, the app's own (core/src/identity.rs)"
-plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" | grep -qx "$VERSION" || die "wrong bundle version"
-MIC_DESC=$(plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+plist_value "$APP/Contents/Info.plist" CFBundleShortVersionString | grep -qx "$VERSION" || die "wrong bundle version"
+MIC_DESC=$(plist_value "$APP/Contents/Info.plist" NSMicrophoneUsageDescription 2>/dev/null || true)
 [ -n "$MIC_DESC" ] || die "$APP/Contents/Info.plist is missing NSMicrophoneUsageDescription"
 echo "ok: Info.plist has NSMicrophoneUsageDescription"
-AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
-[ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement"
-echo "ok: codesign entitlements include com.apple.security.device.audio-input"
-SIDECAR_ENT=$(codesign -d --entitlements - --xml "$APP/Contents/MacOS/$BIN_NAME" 2>/dev/null || true)
-[ -z "$SIDECAR_ENT" ] || die "$APP/Contents/MacOS/$BIN_NAME must not carry codesign entitlements"
-echo "ok: sidecar carries no codesign entitlements"
+if on_mac; then
+  AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
+  [ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement"
+  echo "ok: codesign entitlements include com.apple.security.device.audio-input"
+  SIDECAR_ENT=$(codesign -d --entitlements - --xml "$APP/Contents/MacOS/$BIN_NAME" 2>/dev/null || true)
+  [ -z "$SIDECAR_ENT" ] || die "$APP/Contents/MacOS/$BIN_NAME must not carry codesign entitlements"
+  echo "ok: sidecar carries no codesign entitlements"
+else
+  # What the release is signed with (desktop/notarise.sh reads the same file,
+  # and checks what the signed app and sidecar carry).
+  [ "$(plist_value "$ENTITLEMENTS" com.apple.security.device.audio-input)" = true ] \
+    || die "$ENTITLEMENTS does not grant com.apple.security.device.audio-input"
+  echo "ok: Entitlements.plist grants com.apple.security.device.audio-input (the app is not sealed here: desktop/notarise.sh signs it and checks what it carries)"
+fi
 if [ "$E2E" = 0 ]; then
   # The licence and the notices, in the app as they were checked above.
   for legal in LICENSE THIRD_PARTY_NOTICES; do
@@ -581,8 +617,15 @@ if [ "$E2E" = 0 ]; then
   done
   echo "ok: Contents/Resources has LICENSE and THIRD_PARTY_NOTICES"
 fi
-codesign --verify --deep --strict "$APP" && echo "codesign: $(codesign -dv "$APP" 2>&1 | sed -n 's/^Signature=//p;s/^Authority=//p' | head -1)"
-ditto "$APP" "$OUT/$PRODUCT.app"
+if ! on_mac; then
+  # No stale seal of one of the two builds.
+  [ ! -e "$APP/Contents/_CodeSignature" ] || die "$APP still has a build's seal"
+  echo "not sealed: to open it on a Mac first, codesign --force --sign - it there"
+else
+  codesign --verify --deep --strict "$APP" || die "$APP's seal does not verify"
+  echo "codesign: $(codesign -dv "$APP" 2>&1 | sed -n 's/^Signature=//p;s/^Authority=//p' | head -1)"
+fi
+copy_app "$APP" "$OUT/$PRODUCT.app"
 if [ "$E2E" = 1 ]; then
   echo "An end-to-end test build (feature e2e). Never ship or upload it." > "$OUT/E2E-TEST-BUILD.txt"
 elif [ "$NO_DMG" = 1 ]; then

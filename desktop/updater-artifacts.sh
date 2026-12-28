@@ -54,7 +54,8 @@
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (an Actions secret)
 #   DROPPEN_UPDATE_SIGNER  a built droppen-update-signer (desktop/update-signer,
 #                          which signs as `tauri signer sign --app-version` does)
-#                          to use instead of `cargo run` there
+#                          to use instead of `cargo run` there; in release.yml
+#                          update-signer/sign.mjs, which runs it as WebAssembly
 #   DROPPEN_UPDATE_MANIFEST  a built droppen-update-manifest to use instead of
 #                          `cargo run` in desktop/
 #   DROPPEN_RELEASE_REPO   the repository releases are published in (getdroppen/droppen)
