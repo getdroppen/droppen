@@ -444,8 +444,8 @@ export const zhCN: Record<string, string> = {
     "当会话完成一轮回复或需要你输入时，提醒这个浏览器。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "已被该站点屏蔽 —— 请在浏览器的网站设置里重新允许通知。",
-  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
-    "在 iPhone 和 iPad 上，要先把 Droppen 加到主屏幕才能收通知。点「分享」，再点「添加到主屏幕」，从主屏幕打开 Droppen（可能要再登录一次），然后在这里打开。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”. Open Droppen from there (you may have to sign in again), then turn on push notifications in Settings.":
+    "在 iPhone 和 iPad 上，要先把 Droppen 加到主屏幕才能收通知。点「分享」，再点「添加到主屏幕」。从主屏幕打开 Droppen（可能要再登录一次），再到设置里打开「推送通知」。",
   "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
     "这里用不了。通知需要支持网页推送的浏览器，并且网页要用 https 或 localhost 打开。",
   "phone notifications": "手机推送",

@@ -444,8 +444,8 @@ export const ja: Record<string, string> = {
     "セッションが応答を終えたとき、または入力を求めたときにこのブラウザへ通知します。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "このサイトではブロックされています。ブラウザのサイト設定で通知を再度許可してください。",
-  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
-    "iPhone や iPad で通知を受け取るには、Droppen をホーム画面に追加する必要があります。共有ボタンをタップして「ホーム画面に追加」を選び、ホーム画面から Droppen を開いて（再度ログインが必要になる場合があります）、ここをオンにしてください。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”. Open Droppen from there (you may have to sign in again), then turn on push notifications in Settings.":
+    "iPhone や iPad で通知を受け取るには、Droppen をホーム画面に追加する必要があります。共有ボタンをタップして「ホーム画面に追加」を選びます。ホーム画面から Droppen を開いて（再度ログインが必要になる場合があります）、設定で「プッシュ通知」をオンにしてください。",
   "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
     "ここでは利用できません。通知には、Web プッシュに対応したブラウザと、https または localhost で開いたページが必要です。",
   "phone notifications": "スマホ通知",

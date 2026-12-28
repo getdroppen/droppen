@@ -444,8 +444,8 @@ export const zhTW: Record<string, string> = {
     "當工作階段完成一輪回覆或需要你輸入時，提醒這個瀏覽器。",
   "Blocked for this site — re-allow notifications in the browser's site settings.":
     "已被該網站封鎖 —— 請在瀏覽器的網站設定裡重新允許通知。",
-  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”, open Droppen from there (you may have to sign in again), and turn this on.":
-    "在 iPhone 和 iPad 上，必須先把 Droppen 加入主畫面才能收通知。點「分享」，再點「加入主畫面」，從主畫面開啟 Droppen（可能需要重新登入），然後在這裡開啟。",
+  "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”. Open Droppen from there (you may have to sign in again), then turn on push notifications in Settings.":
+    "在 iPhone 和 iPad 上，必須先把 Droppen 加入主畫面才能收通知。點「分享」，再點「加入主畫面」。從主畫面開啟 Droppen（可能需要重新登入），再到設定裡開啟「推播通知」。",
   "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.":
     "這裡無法使用。通知需要支援網頁推播的瀏覽器，並且網頁必須透過 https 或 localhost 開啟。",
   "phone notifications": "手機推播",
