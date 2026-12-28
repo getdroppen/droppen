@@ -127,7 +127,7 @@ const LINES: readonly CopyRow[] = [
   ["One list of what needs you", "需要你的会话汇总", "需要你的工作階段彙總", "対応待ちをひとつのリストに"],
   [
     "Sessions that are asking, unread or still running, from every computer, in one list. Open a computer to see all of its sessions.",
-    "每台电脑上在问你、未读或仍在运行的会话都会汇总到一张列表。点进一台电脑，可以查看它的全部会话。",
+    "每台电脑上等你回应、未读或仍在运行的会话都会汇总到一张列表。点进一台电脑，可以查看它的全部会话。",
     "每台電腦上正在提問、未讀或仍在執行的工作階段都會彙總到同一份清單。點進一台電腦，可以查看它的全部工作階段。",
     "確認待ち、未読、実行中のセッションが、すべてのコンピュータからひとつのリストに集まります。コンピュータを開くと、その全セッションを確認できます。",
   ],
@@ -191,7 +191,7 @@ const LINES: readonly CopyRow[] = [
   ["See what needs you, across computers.", "需要你的会话，跨电脑汇总。", "需要你的工作階段，跨電腦彙總。", "対応が必要なセッションを、すべてのコンピュータから一覧で。"],
   [
     "Connect Mac and Linux computers to one account. Sessions that are asking, unread, or still running appear together in one list. Open a computer to see all of its sessions.",
-    "把多台 Mac 和 Linux 电脑接入同一个账号。在问你、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。",
+    "把多台 Mac 和 Linux 电脑接入同一个账号。等你回应、未读或仍在运行的会话会汇总在一张列表里；点进某台电脑可查看它的全部会话。",
     "將多台 Mac 與 Linux 電腦接入同一個帳號。正在提問、未讀或仍在執行的工作階段會彙總在同一份清單；點進某台電腦可查看它的全部工作階段。",
     "Mac や Linux コンピュータをひとつのアカウントに接続。確認待ち、未読、実行中のセッションがひとつのリストに集まります。各コンピュータを開くと、その全セッションを見られます。",
   ],

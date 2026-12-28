@@ -87,7 +87,13 @@ const SHOTS = {
     size: [2560, 1600],
     pose: (page) => page.locator(".xterm-rows").waitFor(),
   },
-  "cloud-devices": { device: DESKTOP, origin: CLOUD, query: "scenario=tour-devices", size: [2000, 1250], pose: (page) => page.getByTestId("needs-you-ledger").waitFor() },
+  "cloud-devices": {
+    device: { ...DESKTOP, viewport: { width: 1280, height: 838 } },
+    origin: CLOUD,
+    query: "scenario=tour-devices",
+    size: [2000, 1310],
+    pose: (page) => page.getByTestId("needs-you-ledger").waitFor(),
+  },
   "phone-needs-you": { device: PHONE, origin: CLOUD, query: "scenario=tour-phone", size: [640, 1386], pose: (page) => page.getByTestId("needs-you-ledger").waitFor() },
   "phone-session": {
     device: PHONE,
