@@ -135,41 +135,30 @@ impl AcpParser {
         let entry = LineEntry::new(&raw);
         match entry.str("type") {
             "delta" => self.feed_delta(items, &entry),
-            kind @ ("assistant" | "thinking") => self.feed_complete_run(items, kind, &entry),
+            "assistant" | "thinking" => self.feed_complete_run(items, &entry),
             "session" | "session_switch" | "usage" | "config" => {}
-            other => {
-                self.close_run(items);
-                self.feed_closed_event(items, other, &entry);
-            }
+            _ => self.close_run_and_draw(items, &entry),
         }
     }
 
-    /// Dispatch a record that always closes any open streaming run first.
-    /// Unrecognized types still close the open run and emit no item.
-    fn feed_closed_event(&mut self, items: &mut ItemLog, event_type: &str, entry: &LineEntry<'_>) {
-        match event_type {
-            "user" => items.push(user_item(entry.raw, entry.at)),
-            "tool_call" => self.feed_tool_call(items, entry),
-            "tool_result" => self.feed_tool_result(items, entry),
-            "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", entry.at)),
-            "turn_end" => {
-                if let Some(item) = entry.turn_end_item() {
-                    items.push(item);
-                }
-            }
-            "error" => items.push(entry.error_item()),
-            "notice" => {
-                if let Some(item) = entry.notice_item() {
-                    items.push(item);
-                }
-            }
-            "turbo" => items.push(entry.turbo_item()),
-            "mcp_notice" => {
-                if let Some(item) = McpNotice::item(entry.raw, entry.at) {
-                    items.push(item);
-                }
-            }
-            _ => {}
+    /// Close any open streaming run, then draw the record: any type not handled
+    /// in [`Self::feed_line`] ends the run, unrecognized types included.
+    fn close_run_and_draw(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+        self.close_run(items);
+        let item = match entry.str("type") {
+            "tool_call" => return self.feed_tool_call(items, entry),
+            "tool_result" => Some(self.tool_result_item(entry)),
+            "user" => Some(user_item(entry.raw, entry.at)),
+            "compact" => Some(make_item(Role::System, ItemKind::Compact, "Context compacted", entry.at)),
+            "turn_end" => entry.turn_end_item(),
+            "error" => Some(entry.error_item()),
+            "notice" => entry.notice_item(),
+            "turbo" => Some(entry.turbo_item()),
+            "mcp_notice" => McpNotice::item(entry.raw, entry.at),
+            _ => None,
+        };
+        if let Some(item) = item {
+            items.push(item);
         }
     }
 
@@ -188,10 +177,10 @@ impl AcpParser {
     }
 
     /// Finalize an `assistant` or `thinking` record: reuse the open run's start
-    /// timestamp and discard its buffered delta text when kinds match; otherwise
-    /// close the mismatched run before appending the new item.
-    fn feed_complete_run(&mut self, items: &mut ItemLog, record_type: &str, entry: &LineEntry<'_>) {
-        let kind = if record_type == "assistant" { "text" } else { "thinking" };
+    /// timestamp (falling back to this record's timestamp) and discard buffered
+    /// delta text when kinds match; otherwise close the mismatched run first.
+    fn feed_complete_run(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+        let kind = if entry.str("type") == "assistant" { "text" } else { "thinking" };
         let started = match self.run.take() {
             Some((running, _, started)) if running == kind => started,
             other => {
@@ -205,7 +194,8 @@ impl AcpParser {
 
     /// Record a `tool_call`, refining an existing item in place when `refine`
     /// hits a tracked non-empty `id`. Empty ids omit `tool_use_id` but still
-    /// register in `tools` and `drawn` to preserve existing parser state.
+    /// register under `""` in `tools` and `drawn`, so a later id-less
+    /// `tool_result` inherits the most recent id-less call's tool name.
     fn feed_tool_call(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
         let id = entry.str("id");
         let name = tool_name(entry.str("kind"));
@@ -235,10 +225,11 @@ impl AcpParser {
         items.push(item);
     }
 
-    /// Refine an already-drawn tool call in place. Returns `true` whenever `id`
-    /// hits `drawn` (even if `index` is out of bounds in `items`) so the caller
-    /// does not emit a duplicate item; a generic `"tool"` kind keeps the
-    /// existing tool name, and structured input headlines resist title-only overwrites.
+    /// Refine an already-drawn tool call in place. Returns `true` whenever a
+    /// non-empty `id` hits `drawn` (even if `index` is out of bounds in `items`)
+    /// so the caller does not emit a duplicate item; a generic `"tool"` kind
+    /// keeps the existing tool name, and structured input headlines resist
+    /// title-only overwrites.
     fn refine_tool_call(&mut self, items: &mut ItemLog, id: &str, name: &str, entry: &LineEntry<'_>) -> bool {
         if id.is_empty() {
             return false;
@@ -276,9 +267,9 @@ impl AcpParser {
         true
     }
 
-    /// Record a `tool_result`, normalizing CRLF line endings, trimming blank
-    /// output to `"no output"`, and inheriting `tool_name` from `self.tools`.
-    fn feed_tool_result(&mut self, items: &mut ItemLog, entry: &LineEntry<'_>) {
+    /// Build a `tool_result` item, normalizing CRLF line endings, trimming
+    /// blank output to `"no output"`, and inheriting `tool_name` from `self.tools`.
+    fn tool_result_item(&self, entry: &LineEntry<'_>) -> TranscriptItem {
         let id = entry.str("id");
         let output = entry.str("output").replace("\r\n", "\n");
         let output = output.trim();
@@ -296,12 +287,11 @@ impl AcpParser {
             entry.at,
         );
         item.result_of = (!id.is_empty()).then(|| id.to_owned());
-        items.push(item);
+        item
     }
 }
 
-/// Borrowed JSONL record with its parsed timestamp and typed field readers,
-/// avoiding passing `(entry, at)` and lookup closures across event handlers.
+/// Borrowed JSONL record with its parsed timestamp and typed field readers.
 struct LineEntry<'a> {
     raw: &'a Map<String, Value>,
     at: Option<&'a str>,

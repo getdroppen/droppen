@@ -588,3 +588,103 @@ fn resume_across_every_line_boundary_matches_single_pass_parse() {
         assert_items_eq(&resumed_items, &whole);
     }
 }
+
+#[test]
+fn every_drawn_event_closes_the_open_run_first() {
+    let mut exp_tool_call = make_tool_item(
+        Role::Assistant,
+        ItemKind::ToolUse,
+        ToolDisplay::call("read", "Read", None, None),
+        Some("t2"),
+    );
+    exp_tool_call.tool_use_id = Some("c1".into());
+
+    let mut exp_tool_result = make_tool_item(
+        Role::User,
+        ItemKind::ToolResult,
+        ToolDisplay {
+            tool_name: None,
+            text: "ok".into(),
+            detail: Some("ok".into()),
+            is_error: false,
+            ..ToolDisplay::default()
+        },
+        Some("t2"),
+    );
+    exp_tool_result.result_of = Some("c1".into());
+
+    let mut exp_error = make_item(Role::System, ItemKind::Text, "boom", Some("t2"));
+    exp_error.is_error = true;
+
+    let mut exp_turbo = make_item(
+        Role::System,
+        ItemKind::Text,
+        "Turbo off: this session's agent runs without --yolo",
+        Some("t2"),
+    );
+    exp_turbo.turbo = Some(TurboChange {
+        on: false,
+        flag: "--yolo".into(),
+        mode: None,
+    });
+
+    let mut exp_mcp = make_item(
+        Role::System,
+        ItemKind::Text,
+        "The agent could not start with the extra MCP server alpha, so this session runs without it. Check it in Settings.",
+        Some("t2"),
+    );
+    exp_mcp.mcp_notice = Some(McpNotice {
+        reason: McpNoticeReason::AgentRefused,
+        servers: vec!["alpha".into()],
+    });
+
+    let cases = [
+        (
+            json!({"type": "user", "text": "hi", "timestamp": "t2"}),
+            make_item(Role::User, ItemKind::Text, "hi", Some("t2")),
+        ),
+        (
+            json!({"type": "tool_call", "id": "c1", "kind": "read", "title": "Read", "timestamp": "t2"}),
+            exp_tool_call,
+        ),
+        (
+            json!({"type": "tool_result", "id": "c1", "status": "completed", "output": "ok", "timestamp": "t2"}),
+            exp_tool_result,
+        ),
+        (
+            json!({"type": "compact", "timestamp": "t2"}),
+            make_item(Role::System, ItemKind::Compact, "Context compacted", Some("t2")),
+        ),
+        (
+            json!({"type": "turn_end", "stopReason": "cancelled", "timestamp": "t2"}),
+            make_item(Role::System, ItemKind::Text, "Interrupted", Some("t2")),
+        ),
+        (json!({"type": "error", "message": "boom", "timestamp": "t2"}), exp_error),
+        (
+            json!({"type": "notice", "message": "fyi", "timestamp": "t2"}),
+            make_item(Role::System, ItemKind::Text, "fyi", Some("t2")),
+        ),
+        (json!({"type": "turbo", "on": false, "flag": "--yolo", "timestamp": "t2"}), exp_turbo),
+        (
+            json!({"type": "mcp_notice", "reason": "agent_refused", "servers": ["alpha"], "timestamp": "t2"}),
+            exp_mcp,
+        ),
+    ];
+
+    for (event, expected_middle) in cases {
+        let items = parse_values(&[
+            json!({"type": "delta", "kind": "text", "text": "before", "timestamp": "t1"}),
+            event,
+            json!({"type": "delta", "kind": "text", "text": "after", "timestamp": "t3"}),
+        ]);
+        assert_items_eq(
+            &items,
+            &[
+                make_item(Role::Assistant, ItemKind::Text, "before", Some("t1")),
+                expected_middle,
+                make_item(Role::Assistant, ItemKind::Text, "after", Some("t3")),
+            ],
+        );
+    }
+}
