@@ -416,3 +416,6 @@ pub fn spoken_texts(entry: &Map<String, Value>) -> Vec<String> {
         .map(|text| vec![text.to_string()])
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests;
