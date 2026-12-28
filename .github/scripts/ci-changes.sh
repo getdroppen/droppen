@@ -34,6 +34,9 @@
 #    install-key.sh, LICENSE, scripts/notices/attributions.txt and
 #    web/owner-placeholders.txt, and run desktop/build.sh and what
 #    publish-release.sh runs (dmg-ticket.mjs, release-lib.sh);
+#  - no job here runs the tests that need a Mac, but the release tooling's
+#    tests hold their names, which a release goes by (mac-checks.sh), to the
+#    three files that have them;
 #  - the desktop core tests read desktop/build.sh, desktop/e2e-identity.sh,
 #    scripts/install.sh, the root Cargo.toml and
 #    crates/droppen-search-path (the path dependency it compiles,
@@ -158,6 +161,11 @@ while IFS= read -r path; do
   case "$path" in
     crates/*|Cargo.toml|Cargo.lock|rustfmt.toml|layers.json|.config/*|.cargo/*|openapi/openapi.json|packages/plugin-sdk/test/engine-vectors.json|scripts/check-open-boundary.mjs|scripts/check-layers.mjs|scripts/check-layers.test.mjs|scripts/check-sdk-crate-deps.sh|scripts/check-serde-json-order.sh|scripts/install.sh|scripts/install-service.test.mjs)
       server=1; matched=1 ;;
+  esac
+
+  case "$path" in
+    crates/droppen-acp/src/client/*|crates/droppen-base/src/procs.rs|crates/droppen-drive/src/mcp/host.rs|crates/droppen-drive/src/mcp/host/*)
+      release_tooling=1; matched=1 ;;
   esac
 
   case "$path" in

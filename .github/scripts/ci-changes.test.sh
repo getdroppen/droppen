@@ -49,6 +49,10 @@ expect "the lock file" "Cargo.lock" server
 expect "the root manifest" "Cargo.toml" server desktop_core
 expect "a crate, a manifest or a module of it" "crates/droppen-acp/Cargo.toml
 crates/droppen-acp/src/client.rs" server
+expect "the tests a release runs on a Mac: the file guard's" "crates/droppen-acp/src/client/fs_guard/tests.rs" server release_tooling
+expect "... the process handling's" "crates/droppen-base/src/procs.rs" server release_tooling
+expect "... the hosted servers'" "crates/droppen-drive/src/mcp/host.rs" server release_tooling
+expect "... and split" "crates/droppen-drive/src/mcp/host/tests.rs" server release_tooling
 expect "the ACP provider" "crates/droppen-provider-acp/src/spawn.rs" server
 expect "the web app" "web/src/main.tsx" web web_tests ui_audit web_reproducible
 expect "the voice upload both sides pin" "crates/droppen-server/src/api/voice_transcribe/contract-request.multipart" web_tests server

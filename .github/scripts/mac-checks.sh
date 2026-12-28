@@ -76,6 +76,8 @@ web_reproducible() { # web-dist.tar, sha256, web-site.tar, sha256
   cd "$SRC"
   node scripts/web-manifest.mjs "$WORK/linux/web/dist" --site "$WORK/linux/site/dist" --commit "$(git rev-parse HEAD)" --out "$WORK/linux/web-manifest.json"
   pnpm=$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' package.json)
+  # npm takes `pnpm@` for whatever is newest.
+  [[ "$pnpm" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "package.json's packageManager pins no pnpm version ('$pnpm')"
   step "installing pnpm $pnpm and the web app's packages"
   npm install --silent --no-fund --no-audit --prefix "$WORK/pnpm" "pnpm@$pnpm"
   export PATH="$WORK/pnpm/node_modules/.bin:$PATH" TZ=UTC
@@ -118,28 +120,49 @@ install_launchd() { # [server tar, sha256]
 # this process's descriptor; the server job, on Linux, can show neither. The
 # hosted MCP servers' process handling has calls of macOS's own too (a process
 # group's members, their environment through KERN_PROCARGS2, the boot time).
-# Only the tests that read one of these run, and one of each group has to be
-# among those that passed: a filter that finds no test passes too.
+#
+# This is the only place these run on a Mac before a release is signed. cargo
+# says ok when a filter finds no test, so each test named here has to be among
+# those that passed: every one of the guard's, and for the other two crates,
+# whose modules run whole, the ones that mean most on macOS.
+GUARD_TESTS=(
+  client::fs_guard::tests::the_file_tools_never_reach_droppens_own_state
+  client::fs_guard::tests::another_name_for_a_state_directory_or_a_descriptor_is_refused
+  client::fs_guard::tests::a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos
+  client::fs_guard::tests::an_open_file_says_where_it_really_is
+  client::fs_guard::tests::a_fifo_is_refused_without_waiting_for_its_other_end
+  client::fs_guard::tests::a_swap_between_judging_and_opening_is_caught_once_open
+  client::fs_guard::tests::only_the_uploads_are_reached_even_from_a_state_directory_itself
+  client::fs_guard::tests::a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once
+)
+PROCS_TESTS=(
+  procs::tests::a_process_is_dated_by_the_wall_clock
+  procs::tests::a_group_is_told_by_a_marker_its_members_were_started_with
+)
+HOSTED_TESTS=(
+  mcp::host::tests::the_next_start_stops_what_a_crash_left_and_nothing_else
+)
 fs_guard() {
   use_rust
   cd "$SRC"
-  passed() { grep -qF "$1 ... ok" "$2" || die "$1 did not run"; }
   step "building and running the ACP file guard's tests"
-  cargo "+$RUST" test --locked -p droppen-acp --lib -- \
-    client::fs_guard::tests::the_file_tools_never_reach_droppens_own_state \
-    client::fs_guard::tests::another_name_for_a_state_directory_or_a_descriptor_is_refused \
-    client::fs_guard::tests::a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos \
-    client::fs_guard::tests::an_open_file_says_where_it_really_is \
-    client::fs_guard::tests::a_fifo_is_refused_without_waiting_for_its_other_end \
-    client::fs_guard::tests::a_swap_between_judging_and_opening_is_caught_once_open \
-    client::fs_guard::tests::only_the_uploads_are_reached_even_from_a_state_directory_itself \
-    client::fs_guard::tests::a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once \
-    2>&1 | tee "$WORK/fs-guard.log"
-  passed a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos "$WORK/fs-guard.log"
+  crate_tests droppen-acp "${GUARD_TESTS[@]}"
+  passed droppen-acp "${GUARD_TESTS[@]}"
+  step "building and running the process handling's tests"
+  crate_tests droppen-base procs::
+  passed droppen-base "${PROCS_TESTS[@]}"
   step "building and running the hosted MCP servers' process tests"
-  cargo "+$RUST" test --locked -p droppen-base --lib -- procs:: 2>&1 | tee "$WORK/procs.log"
-  cargo "+$RUST" test --locked -p droppen-drive --lib -- mcp::host::tests:: 2>&1 | tee "$WORK/hosted.log"
-  passed the_next_start_stops_what_a_crash_left_and_nothing_else "$WORK/hosted.log"
+  crate_tests droppen-drive mcp::host::tests::
+  passed droppen-drive "${HOSTED_TESTS[@]}"
+}
+crate_tests() { # crate, filters...
+  cargo "+$RUST" test --locked -p "$1" --lib -- "${@:2}" 2>&1 | tee "$WORK/$1.log"
+}
+passed() { # crate, tests...
+  local name
+  for name in "${@:2}"; do
+    grep -qxF "test $name ... ok" "$WORK/$1.log" || die "$name of $1 did not run and pass: renamed, moved, or not built on macOS?"
+  done
 }
 
 case "$CHECK" in

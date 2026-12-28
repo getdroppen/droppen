@@ -5,7 +5,7 @@
 //   node --test .github/scripts/mac-checks.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -22,7 +22,7 @@ const results = (over = {}) => CHECKS.map((c) => `${c}=${over[c] ?? "success"}`)
 // --- the verdict ---------------------------------------------------------
 
 let n = 0;
-function verdict(args, env = {}) {
+function verdict(args, env = {}, cwd = TMP) {
   const output = join(TMP, `output-${++n}`);
   const summary = join(TMP, `summary-${n}`);
   writeFileSync(output, "");
@@ -30,6 +30,7 @@ function verdict(args, env = {}) {
   const { PATH, HOME } = process.env;
   const run = spawnSync("bash", [join(HERE, "mac-checks-verdict.sh"), ...args], {
     encoding: "utf8",
+    cwd,
     env: { PATH, HOME, RUNNER_OS: "Linux", GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, ...env },
   });
   const again = readFileSync(output, "utf8").match(/^again=(.*)$/m)?.[1];
@@ -66,6 +67,13 @@ test("a check missing from the results, or no results at all, is not a pass", ()
   assert.equal(nothing.code, 1);
   assert.match(nothing.out, /did not pass on macOS: web-reproducible install-launchd fs-guard\./);
   assert.equal(verdict(["first", "nonsense", "1", "1"]).code, 1);
+});
+
+test("nothing in the results is taken for a file's name", () => {
+  const cwd = mkdtempSync(join(TMP, "files-"));
+  for (const c of CHECKS) writeFileSync(join(cwd, `${c}=success`), "");
+  assert.equal(verdict(["first", "*=success", "1", "1"], {}, cwd).code, 1);
+  assert.equal(verdict(["again", "fs-guard", "*"], {}, cwd).code, 1);
 });
 
 test("a failure of an earlier attempt runs again what did not pass, and only that, on a Mac", () => {
@@ -131,7 +139,18 @@ stand("npm", ":");
 stand("pnpm", ":");
 stand("rustup", ":");
 stand("launchctl", ":");
-stand("cargo", 'case " $* " in *" droppen-acp "*) t=a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ;; *) t=the_next_start_stops_what_a_crash_left_and_nothing_else ;; esac\n[ -n "${NO_TESTS:-}" ] || echo "test x::$t ... ok"');
+// cargo, with each crate's tests: those it is asked for by name, or its own.
+// It passes whatever it finds, as cargo does: $NO_TESTS is a crate whose filter
+// finds nothing, $MISSING a test that is not there.
+stand("cargo", `case " $* " in
+  *" build "*) exit 0 ;;
+  *" droppen-acp "*) found="\${*##* -- }" ;;
+  *" droppen-base "*) found="procs::tests::a_process_is_dated_by_the_wall_clock procs::tests::a_group_is_told_by_a_marker_its_members_were_started_with procs::tests::another" ;;
+  *" droppen-drive "*) found="mcp::host::tests::the_next_start_stops_what_a_crash_left_and_nothing_else mcp::host::tests::another" ;;
+esac
+case " $* " in *" \${NO_TESTS:-none} "*) found="" ;; esac
+for t in $found; do [ "$t" = "\${MISSING:-}" ] || echo "test $t ... ok"; done
+echo "test result: ok."`);
 
 const artifacts = join(TMP, "artifacts");
 mkdirSync(join(artifacts, "dist"), { recursive: true });
@@ -200,7 +219,7 @@ test("a failure names the check and what it was doing", () => {
     ["install-launchd", { BROKEN: "--test" }, "installing, using and uninstalling the service"],
     ["fs-guard", { BROKEN: "toolchain" }, "installing Rust 1\\.2\\.3"],
     ["fs-guard", { BROKEN: "droppen-acp" }, "building and running the ACP file guard's tests"],
-    ["fs-guard", { BROKEN: "droppen-base" }, "building and running the hosted MCP servers' process tests"],
+    ["fs-guard", { BROKEN: "droppen-base" }, "building and running the process handling's tests"],
     ["fs-guard", { BROKEN: "droppen-drive" }, "building and running the hosted MCP servers' process tests"],
   ];
   for (const [name, env, doing] of cases) {
@@ -211,8 +230,45 @@ test("a failure names the check and what it was doing", () => {
   }
 });
 
-test("a filter that finds no test is a failure", () => {
-  assert.notEqual(check(ARGS["fs-guard"], { NO_TESTS: "1" }).code, 0);
+test("a filter that finds no test is a failure, in each crate", () => {
+  for (const crate of ["droppen-acp", "droppen-base", "droppen-drive"]) {
+    const got = check(ARGS["fs-guard"], { NO_TESTS: crate });
+    assert.notEqual(got.code, 0, crate);
+    assert.match(got.out, new RegExp(` of ${crate} did not run and pass`));
+  }
+});
+
+test("so is one test that is not there, of all it names", () => {
+  const script = readFileSync(join(HERE, "mac-checks.sh"), "utf8");
+  const named = [...script.matchAll(/^ {2}((?:\w+::)+tests::\w+)$/gm)].map((m) => m[1]);
+  assert.equal(named.filter((t) => t.startsWith("client::fs_guard::")).length, 8);
+  assert.equal(named.length, 11);
+  for (const missing of named) {
+    const got = check(ARGS["fs-guard"], { MISSING: missing });
+    assert.notEqual(got.code, 0, missing);
+    assert.match(got.out, new RegExp(`${missing} of droppen-\\w+ did not run and pass`));
+  }
+  // Each is a test of that crate: a rename shows here before it does on a Mac.
+  const files = { client: "crates/droppen-acp/src/client/fs_guard", procs: "crates/droppen-base/src/procs", mcp: "crates/droppen-drive/src/mcp/host" };
+  for (const name of named) {
+    const at = join(ROOT, files[name.split("::")[0]]);
+    const text = [`${at}.rs`, ...(existsSync(at) ? readdirSync(at, { recursive: true }).filter((f) => f.endsWith(".rs")).map((f) => join(at, f)) : [])].filter(existsSync).map((f) => readFileSync(f, "utf8")).join("\n");
+    assert.match(text, new RegExp(`fn ${name.split("::").at(-1)}\\(`), name);
+  }
+});
+
+test("a pnpm that is not pinned is a failure, not the newest one", () => {
+  const file = join(repo, "package.json");
+  const pinned = readFileSync(file, "utf8");
+  for (const manager of ['{}', '{ "packageManager": "npm@10.0.0" }', '{ "packageManager": "pnpm@" }', '{ "packageManager": "pnpm@latest" }']) {
+    writeFileSync(file, manager);
+    git("commit", "-q", "-am", "another manager");
+    const got = check(ARGS["web-reproducible"]);
+    assert.notEqual(got.code, 0, manager);
+    assert.doesNotMatch(got.calls, /^npm /m, manager);
+  }
+  writeFileSync(file, pinned);
+  git("commit", "-q", "-am", "pinned again");
 });
 
 test("an artifact that is not the one its job made is refused", () => {

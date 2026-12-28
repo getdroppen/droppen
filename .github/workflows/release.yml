@@ -960,7 +960,7 @@ jobs:
         run: .github/scripts/mac-checks-verdict.sh first "$RESULTS" "$CHECKED" "$GITHUB_RUN_ATTEMPT"
       # The rest is for a re-run only, on a Mac.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: steps.verdict.outputs.again != ''
+        if: contains(steps.verdict.outputs.again, 'web-reproducible') || contains(steps.verdict.outputs.again, 'install-launchd')
         with:
           node-version-file: .nvmrc
           package-manager-cache: false

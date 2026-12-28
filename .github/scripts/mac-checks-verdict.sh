@@ -16,6 +16,8 @@
 # jobs: `again=<checks>` goes to $GITHUB_OUTPUT, and the job, on a Mac this
 # time, runs those before anything else goes on. Nothing is built again.
 set -euo pipefail
+# The lists are split at their spaces, and only that: no `*` in one is a file.
+set -f
 
 CHECKS="web-reproducible install-launchd fs-guard"
 
