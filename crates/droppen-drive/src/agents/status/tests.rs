@@ -365,6 +365,13 @@ fn last_receipt_tracks_waiting_receivers_and_honors_legacy_and_monotonic_at() {
     assert!(last.waiting_notified("perm-2", "claude/charlie"));
     assert!(!last.waiting_notified("perm-2", "claude/alice"));
 
+    // Same-millisecond tie-break follows `(created_ms, request_id)` order:
+    // an older request id at the same timestamp does not overwrite a newer one.
+    last.record_waiting_receiver("perm-1", 3000, "claude/alice");
+    assert_eq!(last.waiting.as_deref(), Some("perm-2"));
+    assert!(last.waiting_notified("perm-2", "claude/charlie"));
+    assert!(!last.waiting_notified("perm-2", "claude/alice"));
+
     // Legacy Slot::Waiting deserializes and per-receiver flights are distinct.
     let old_slot: delivery::Slot = serde_json::from_str(r#"{"waiting":["perm-1",1000]}"#).expect("old slot");
     assert_eq!(old_slot.flight("claude/w"), "claude/w|waiting|perm-1");

@@ -70,6 +70,16 @@ fn valid_waiting_after(events: &BTreeSet<StatusEvent>, seconds: Option<u32>) -> 
     seconds.filter(|secs| events.contains(&StatusEvent::Waiting) && (MIN_WAITING_AFTER_SECONDS..=MAX_WAITING_AFTER_SECONDS).contains(secs))
 }
 
+fn parse_watch_row(raw: &str) -> Option<WatchRow> {
+    let mut row: WatchRow = serde_json::from_str(raw).ok()?;
+    row.waiting_after_seconds.retain(|receiver, secs| {
+        row.subscribers
+            .get(receiver)
+            .is_some_and(|events| valid_waiting_after(events, Some(*secs)).is_some())
+    });
+    Some(row)
+}
+
 fn parse_wildcard_row(raw: &str) -> Option<WildcardSub> {
     let (mut events, waiting_after_seconds) = match serde_json::from_str::<StoredWildcard>(raw).ok()? {
         StoredWildcard::Legacy(events) => (events, None),
@@ -121,10 +131,19 @@ impl LastReceipt {
         }
     }
 
+    /// Whether `(at, request_id)` precedes the currently recorded waiting prompt
+    /// in `all_pending`'s `(created_ms ASC, request_id ASC)` order.
+    fn is_older_waiting(&self, request_id: &str, at: i64) -> bool {
+        match self.waiting.as_deref() {
+            Some(current) => (at, request_id) < (self.waiting_at, current),
+            None => at < self.waiting_at,
+        }
+    }
+
     /// Mark `receiver` settled for pending prompt `request_id` opened at `at`,
-    /// never overwriting a newer prompt (`at >= waiting_at`).
+    /// never overwriting a newer prompt in `(created_ms, request_id)` order.
     pub(super) fn record_waiting_receiver(&mut self, request_id: &str, at: i64, receiver: &str) {
-        if at < self.waiting_at {
+        if self.is_older_waiting(request_id, at) {
             return;
         }
         if self.waiting.as_deref() == Some(request_id) {
@@ -142,7 +161,7 @@ impl LastReceipt {
     /// Legacy whole-prompt settlement (used only when finishing a pre-upgrade
     /// `Slot::Waiting` record restored from disk).
     pub(super) fn record_waiting_all(&mut self, request_id: &str, at: i64) {
-        if at < self.waiting_at {
+        if self.is_older_waiting(request_id, at) {
             return;
         }
         self.waiting = Some(request_id.to_string());
@@ -170,7 +189,7 @@ impl WatchStore<'_> {
         let paths = self.0;
         store::db(paths)
             .kv_get(AGENT_STATUS, subject)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|raw| parse_watch_row(&raw))
             .unwrap_or_default()
     }
 
@@ -199,7 +218,7 @@ impl WatchStore<'_> {
         store::db(paths)
             .kv_scope(AGENT_STATUS)
             .into_iter()
-            .filter_map(|(key, raw)| serde_json::from_str(&raw).ok().map(|row| (key, row)))
+            .filter_map(|(key, raw)| parse_watch_row(&raw).map(|row| (key, row)))
             .collect()
     }
 
@@ -220,7 +239,7 @@ impl WatchStore<'_> {
                 row.waiting_after_seconds.remove(receiver);
             } else {
                 row.subscribers.insert(receiver.to_string(), events.clone());
-                match valid_waiting_after(events, waiting_after_seconds) {
+                match waiting_after_seconds {
                     Some(secs) => {
                         row.waiting_after_seconds.insert(receiver.to_string(), secs);
                     }
@@ -241,7 +260,7 @@ impl WatchStore<'_> {
             db.kv_remove(AGENT_STATUS_ALL, receiver);
             return;
         }
-        let encoded = match valid_waiting_after(events, waiting_after_seconds) {
+        let encoded = match waiting_after_seconds {
             None => serde_json::to_string(events),
             Some(secs) => serde_json::to_string(&WildcardRowWithWait {
                 events: events.clone(),
@@ -276,14 +295,14 @@ impl WatchStore<'_> {
             return Wildcard::new();
         }
         let mut active = Wildcard::new();
-        for (receiver, events) in raw {
+        for (receiver, sub) in raw {
             let Some(parsed) = AgentsCaller::parse(receiver) else {
                 continue;
             };
             if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
                 continue;
             }
-            active.insert(receiver.clone(), events.clone());
+            active.insert(receiver.clone(), sub.clone());
         }
         active
     }
@@ -428,7 +447,7 @@ pub(super) fn watchers(
         if receiver.as_str() == subject || events.is_empty() {
             continue;
         }
-        let waiting_after_seconds = valid_waiting_after(events, row.waiting_after_seconds.get(receiver).copied());
+        let waiting_after_seconds = row.waiting_after_seconds.get(receiver).copied();
         by_receiver.insert(
             receiver.clone(),
             Watcher {
@@ -456,7 +475,7 @@ pub(super) fn watchers(
         if receiver.as_str() == subject || sub.events.is_empty() {
             continue;
         }
-        let wc_wait = valid_waiting_after(&sub.events, sub.waiting_after_seconds);
+        let wc_wait = sub.waiting_after_seconds;
         by_receiver
             .entry(receiver.clone())
             .and_modify(|existing| {

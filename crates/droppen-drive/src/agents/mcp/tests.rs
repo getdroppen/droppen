@@ -362,10 +362,27 @@ async fn subscribe_status_mcp_tool_exposes_and_forwards_waiting_after_seconds() 
         "description updated: {}",
         sub_tool.description
     );
+    assert!(
+        sub_tool.description.contains("status_waiting_threshold_minutes"),
+        "description names config key: {}",
+        sub_tool.description
+    );
+    assert!(
+        sub_tool.description.contains("already-open prompts"),
+        "description documents open-prompt and late-subscriber rules: {}",
+        sub_tool.description
+    );
     let wait_prop = &sub_tool.input_schema["properties"]["waitingAfterSeconds"];
     assert_eq!(wait_prop["type"], "integer");
     assert_eq!(wait_prop["minimum"], 10);
     assert_eq!(wait_prop["maximum"], 86400);
+    assert!(
+        wait_prop["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("status_waiting_threshold_minutes"),
+        "param description names config key: {wait_prop}"
+    );
 
     let app = Router::new().route(
         "/api/agents/status/subscribe",

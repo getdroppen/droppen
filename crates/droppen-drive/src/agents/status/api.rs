@@ -315,6 +315,48 @@ fn format_subscribe_audit(scope: &str, names: &[&str], waiting_after_seconds: Op
     }
 }
 
+async fn subscribe_wildcard(
+    drive: &Drive,
+    caller: &AgentsCaller,
+    events: BTreeSet<StatusEvent>,
+    waiting_after_seconds: Option<u32>,
+    default_waiting: Option<std::time::Duration>,
+) -> Result<Json<SubscribeStatusResponse>, ApiError> {
+    validate_caller(drive, caller, None).await?;
+    if events.iter().any(|event| !event.allowed_for_wildcard()) {
+        return Err(ApiError::bad_request(
+            "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
+        ));
+    }
+    let caller_ref = caller.key();
+    WatchStore(&drive.paths).set_wildcard(&caller_ref, &events, waiting_after_seconds);
+    drive.agent_status.invalidate();
+    let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
+    let (summary, content) = format_subscribe_audit(" (*)", &names, waiting_after_seconds);
+    store::record_audit(
+        &drive.paths,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "subscribe_status",
+            target_ref: Some(WILDCARD_TARGET),
+            request_id: None,
+            summary: &summary,
+            reason: None,
+            content: &content,
+        },
+    );
+    let effective = events
+        .contains(&StatusEvent::Waiting)
+        .then(|| effective_waiting_after(None, waiting_after_seconds, default_waiting))
+        .flatten();
+    Ok(Json(SubscribeStatusResponse {
+        target: WILDCARD_TARGET.to_string(),
+        events: events.into_iter().collect(),
+        report_to: false,
+        waiting_after_seconds: effective,
+    }))
+}
+
 /// `POST /api/agents/status/subscribe` — receive exactly the named status
 /// events of a session the caller could `read_session` and Droppen drives, or
 /// of all such sessions (including future ones, never itself) when `target` is `"*"`.
@@ -326,43 +368,12 @@ pub async fn subscribe_agent_status(
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
     let waiting_after_seconds = validate_waiting_after(&events, body.waiting_after_seconds)?;
-    let caller_ref = caller.key();
     let default_waiting = drive.agent_status.settings().waiting_after;
-    let watch_store = WatchStore(&drive.paths);
     if body.target.trim() == WILDCARD_TARGET {
-        validate_caller(drive, &caller, None).await?;
-        if events.iter().any(|event| !event.allowed_for_wildcard()) {
-            return Err(ApiError::bad_request(
-                "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
-            ));
-        }
-        watch_store.set_wildcard(&caller_ref, &events, waiting_after_seconds);
-        drive.agent_status.invalidate();
-        let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
-        let (summary, content) = format_subscribe_audit(" (*)", &names, waiting_after_seconds);
-        store::record_audit(
-            &drive.paths,
-            &AuditAction {
-                caller_ref: &caller_ref,
-                action: "subscribe_status",
-                target_ref: Some(WILDCARD_TARGET),
-                request_id: None,
-                summary: &summary,
-                reason: None,
-                content: &content,
-            },
-        );
-        let effective = events
-            .contains(&StatusEvent::Waiting)
-            .then(|| effective_waiting_after(None, waiting_after_seconds, default_waiting))
-            .flatten();
-        return Ok(Json(SubscribeStatusResponse {
-            target: WILDCARD_TARGET.to_string(),
-            events: events.into_iter().collect(),
-            report_to: false,
-            waiting_after_seconds: effective,
-        }));
+        return subscribe_wildcard(drive, &caller, events, waiting_after_seconds, default_waiting).await;
     }
+    let caller_ref = caller.key();
+    let watch_store = WatchStore(&drive.paths);
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
     let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 

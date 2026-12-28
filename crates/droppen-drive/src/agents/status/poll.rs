@@ -805,9 +805,11 @@ impl StatusPoller<'_> {
 
     async fn report_wait(&self, source: Source, id: &str, subject: &str, due: &[String], pending: &Pending, now: i64) {
         let drive = self.0;
-        let last = WatchStore(&drive.paths).read_last(subject);
         let legacy_flight = Slot::Waiting(pending.request_id.clone(), pending.created_ms).flight(subject);
-        let to_send: Vec<String> = {
+        // Check `in_flight` before `read_last`: `finish_sending` settles `LastReceipt`
+        // before removing the flight, so checking in the reverse order ensures a
+        // completing retry never leaves both unset between the two reads.
+        let not_in_flight: Vec<String> = {
             let tracker = drive.agent_status.tracker();
             if tracker.in_flight.contains(&legacy_flight) {
                 return;
@@ -815,11 +817,19 @@ impl StatusPoller<'_> {
             due.iter()
                 .filter(|receiver| {
                     let flight = Slot::WaitingFor(pending.request_id.clone(), pending.created_ms, (*receiver).clone()).flight(subject);
-                    !last.waiting_notified(&pending.request_id, receiver) && !tracker.in_flight.contains(&flight)
+                    !tracker.in_flight.contains(&flight)
                 })
                 .cloned()
                 .collect()
         };
+        if not_in_flight.is_empty() {
+            return;
+        }
+        let last = WatchStore(&drive.paths).read_last(subject);
+        let to_send: Vec<String> = not_in_flight
+            .into_iter()
+            .filter(|receiver| !last.waiting_notified(&pending.request_id, receiver))
+            .collect();
         if to_send.is_empty() {
             return;
         }
@@ -957,13 +967,13 @@ impl Prompts {
         ]
         .into_iter()
         .flatten()
-        .min_by_key(|p| p.created_ms)
+        .min_by_key(|p| (p.created_ms, p.request_id.as_str()))
     }
 }
 
 fn keep_oldest(map: &mut HashMap<String, Pending>, session: String, pending: Pending) {
     match map.get(&session) {
-        Some(held) if held.created_ms <= pending.created_ms => {}
+        Some(held) if (held.created_ms, held.request_id.as_str()) <= (pending.created_ms, pending.request_id.as_str()) => {}
         _ => {
             map.insert(session, pending);
         }

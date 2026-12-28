@@ -3,7 +3,7 @@
 //! Covers precedence (per-session > `*` > server default), independent delivery
 //! and debounce per receiver, server default `0`, persistence across restart,
 //! legacy KV rows / debounce markers / in-flight deliveries, validation,
-//! `turn_end` hold-cap isolation, and loop-limit / `receipts_from` settlement.
+//! `turn_end` hold-cap isolation, and `loop_limit` settlement.
 
 use super::*;
 
@@ -664,4 +664,318 @@ async fn turn_end_hold_cap_unaffected_and_loop_limit_settles_waiting_receiver() 
     assert_eq!(sent_to(&cfg2, "alice").len(), 1, "alice was settled when loop_limit ran");
     assert_eq!(sent_to(&cfg2, "bob").len(), 1, "bob receives waiting at 60s");
     assert!(sent_to(&cfg2, "bob")[0].contains(" event=\"waiting\" "));
+}
+
+/// Failed per-receiver `WaitingFor` deliveries persist across restart
+/// and `restore()` delivers each receiver exactly once with no leftover pending rows.
+#[tokio::test]
+async fn waiting_for_retries_persist_across_restart_and_restore_delivers_once_each() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice", "bob"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    // Long retry delay ensures both WaitingFor rows remain on disk across restart.
+    state
+        .drive
+        .agent_status
+        .set_timings(Duration::from_secs(5), vec![Duration::from_secs(60)]);
+    subscribe_with_wait(&state, "alice", "claude/worker", &["waiting"], Some(15))
+        .await
+        .expect("alice 15s");
+    subscribe_with_wait(&state, "bob", "claude/worker", &["waiting"], Some(15))
+        .await
+        .expect("bob 15s");
+
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-crash", "worker", "Bash: restart"), t0));
+
+    cfg.lock().unwrap().fail_send = true;
+    status::tick(&state.drive, t0 + 15 * SEC).await;
+    assert_eq!((sent_to(&cfg, "alice").len(), sent_to(&cfg, "bob").len()), (0, 0));
+    let pending_before = store::db(&state.paths).kv_scope(AGENT_STATUS_PENDING);
+    assert_eq!(pending_before.len(), 2, "two per-receiver WaitingFor rows persisted: {pending_before:#?}");
+
+    // Restart with delivery recovered; restore() reads both WaitingFor rows and delivers once each.
+    drop(state);
+    cfg.lock().unwrap().fail_send = false;
+    let state = restart(dir.path(), &cfg);
+    status::restore(&state.drive).await;
+
+    assert_eq!(sent_to(&cfg, "alice").len(), 1, "alice gets 1 restored receipt");
+    assert_eq!(sent_to(&cfg, "bob").len(), 1, "bob gets 1 restored receipt");
+    assert!(sent_to(&cfg, "alice")[0].contains("request-id=\"perm-crash\""));
+    assert!(sent_to(&cfg, "bob")[0].contains("request-id=\"perm-crash\""));
+    assert!(
+        store::db(&state.paths).kv_scope(AGENT_STATUS_PENDING).is_empty(),
+        "pending rows cleaned after restore"
+    );
+
+    // Subsequent ticks do not duplicate either subscriber.
+    status::tick(&state.drive, t0 + 60 * SEC).await;
+    assert_eq!((sent_to(&cfg, "alice").len(), sent_to(&cfg, "bob").len()), (1, 1));
+}
+
+/// Concurrent ticks racing with a completing retry never deliver
+/// a `waiting` receipt twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retrying_waiting_receipt_does_not_duplicate_under_concurrent_ticks() {
+    let (dir, state, cfg) = build_harness();
+    for n in 0..80 {
+        let who = format!("race_r{n}");
+        let worker = format!("race_w{n}");
+        add_session(dir.path(), &cfg, &who, SessionScope::Owned, "/repo");
+        add_session(dir.path(), &cfg, &worker, SessionScope::Owned, "/repo");
+        state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
+        state.drive.agent_status.set_timings(
+            Duration::from_secs(5),
+            vec![Duration::from_millis(2 + (n % 5) as u64), Duration::from_millis(5)],
+        );
+        subscribe(&state, &who, &format!("claude/{worker}"), &["waiting"]).await.expect("sub");
+
+        let t0 = now_ms();
+        let req = format!("race-p{n}");
+        let perms = state.drive.injections.host.permissions();
+        assert!(perms.open(&make_perm_spec(&req, &worker, "Bash: race"), t0));
+
+        cfg.lock().unwrap().fail_send = true;
+        status::tick(&state.drive, t0 + 20 * SEC).await;
+        cfg.lock().unwrap().fail_send = false;
+
+        let until = std::time::Instant::now() + Duration::from_millis(25);
+        while std::time::Instant::now() < until {
+            status::tick(&state.drive, t0 + 30 * SEC).await;
+        }
+        let got = sent_to(&cfg, &who)
+            .iter()
+            .filter(|m| m.contains(&format!("request-id=\"{req}\"")))
+            .count();
+        assert_eq!(got, 1, "round {n}: expected exactly 1 waiting receipt, got {got}");
+        assert!(perms.close(&req, PermissionState::Cancelled, t0 + 40 * SEC));
+        subscribe(&state, &who, &format!("claude/{worker}"), &[]).await.expect("unsub");
+    }
+}
+
+/// While a restored pre-upgrade `Slot::Waiting` record is still retrying,
+/// `tick()` skips launching a parallel `WaitingFor` flight so the receiver gets 1 receipt.
+#[tokio::test]
+async fn legacy_in_flight_pending_retry_blocks_duplicate_waiting_delivery_on_tick() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(120)));
+    state
+        .drive
+        .agent_status
+        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(120), Duration::from_millis(120)]);
+    subscribe_with_wait(&state, "alice", "claude/worker", &["waiting"], Some(15))
+        .await
+        .expect("alice 15s");
+
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-leg-retry", "worker", "Bash: legacy"), t0));
+
+    let legacy_pending = serde_json::json!({
+        "slot": { "waiting": ["perm-leg-retry", t0] },
+        "notice": {
+            "event": "waiting",
+            "subject": "claude/worker",
+            "name": null,
+            "status": "waiting_permission",
+            "error_kind": null,
+            "detail": "Bash: legacy",
+            "last": null,
+            "last_truncated": false,
+            "background": 0,
+            "rotation": null,
+            "request_id": "perm-leg-retry",
+            "loop_limit": null,
+            "since_ms": t0,
+            "now": t0 + 120 * SEC,
+            "depth": 1,
+            "input": "receipt",
+            "held": null
+        },
+        "receivers": ["claude/alice"]
+    });
+    store::db(&state.paths).kv_set(
+        AGENT_STATUS_PENDING,
+        "send/claude/worker|waiting|perm-leg-retry",
+        &legacy_pending.to_string(),
+    );
+
+    // restore() tries once while failing, leaving the legacy Slot::Waiting flight in `in_flight`.
+    cfg.lock().unwrap().fail_send = true;
+    status::restore(&state.drive).await;
+    assert_eq!(sent_to(&cfg, "alice").len(), 0);
+
+    // Delivery recovers; tick() before the 120ms retry fires must NOT launch a parallel WaitingFor.
+    cfg.lock().unwrap().fail_send = false;
+    status::tick(&state.drive, t0 + 120 * SEC).await;
+    assert_eq!(
+        sent_to(&cfg, "alice").len(),
+        0,
+        "tick must wait for legacy in-flight retry instead of sending a duplicate"
+    );
+
+    let delivered = until_sent(&cfg, "alice", 1).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(sent_to(&cfg, "alice").len(), 1, "exactly 1 receipt after legacy retry completes");
+}
+
+/// Two wildcard subscribers with different thresholds on a session with no WatchRow
+/// each receive `waiting` at their own threshold (shorter threshold is not delayed by longer).
+#[tokio::test]
+async fn two_wildcard_subscribers_with_different_thresholds_each_fire_at_own_time() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["wc_fast", "wc_slow", "s_wc_only"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(300)));
+
+    subscribe_with_wait(&state, "wc_fast", "*", &["waiting"], Some(20))
+        .await
+        .expect("wc_fast 20s");
+    subscribe_with_wait(&state, "wc_slow", "*", &["waiting"], Some(120))
+        .await
+        .expect("wc_slow 120s");
+
+    let t0 = now_ms();
+    assert!(state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-two-wc", "s_wc_only", "Bash: wc"), t0));
+
+    status::tick(&state.drive, t0 + 19 * SEC).await;
+    assert_eq!((sent_to(&cfg, "wc_fast").len(), sent_to(&cfg, "wc_slow").len()), (0, 0));
+
+    status::tick(&state.drive, t0 + 20 * SEC).await;
+    assert_eq!((sent_to(&cfg, "wc_fast").len(), sent_to(&cfg, "wc_slow").len()), (1, 0));
+
+    status::tick(&state.drive, t0 + 119 * SEC).await;
+    assert_eq!((sent_to(&cfg, "wc_fast").len(), sent_to(&cfg, "wc_slow").len()), (1, 0));
+
+    status::tick(&state.drive, t0 + 120 * SEC).await;
+    assert_eq!((sent_to(&cfg, "wc_fast").len(), sent_to(&cfg, "wc_slow").len()), (1, 1));
+}
+
+/// Subscribing to a single session without `waiting` still echoes the effective
+/// `waitingAfterSeconds` when the caller's `"*"` subscription includes `waiting`.
+#[tokio::test]
+async fn single_session_without_waiting_still_echoes_effective_wildcard_waiting_after_seconds() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice", "bob"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(300)));
+
+    subscribe_with_wait(&state, "alice", "*", &["waiting"], Some(60))
+        .await
+        .expect("alice wildcard 60s");
+
+    let err_only = subscribe_with_wait(&state, "alice", "claude/worker", &["error"], None)
+        .await
+        .expect("alice single-session error");
+    assert_eq!(err_only.events, vec![StatusEvent::Error]);
+    assert_eq!(err_only.waiting_after_seconds, Some(60));
+
+    let cleared = subscribe_with_wait(&state, "alice", "claude/worker", &[], None)
+        .await
+        .expect("alice single-session empty");
+    assert!(cleared.events.is_empty());
+    assert_eq!(cleared.waiting_after_seconds, Some(60));
+
+    // Without '*', a single-session subscription without `waiting` omits waitingAfterSeconds.
+    let bob_err = subscribe_with_wait(&state, "bob", "claude/worker", &["error"], None)
+        .await
+        .expect("bob error");
+    assert_eq!(bob_err.waiting_after_seconds, None);
+}
+
+/// Unsubscribing removes `waitingAfterSeconds` for that receiver so empty WatchRows
+/// are deleted from SQLite and remaining rows revert to byte-identical legacy JSON.
+#[tokio::test]
+async fn unsubscribing_removes_waiting_after_seconds_and_prunes_empty_watch_row() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice", "bob"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    let db = store::db(&state.paths);
+
+    subscribe_with_wait(&state, "alice", "claude/worker", &["waiting"], Some(25))
+        .await
+        .expect("alice 25s");
+    subscribe_with_wait(&state, "bob", "claude/worker", &["waiting"], None)
+        .await
+        .expect("bob default");
+
+    // Unsubscribing alice drops her custom time so bob's remaining row omits waitingAfterSeconds.
+    subscribe_with_wait(&state, "alice", "claude/worker", &[], None)
+        .await
+        .expect("alice unsub");
+    let raw = db.kv_get(AGENT_STATUS, "claude/worker").expect("bob row kept");
+    assert_eq!(raw, r#"{"subscribers":{"claude/bob":["waiting"]}}"#);
+
+    // Unsubscribing the last subscriber with a custom time deletes the WatchRow completely.
+    subscribe_with_wait(&state, "bob", "claude/worker", &["waiting"], Some(40))
+        .await
+        .expect("bob 40s");
+    subscribe_with_wait(&state, "bob", "claude/worker", &[], None).await.expect("bob unsub");
+    assert!(db.kv_get(AGENT_STATUS, "claude/worker").is_none(), "empty WatchRow removed from SQLite");
+}
+
+/// Two prompts opened at the exact same millisecond: if the first (`p1`) is closed while
+/// its retry is still in flight and the second (`p2`) settles, `p1`'s late retry must not
+/// overwrite `p2`'s marker (`(created_ms, request_id)` order matches `all_pending`).
+#[tokio::test]
+async fn same_millisecond_two_prompts_late_retry_does_not_clobber_newer_marker() {
+    let (dir, state, cfg) = build_harness();
+    for id in ["worker", "alice", "bob"] {
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, "/repo");
+    }
+    state.drive.agent_status.set_waiting_after(Some(Duration::from_secs(15)));
+    state
+        .drive
+        .agent_status
+        .set_timings(Duration::from_secs(5), vec![Duration::from_millis(120), Duration::from_millis(120)]);
+    for who in ["alice", "bob"] {
+        subscribe(&state, who, "claude/worker", &["waiting"]).await.expect("sub");
+    }
+
+    let t0 = now_ms();
+    let perms = state.drive.injections.host.permissions();
+    assert!(perms.open(&make_perm_spec("p1", "worker", "Bash: one"), t0));
+    assert!(perms.open(&make_perm_spec("p2", "worker", "Bash: two"), t0));
+
+    // p1 enters retry while delivery fails.
+    cfg.lock().unwrap().fail_send = true;
+    status::tick(&state.drive, t0 + 20 * SEC).await;
+
+    // Delivery recovers; p1 is closed and p2 settles at the same created_ms `t0`.
+    cfg.lock().unwrap().fail_send = false;
+    assert!(perms.close("p1", PermissionState::Cancelled, t0 + 21 * SEC));
+    status::tick(&state.drive, t0 + 30 * SEC).await;
+
+    let count_req = |who: &str, req: &str| sent_to(&cfg, who).iter().filter(|m| m.contains(&format!("request-id=\"{req}\""))).count();
+    assert_eq!((count_req("alice", "p2"), count_req("bob", "p2")), (1, 1));
+
+    // Wait for p1's late retries to finish; they must not overwrite p2's marker.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    for i in 0..4 {
+        status::tick(&state.drive, t0 + (40 + i * 10) * SEC).await;
+    }
+    assert_eq!((count_req("alice", "p2"), count_req("bob", "p2")), (1, 1), "p2 never sent twice");
 }
