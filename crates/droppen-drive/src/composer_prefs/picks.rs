@@ -1,3 +1,18 @@
+//! Driver callbacks ([`droppen_provider::PermissionPicks`]) and the
+//! [`ComposerPrefsStore`] methods that back them: permission fallbacks,
+//! dangerous-permission and stale-pick clearing, in-session model switches,
+//! and live-settings backfill with its per-session probe tracking.
+
+use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::Optional;
+use droppen_instance::db::{kv_get_in, kv_set_in, scope};
+use droppen_provider::models::ModelRule;
+use droppen_sessions::reference::local_key;
+use droppen_sessions::Source;
+
+use super::sending::{Field, Marks};
+use super::{encoded_row, is_dangerous, merge, parse_row, validate, write_row, ComposerChoice, ComposerPrefsError, ComposerPrefsStore};
+
 impl ComposerPrefsStore {
     /// Put a session's stored permission back to the mode it runs in: its
     /// picked mode could not be run (an ACP session whose Turbo would not
