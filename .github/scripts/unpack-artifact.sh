@@ -7,8 +7,8 @@
 #   .github/scripts/unpack-artifact.sh <tar> <sha256> <dest> <allowed>
 #
 #   <sha256>   what the producing job put out for it (a job output, which no
-#              other job can change), so an artifact replaced while the run
-#              waits for an approval is refused
+#              other job can change), so an artifact replaced before a later
+#              job takes it is refused
 #   <allowed>  an extended regular expression every member's path (without a
 #              trailing slash) must match as a whole; members are regular
 #              files and directories only (no links, devices or FIFOs), and

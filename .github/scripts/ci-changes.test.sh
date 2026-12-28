@@ -13,7 +13,7 @@ ok() { PASSED=$((PASSED + 1)); }
 fail() { FAILED=$((FAILED + 1)); echo "FAIL: $*" >&2; }
 
 # Every area, in the order the script writes them.
-ALL="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core update_signer"
+ALL="web web_tests ui_audit web_reproducible server release_tooling desktop_core update_signer"
 
 want() { # the areas that are true ("all" for every one): the lines the script must write
   local area on
@@ -44,24 +44,15 @@ expect() { # description, the paths (one per line), the areas that must be true
   check "$what" "$got" "$@"
 }
 
-# What a path runs. fs-guard-macos runs for the ACP file guard, the file
-# tools' requests it judges, the state paths it guards and the hosted MCP
-# servers' process handling, and for their crates' manifests; not for the root
-# Cargo.toml or Cargo.lock (macos-nightly.yml runs it every day, whatever
-# changed), nor for the providers that only wire the guard in.
+# What a path runs.
 expect "the lock file" "Cargo.lock" server
 expect "the root manifest" "Cargo.toml" server desktop_core
-expect "the ACP file guard" "crates/droppen-acp/src/client.rs" server fs_guard_macos
-expect "the ACP file guard, split" "crates/droppen-acp/src/client/fs_guard.rs" server fs_guard_macos
-expect "the ACP file guard's tests" "crates/droppen-acp/src/client/tests.rs" server fs_guard_macos
-expect "the file tools' requests" "crates/droppen-acp/src/protocol.rs" server fs_guard_macos
-expect "the ACP crate's manifest" "crates/droppen-acp/Cargo.toml" server fs_guard_macos
-expect "the instance's paths" "crates/droppen-instance/src/paths.rs" server fs_guard_macos
-expect "the hosted MCP servers" "crates/droppen-drive/src/mcp/host.rs" server fs_guard_macos
-expect "the hosted MCP servers, split" "crates/droppen-drive/src/mcp/host/stdout.rs" server fs_guard_macos
-expect "process handling" "crates/droppen-base/src/procs.rs" server fs_guard_macos
-expect "the base crate's manifest" "crates/droppen-base/Cargo.toml" server fs_guard_macos
-expect "the ACP crate elsewhere" "crates/droppen-acp/src/launch.rs" server
+expect "a crate, a manifest or a module of it" "crates/droppen-acp/Cargo.toml
+crates/droppen-acp/src/client.rs" server
+expect "the tests a release runs on a Mac: the file guard's" "crates/droppen-acp/src/client/fs_guard/tests.rs" server release_tooling
+expect "... the process handling's" "crates/droppen-base/src/procs.rs" server release_tooling
+expect "... the hosted servers'" "crates/droppen-drive/src/mcp/host.rs" server release_tooling
+expect "... and split" "crates/droppen-drive/src/mcp/host/tests.rs" server release_tooling
 expect "the ACP provider" "crates/droppen-provider-acp/src/spawn.rs" server
 expect "the web app" "web/src/main.tsx" web web_tests ui_audit web_reproducible
 expect "the voice upload both sides pin" "crates/droppen-server/src/api/voice_transcribe/contract-request.multipart" web_tests server
@@ -73,8 +64,6 @@ expect "the install guide read by install.test.mjs" "docs/install.md" web_tests 
 expect "the enroll timeout message read by install.test.mjs" "crates/droppen-agent/src/enroll.rs" web web_reproducible server
 expect "prose and the lock file" "README.md
 Cargo.lock" server
-expect "the lock file and the file guard" "Cargo.lock
-crates/droppen-acp/src/client.rs" server fs_guard_macos
 expect "what publishes a DMG" "scripts/dmg-ticket.mjs" web_reproducible
 expect "what the release scripts share" "scripts/release-lib.sh" web_reproducible release_tooling
 expect "the pins' script" "scripts/update-release-tool-pins.sh" release_tooling

@@ -87,8 +87,7 @@ checks the first two and says exactly what is missing; `desktop/notarise.sh` and
 The same material is kept as secrets of the **`release` environment** of
 `getdroppen/droppen`, under the names Tauri's GitHub action reads. Only the
 `release` job of `.github/workflows/release.yml` reads them, each step only
-its own, after a person approves it, once per run
-([docs/releasing.md](../docs/releasing.md), which also says how to set
+its own ([docs/releasing.md](../docs/releasing.md), which also says how to set
 them):
 
 | secret | what it holds |
@@ -107,10 +106,10 @@ them):
 An Actions secret can be replaced but never read back: none of them is a
 backup of the certificate or the updater key.
 
-- They live in the protected **`release` environment** only (a required
-  reviewer, deployments only from release tags, `v*`, and main for dry
-  runs), so the one job that uses it reaches them only once a person
-  approves it. Keep no copy among the repository's own
+- They live in the **`release` environment** only, which GitHub opens to
+  release tags, `v*`, and to main for dry runs, and to nothing else. Nobody is
+  asked before a run on one of those signs: pushing the tag, or starting the
+  dry run, is the decision. Keep no copy among the repository's own
   secrets: the repository is public, and these sign what every Mac runs.
 - Never use them from `pull_request_target`, or from any job that runs code a
   fork can change (a pull request's checkout, its scripts, its dependencies,

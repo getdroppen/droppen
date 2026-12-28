@@ -22,13 +22,14 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
   on main (a stable release), or for a `vX.Y.Z-rc.N` tag of a commit on main,
   on a pull request merged into main, or on an open pull request's branch from
   this repository to main (an RC prerelease; the workflow checks all three,
-  [An RC from a pull request](#an-rc-from-a-pull-request)), and only once a
-  person
-  has approved it: the one job that holds the secrets and signs, `release`,
-  runs in the protected `release` environment, whose required reviewer is
-  the owner and which deploys only for `v*` tags and main (dry runs); GitHub
-  enforces the approval, once per run. Who may create such a tag is the tag
-  ruleset's to say (the owner). The job that publishes, `publish`, runs only
+  [An RC from a pull request](#an-rc-from-a-pull-request)). Who may create
+  such a tag is the tag ruleset's to say (the owner), and **pushing it is the
+  decision to release**: nothing asks again before the release is signed and
+  published. The one job that holds the secrets and signs, `release`, runs
+  in the `release` environment, which GitHub opens only to `v*` tags and
+  main (dry runs). The owner can have GitHub ask before each run signs
+  ([Once: the release environment](#once-the-release-environment)); that is
+  not set up now. The job that publishes, `publish`, runs only
   after `release` succeeded, only for a `v*` tag, and uses the run's own
   token with `contents: write`, in that job only; there is no other token
   that can write a release.
@@ -104,8 +105,8 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    pushes to main.
 2. **Optionally, a dry run**: `gh workflow run release.yml --ref main` (or
    *Actions → release → Run workflow*, `dry_run` ticked). It does everything
-   a release does but attest and publish: after the same one approval, the
-   Developer ID signature, Apple's notarisation, the updater's signature, and
+   a release does but attest and publish: the Developer ID signature, Apple's
+   notarisation, the updater's signature, without asking first, and
    the checks against this repository's releases (`publish-release.sh
    --dry-run`); the files it made stay on the run for two days as the
    artifact `dry-run-vX.Y.Z`. A run on any other branch builds and checks
@@ -116,33 +117,30 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    with the AppImages, and `publish-release.sh --dry-run --desktop-linux`.
    A maintainer that is not a contact is a warning there, not a stop. The box is
    refused on a run that publishes: a release's notes decide.
-3. **Tag** the merged commit and push the tag. First, **the macOS checks
-   must be green**. `web-reproducible-macos` and the full `fs-guard-macos`
-   run in `.github/workflows/macos-nightly.yml`, not on every pull request or
-   push. Once the version bump has merged, start a run on main yourself, at
-   an hour when macOS runners are free, and tag only after it has passed:
+3. **Tag** the merged commit and push the tag. The release itself runs the
+   checks that need a Mac (`.github/scripts/mac-checks.sh`): that the web app
+   builds to the same bytes there, `install.sh`'s launchd service, and the
+   tests of what only macOS has. If one does not pass, it stops before
+   anything is signed. No schedule and no pull request runs them, so what has
+   broken only on macOS since the last release shows here, when the tag is
+   already pushed. To know before, which is optional, run them on the commit
+   you are about to tag, and tag it once they have passed:
 
    ```sh
-   gh workflow run macos-nightly.yml --ref main   # prints the run's URL
+   gh workflow run macos-checks.yml --ref main   # prints the run's URL
    gh run watch <run-id> --exit-status
    ```
 
-   The run's commit (`gh run view <run-id> --json headSha`) should be the one
-   you tag. Hosted macOS runners are scarce: a job left waiting for one for
-   about 15 minutes is cancelled by GitHub, which says nothing about the
-   checks. Start releases, dry runs, and manual `macos-nightly` runs during
-   00:00–07:00 UTC, which has had the lowest cancellation rate (virtually zero
-   before late December 2026, and still lower than 08:00–23:59 UTC during
-   capacity tight spots). If a release or pre-release job is cancelled for
-   runner capacity, wait at least 20 minutes before starting a re-run; if a
-   check fails, fix main before tagging.
+   That is one Mac for about a quarter of an hour; `-f check=web-reproducible`,
+   `install-launchd` or `fs-guard` runs one of them.
 
-   The workflow also has a daily schedule (18:37 UTC in the file, shifted
-   earlier because GitHub starts this repository's scheduled runs 6–7 hours
-   late, so most runs land in 00:00–07:00 UTC). Its latest result
-   (`gh run list --workflow macos-nightly.yml --branch main --event schedule
-   --limit 1`) is a hint at most, not a substitute for the run above. Once
-   that run is green, tag:
+   Hosted macOS runners are scarce: a job left waiting for one for about 15
+   minutes is cancelled by GitHub, which says nothing about the checks. Start
+   releases, dry runs and `macos-checks` runs during 00:00–07:00 UTC, which
+   has had the lowest cancellation rate (virtually zero before late December
+   2026, and still lower than 08:00–23:59 UTC during capacity tight spots). If
+   a release or pre-release job is cancelled for runner capacity, wait at
+   least 20 minutes before starting a re-run.
 
    ```sh
    git tag -a vX.Y.Z <commit> -m "Droppen vX.Y.Z"
@@ -161,10 +159,10 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    ```sh
    gh workflow run release.yml --ref vX.Y.Z -f dry_run=false
    ```
-4. **Approve, once.** The build jobs run (about half an hour). Once they
-   and the smoke tests have passed, the `release` job waits for the `release`
-   environment: *Review deployments → Approve* on the run's page. Nothing
-   asks again.
+4. **Nothing more to do.** The build jobs run (about half an hour, if Macs
+   are to be had). Once they, the smoke tests and the checks on macOS have
+   passed, the `release` job starts by itself. To stop a release that should
+   not go out, cancel the run before then.
 5. It signs and notarises the app (Apple usually takes a few minutes), makes
    the updater's files, checks the release, attests every file and
    publishes: a draft with every file, `latest.json` last, checked, then
@@ -173,11 +171,20 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    `publish` job's summary lists every file with its sha256.
 
 **When it fails.** Before publishing nothing is written: fix the cause and
-*Re-run failed jobs* (or, for a fix in the source, a new version). If
-publishing failed after the draft was created, the draft stays (invisible):
+*Re-run failed jobs* (or, for a fix in the source, a new version). A red
+`mac-checks` means that a check failed on macOS, and names it. What the check
+was doing is in its own error, among the run's annotations and at the end of
+its step in `mac-build (aarch64)`; that step and that job show green, so that
+the artifacts are kept. Re-run the failed jobs only for a fault of the network
+or the runner: that takes one Mac and runs again only the checks that did not
+pass, on the same source and artifacts; nothing is built again. A `mac-build`
+or `mac-checks` that was cancelled without a single step got no Mac, and has
+checked nothing.
+
+If publishing failed after the draft was created, the draft stays (invisible):
 look at it, delete it (`gh release delete vX.Y.Z --repo getdroppen/droppen`;
-the tag stays), and re-run the `release` job (it asks for the approval
-again, and signs again). A published release is never changed.
+the tag stays), and re-run the `release` job (it signs again). A published
+release is never changed.
 
 **Not in the workflow**: a key rotation's transition release, and the
 server-only releases after it until the next app
@@ -210,17 +217,17 @@ orders *after* `X.Y.Z`: it would need `~rc.N` to sort below the final.
 2. Bump `version` in `crates/droppen-server/Cargo.toml` (and the
    `droppen-server` entry in `Cargo.lock`) to `X.Y.Z-rc.N`.
 3. Commit and push the branch. Its pull request to main must be open, and its
-   checks green before you tag. (An rc on a commit already merged, or on main,
-   needs no open pull request to re-run.)
+   checks green and its diff reviewed before you tag: nothing stops for a
+   review after that (the trust note, below). (An rc on a commit already
+   merged, or on main, needs no open pull request to re-run.)
 4. Tag the reviewed commit, `vX.Y.Z-rc.N`, and push the tag. Tag the commit,
    not the branch: a re-run after the branch moved on still releases the
    commit that was reviewed.
-5. Approve the run once, on the run's page, as for a release.
-6. The run publishes a prerelease: built, signed, attested and published like
+5. The run publishes a prerelease: built, signed, attested and published like
    a release, but marked prerelease, so it never becomes the latest release
    and does not move `latest.json`. Installed servers take it with
    `DROPPEN_VERSION=vX.Y.Z-rc.N` on the installer.
-7. Fix a bad RC forward with the next `rc.N+1`; never move or re-create a
+6. Fix a bad RC forward with the next `rc.N+1`; never move or re-create a
    published tag. A version must not be older than the newest existing
    `vX.Y.Z-rc.N` tag (an equal one is allowed, for a re-run of the same tag;
    a hand tag like `-rc.1-old` is ignored).
@@ -228,18 +235,20 @@ orders *after* `X.Y.Z`: it would need `~rc.N` to sort below the final.
 `scripts/cut-rc.sh vX.Y.Z-rc.N` does steps 2–4: it checks the branch, the open
 pull request, that the version is not older than the newest RC and the tag
 does not exist, and the notes' banner and server-only content, then bumps,
-commits signed-off, pushes, tags and pushes the tag. Its test is in CI.
+commits signed-off, lists the signing-sensitive files the pull request changes
+(it stops for none of them), pushes, tags and pushes the tag. Its test is in
+CI.
 
 **The trust note.** An RC is released from a branch, so the `release` job —
 the one holding the secrets — runs that branch's scripts
 (`desktop/notarise.sh`, `desktop/updater-artifacts.sh`, the text checks,
 `install.sh`), before anything is merged or reviewed as main's. Review the
-pull request's diff — or, for an rc on main, the commits it adds — before you
-approve, especially the signing-sensitive
+pull request's diff — or, for an rc on main, the commits it adds — **before
+you push the tag**, especially the signing-sensitive
 paths: `.github/scripts/`, `.github/workflows/`, `scripts/` and `install.sh`.
 The run's admission summary lists any of them the branch changes — an rc on
-main has no branch and so no such list; that listing
-informs the approval, it does not replace it.
+main has no branch and so no such list — but the run does not wait for
+anyone to read it: it is a record, and a last chance to cancel.
 
 A fork's pull request is refused: its branch is not this repository's, so the
 scripts are not reviewed as this repository's; push the branch here. A pull
@@ -249,19 +258,20 @@ request to a branch other than main is refused too.
 
 | job | runner | holds | what |
 |---|---|---|---|
-| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's); and what `web-reproducible-macos` said of the commit (`.github/scripts/release-web-macos.sh`): a failure stops a release, or GitHub not answering; no verdict is a warning to the approver |
+| `meta` | Linux | nothing | the version (the tag, or the source's for a dry run), whether it publishes (a `v*` tag of a commit on main, or an RC tag of a commit on an open pull request to main from this repository), whether it has the app and the Linux app (the notes' four Linux files, beside the DMG; the `.deb`'s maintainer no placeholder for a release; the Linux image's Rust this workflow's) |
 | `web` | Linux | nothing | the public web build, once, for every binary to embed; and the site host's build of the same source (`www.droppen.app`'s pages), which no binary embeds and `web-manifest.json` lists |
 | `tools` | Linux | nothing | cargo-about and tauri-cli, and llvm-lipo in an artifact of its own, for the build jobs: upstream's release files, each checked against `.github/release-tools.lock` (nothing built) |
 | `signer` | Linux | nothing | `droppen-update-signer` (`desktop/update-signer`, with its format tests), built from this repository's locked sources as WebAssembly, for the `release` job; `sign.test.sh` holds it to the native program: the updater accepts both signatures of one file, with one key |
 | `manifest-tool` | Linux | nothing | `droppen-update-manifest` (`desktop/core`), built from this repository's locked sources, for `verify`; apart from `signer`, so that none of its dependencies' build scripts runs beside the program that meets the updater key |
-| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, the updater's signer tried as `release` will run it, with a public test key (`desktop/update-signer/sign.test.sh`, on the aarch64 one), and `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG) |
+| `mac-build` | macOS ×2 | nothing | everything compiled for macOS, one job for aarch64 and one for x86_64, in this order: the server, as `scripts/release-public.sh` builds it; the smoke tests, which start that server once under each of its names (`.github/scripts/smoke-macos.sh`; the x86_64 one under Rosetta); the server packed and uploaded; then, with the app, the updater's signer tried as `release` will run it, with a public test key (`desktop/update-signer/sign.test.sh`, on the aarch64 one), and `desktop/build.sh --arch` around that server, with the app's notices from `notices` (sealed ad hoc, no DMG); last, after its last upload, on the aarch64 one, the checks only a Mac can make (`.github/scripts/mac-checks.sh`), whose failure leaves this job and its artifacts as they are |
+| `mac-checks` | Linux; macOS only when a failure is run again | nothing | whether those checks passed (`.github/scripts/mac-checks-verdict.sh`): only three successes do, and without them `release` does not start. On a re-run after a failure, the checks that did not pass, again, on one Mac, on this run's source and artifacts |
 | `server-linux` | Linux ×2 | nothing | the server for x86_64 and aarch64 (glibc 2.28): `scripts/build-linux-in-container.sh` in the image `scripts/build-linux.sh` pins |
 | `notices` | Linux | nothing | `THIRD_PARTY_NOTICES` of the server's files (`scripts/third-party-notices.sh`) and of the app (`desktop/third-party-notices.sh`, and `--platform linux` for the Linux app): cargo-about reads the locked dependency graph for the targets it is given, not the binaries, so any machine writes the same file |
 | `stage` | Linux | nothing | `scripts/release-public.sh --prebuilt --web-dist --site-dist --notices --no-macos-smoke --no-linux-smoke` with `web`'s builds (not built again here) and `notices`' file: the universal binary (`llvm-lipo`), whose slices must be the two servers `mac-build` started, byte for byte; the tarballs and their checks (the binary checks on the programs in them, the tarballs in parallel), `SHA256SUMS`, `install.sh`, the INSTALL texts, `NOTES.md`, `web-manifest.json` (checked against the web build the binaries embed) |
 | `smoke-linux` | Linux x86_64, Linux arm64 | nothing | both Linux tarballs, unpacked, on Debian 10 |
 | `desktop` | Linux | nothing | `desktop/build.sh --from-apps`: the two apps' main programs fused with `llvm-lipo`, the staged universal server put in, and checked as a build (nothing compiled; not sealed, which only a Mac can do and `release` does over any seal) |
 | `desktop-linux` | Linux x86_64, Linux arm64, Linux | nothing | only with the Linux app: `.github/workflows/desktop-linux.yml`, which `desktop-linux-nightly.yml` also runs daily at 00:00 UTC on `main` (and on demand via `workflow_dispatch`). `desktop/build-linux.sh` for each architecture, with that architecture's server from `server-linux` and the Linux notices from `notices`: Ubuntu 22.04 by digest, the bundling without the network with the AppImage tools of `.github/release-tools.lock`, every check, `LIBRARIES-<arch>.txt`, then the Ubuntu source of every package the AppImage carries, from the same image's apt lists. The smoke tests: each `.deb` and AppImage on Ubuntu 22.04, Debian 12 and Ubuntu 24.04, and the AppImage through FUSE. `Droppen-X.Y.Z-linux-sources.tar` (`desktop/linux/sources-tar.sh`) |
-| `release` | macOS | every secret (no write token, no OIDC token); approved once per run | the text check with the names; `install.sh`, `LICENSE`, the INSTALL texts and `NOTES.md` compared with the source; with the app, `desktop/notarise.sh` (Developer ID, notarised, stapled, the DMG) and the keychain deleted, then `desktop/updater-artifacts.sh --no-manifest` with `droppen-update-signer` (the archive and its signature); with the Linux app, its text checked with the names (`.github/scripts/release-text-check-linux.sh`: the `LIBRARIES` files, the `.deb`s' control file, licence and notices read out by name, `README.AppImage`; for a release, the `.deb`s' `Maintainer` a contact), then each AppImage's update signature (`droppen-update-signer sign`, which reads its bytes); once `install.sh` pins the release key, the signature over the server's `SHA256SUMS` ([The release key](#the-release-key)) |
+| `release` | macOS | every secret (no write token, no OIDC token) | the text check with the names; `install.sh`, `LICENSE`, the INSTALL texts and `NOTES.md` compared with the source; with the app, `desktop/notarise.sh` (Developer ID, notarised, stapled, the DMG) and the keychain deleted, then `desktop/updater-artifacts.sh --no-manifest` with `droppen-update-signer` (the archive and its signature); with the Linux app, its text checked with the names (`.github/scripts/release-text-check-linux.sh`: the `LIBRARIES` files, the `.deb`s' control file, licence and notices read out by name, `README.AppImage`; for a release, the `.deb`s' `Maintainer` a contact), then each AppImage's update signature (`droppen-update-signer sign`, which reads its bytes); once `install.sh` pins the release key, the signature over the server's `SHA256SUMS` ([The release key](#the-release-key)) |
 | `verify` | Linux | nothing | `latest.json` by `droppen-update-manifest write` (which verifies the signature with `tauri.conf.json`'s key; with the Linux app, `--linux` for both AppImages); `scripts/publish-release.sh --dry-run` (with the Linux app `--desktop-linux`), every check (`latest.json` against its archive, its AppImages and the key included) against this repository's releases, read-only, the DMG held to the sha256 `release` put out for the one its Mac accepted (`--notarised-dmg`); its `SHA256SUMS` |
 | `publish` | Linux | `contents: write`, the OIDC token; only when publishing a `v*` tag | the attestations of every file (the Linux app's nine with it) and `scripts/publish-release.sh --verify-tag --skip-manifest-check --notarised-dmg --sums-expected` (with the Linux app `--desktop-linux`): the release of the tag, made once |
 
@@ -273,7 +283,9 @@ runs on a Mac only when it has to:
 
 - **Compiling for macOS** links against Apple's SDK, which is licensed for use
   on Macs. `mac-build` does it, one job per architecture; each also starts
-  its server, which only a Mac can.
+  its server, which only a Mac can. The aarch64 one then runs the checks that
+  need macOS itself, on the machine it has already: a job of their own would be
+  one more Mac to wait for.
 - **Signing, notarising, stapling, and asking Gatekeeper** use Apple's tools.
   `release` does all of it, and holds the secrets, so none of them is ever on
   another machine.
@@ -287,7 +299,7 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   key's two variables and the one directory it signs in, and runs it only if
   its bytes have the sha256 `signer` put out. `mac-build` runs the same on
   the same kind of Mac with a public test key, so a runner image that cannot
-  do it stops the run before the approval.
+  do it stops the run before anything is signed.
 - Universal binaries: `llvm-lipo` writes the bytes Apple's `lipo` writes.
   Either way `stage` takes the result apart again and compares each slice
   with the binary that ran on the Mac. The universal server itself is not
@@ -310,14 +322,18 @@ The rest reads, repacks or checks files, which gives the same result anywhere:
   Gatekeeper accept it. `scripts/publish-release.sh` does this, and refuses a
   release without the attestation (one made by hand): on a Mac, by hand, it
   can still be carried from, where stapler checks the DMG.
-- That the web app builds to the same bytes on macOS is `macos-nightly.yml`'s
-  `web-reproducible-macos`, which compares every file of both web builds. Run
-  it on the commit before the tag ([Cutting a release](#cutting-a-release)).
-  `meta` looks up what it said of the commit, for any release but an RC
-  (`.github/scripts/release-web-macos.sh`): the newest run that passed or
-  failed counts, and one that was cancelled for want of a Mac says nothing. A
-  failure stops a release, and so does GitHub not answering; a commit it has
-  not judged is a warning in the run's summary, for whoever approves.
+
+The checks at the end of `mac-build`, for a release, an RC and a dry run
+alike:
+
+- `web-reproducible`: the web app and the site's build of it, made again on
+  the Mac, are the ones `web` made on Linux, every file of them. Those are the
+  builds `web-manifest.json` lists; the binaries embed the first.
+- `install-launchd`: `install.sh` installs the server `mac-build` made as a
+  real launchd service, a terminal opens in it, and the uninstall leaves
+  nothing running (`scripts/install-service.test.mjs`).
+- `fs-guard`: the tests of the ACP file guard and of the hosted MCP servers'
+  processes, which rely on what only macOS has.
 
 The trust boundaries:
 
@@ -330,23 +346,32 @@ The trust boundaries:
   server and then the app on one machine, so the two are less apart than when
   each had its own: what the app's build runs starts only after the server is
   checked, uploaded and its sha256 put out, but a build script that took over
-  the machine could still reach that output.
+  the machine could still reach that output. The checks that come last run npm
+  packages and test dependencies on that machine too. They start after the
+  last upload and its sha256, in a directory of their own, on copies, and
+  nothing they write is read: later jobs take only the tars with those sha256,
+  and `mac-checks` reads the outcome GitHub recorded for each step. Code that
+  took over the machine is not kept out by this, any more than a build
+  script's.
 - **Artifacts are pinned and fenced.** Each artifact is a tar whose sha256
   its job puts out as a job output, which no other job can change. A job
   that takes one checks the download against that output, so an artifact
-  replaced while the run waits for an approval is refused, and unpacks it
-  into an empty directory of its own, only if every member is a plain file or
-  directory on the expected paths (`.github/scripts/unpack-artifact.sh`).
+  replaced in the meantime is refused, however long the job waited, and
+  unpacks it into an empty directory of its own, only if every member is a
+  plain file or directory on the expected paths
+  (`.github/scripts/unpack-artifact.sh`).
   Two artifacts never share a directory. An artifact is a plain tar, read by
   the system's `tar` with the system's `PATH`: tar picks a decompressor by an
   archive's first bytes, whatever its options say, and runs it from `PATH`,
   so a compressed one is refused before tar sees it
   (`.github/scripts/tar-guard.sh`).
-- **One job holds the secrets, approved once per run.** `release` is the
-  only job in the `release` environment, so GitHub itself makes it wait for
-  the owner's approval, every run, whatever the workflow says. A job gets
-  all the secrets it names when it starts, for its whole run, so what runs
-  in it is kept to what can be read in a few minutes:
+- **One job holds the secrets.** `release` is the only job in the `release`
+  environment, whose secrets GitHub gives to runs on main and on `v*` tags
+  only, whatever a workflow on another branch says. Nobody approves the run:
+  what keeps the secrets is who can push a `v*` tag or merge into main, and
+  what `release` waits for is that every job before it passed, `mac-checks`
+  among them. A job gets all the secrets it names when it starts, for its
+  whole run, so what runs in it is kept to what can be read in a few minutes:
   - this repository's scripts (`desktop/notarise.sh`,
     `desktop/updater-artifacts.sh`, the text checks), read from the
     checked-out commit;
@@ -389,12 +414,12 @@ The trust boundaries:
   updater's end-to-end test once (`desktop/e2e-updater-macos.sh`, on the
   Mac): the real app then takes an update signed by it
   (`updater-artifacts.sh --test-build` signs with it).
-- **Write and OIDC tokens only in `publish`.** `publish` has no environment
-  and asks for no second approval: it holds no secret, only the tokens
+- **Write and OIDC tokens only in `publish`.** `publish` has no
+  environment: it holds no secret, only the tokens
   GitHub makes for this run (`contents: write` on this repository, and the
   OIDC token that signs the attestations), and runs only when `meta` says
-  the run publishes (a `v*` tag of a commit on main), after `release` (the
-  approved job) and `verify` succeeded. What protects those tokens is that
+  the run publishes (a `v*` tag of a commit on main), after `release` and
+  `verify` succeeded. What protects those tokens is that
   only the owner can push a `v*` tag (the tag ruleset), and that every
   attestation names the workflow and the ref it ran for: a release attested
   for anything but `refs/tags/vX.Y.Z` by `release.yml` fails the check
@@ -484,7 +509,7 @@ the hub is built from it (below, "Rotating it").
 ## The release key
 
 What `install.sh` checks before it trusts a checksum, so that the files it
-downloads are the ones the approved `release` job saw, wherever they were
+downloads are the ones the `release` job saw, wherever they were
 downloaded from:
 
 - **What is signed.** The server's `SHA256SUMS` as `stage` made it (the
@@ -492,9 +517,9 @@ downloaded from:
   `SHA256SUMS-server.sig`: an ECDSA P-256 signature over it with SHA-256, in
   the DER form `openssl dgst -sha256 -sign` writes. The release's own
   `SHA256SUMS` also lists the desktop app's files (the Linux app's too) and
-  `latest.json`, which `verify` writes after the approval; its attestation
+  `latest.json`, which `verify` writes after that job; its attestation
   covers it.
-- **Who signs.** The `release` job alone, after the approval, with the
+- **Who signs.** The `release` job alone, with the
   environment secret `INSTALL_SIGNING_KEY`; it checks the signature against
   the key `install.sh` pins before handing it on. `verify` and `publish`
   check it again (`scripts/publish-release.sh`), which refuses a release
@@ -560,11 +585,14 @@ first tag:
 
 1. **The environment `release`** (*Settings → Environments*; the first run of
    the workflow creates it bare, with no rules):
-   - *Required reviewers*: the owner. *Prevent self-review* off (the owner
-     approves the owner's tags), *Allow administrators to bypass* off.
    - *Deployment branches and tags*: selected only, the tag pattern `v*` and
-     the branch `main` (dry runs from main: they sign after the same
-     approval, and never publish).
+     the branch `main` (dry runs from main: they sign, and never publish).
+     *Allow administrators to bypass* off.
+   - *Required reviewers*: none now, so a run signs as soon as everything
+     before `release` has passed. To have GitHub ask before each run signs,
+     add the owner here, with *Prevent self-review* off (the owner approves
+     the owner's tags); the workflow needs no change, and the run then waits
+     at `release` for *Review deployments → Approve* on its page.
 2. **Its secrets** (*Add environment secret*, or
    `gh secret set <NAME> --env release --repo getdroppen/droppen`), from the
    release Mac's files, since secrets cannot be read back:

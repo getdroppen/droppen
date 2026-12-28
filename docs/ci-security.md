@@ -243,8 +243,8 @@ An approved run runs the pull request's code and its own copy of the
   a job, and a maintainer who approves those runs by hand reads the workflow
   changes first.
 - It cannot push, comment, label, approve, or touch a release. `release.yml`
-  runs on tags only, and its secrets are in the protected `release`
-  environment.
+  runs for `v*` tags and by hand only, and its secrets are in the `release`
+  environment, which takes only `v*` tags and main.
 
 ### Why not `workflow_run`
 

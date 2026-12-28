@@ -92,7 +92,7 @@ CMD_NAME=droppen
 # The oldest glibc the Linux builds run on.
 GLIBC_MIN=2.28
 # The public key (ECDSA P-256) the release's SHA256SUMS-server is signed with:
-# its private half is held by the release workflow's approved `release` job
+# its private half is held by the release workflow's `release` job
 # alone (docs/releasing.md, "The release key"), never by the place the files
 # are downloaded from. The installer checks SHA256SUMS-server's signature
 # (SHA256SUMS-server.sig) with it before it trusts a checksum. Empty: no key

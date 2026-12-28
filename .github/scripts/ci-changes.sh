@@ -34,15 +34,9 @@
 #    install-key.sh, LICENSE, scripts/notices/attributions.txt and
 #    web/owner-placeholders.txt, and run desktop/build.sh and what
 #    publish-release.sh runs (dmg-ticket.mjs, release-lib.sh);
-#  - the macOS file guard job builds droppen-acp and runs only the ACP file
-#    guard's tests, which live in its src/client.rs (or a client/ module
-#    split from it), drive the file tools' requests (src/protocol.rs) and
-#    read the instance's paths (crates/droppen-instance/src/paths.rs); and
-#    the hosted MCP servers' process tests, in droppen-drive's
-#    src/mcp/host.rs (or its host/ modules) and droppen-base's src/procs.rs.
-#    Not the root Cargo.toml or Cargo.lock: a dependency bump would run it on
-#    nearly every Rust pull request, and macos-nightly.yml runs it every day,
-#    whatever changed;
+#  - no job here runs the tests that need a Mac, but the release tooling's
+#    tests hold their names, which a release goes by (mac-checks.sh), to the
+#    three files that have them;
 #  - the desktop core tests read desktop/build.sh, desktop/e2e-identity.sh,
 #    scripts/install.sh, the root Cargo.toml and
 #    crates/droppen-search-path (the path dependency it compiles,
@@ -54,7 +48,7 @@ set -u
 
 # One output per job that can be skipped. secrets-scan is not here: it runs on
 # every pull request, whatever changed.
-AREAS="web web_tests ui_audit web_reproducible server fs_guard_macos release_tooling desktop_core update_signer"
+AREAS="web web_tests ui_audit web_reproducible server release_tooling desktop_core update_signer"
 
 paths_file=""
 case "${1:-}" in
@@ -105,7 +99,7 @@ changed_paths() {
 changes=$(changed_paths) || { everything "the pull request's diff cannot be read"; exit 0; }
 [ -n "$changes" ] || { everything "the diff is empty"; exit 0; }
 
-web=0 web_tests=0 ui_audit=0 web_reproducible=0 server=0 fs_guard_macos=0 release_tooling=0 desktop_core=0 update_signer=0
+web=0 web_tests=0 ui_audit=0 web_reproducible=0 server=0 release_tooling=0 desktop_core=0 update_signer=0
 unknown=""
 
 while IFS= read -r path; do
@@ -170,8 +164,8 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    crates/droppen-acp/src/client.rs|crates/droppen-acp/src/client/*|crates/droppen-acp/src/protocol.rs|crates/droppen-acp/Cargo.toml|crates/droppen-instance/src/paths.rs|crates/droppen-drive/src/mcp/host.rs|crates/droppen-drive/src/mcp/host/*|crates/droppen-drive/Cargo.toml|crates/droppen-base/src/procs.rs|crates/droppen-base/Cargo.toml)
-      fs_guard_macos=1; matched=1 ;;
+    crates/droppen-acp/src/client/*|crates/droppen-base/src/procs.rs|crates/droppen-drive/src/mcp/host.rs|crates/droppen-drive/src/mcp/host/*)
+      release_tooling=1; matched=1 ;;
   esac
 
   case "$path" in
@@ -211,7 +205,6 @@ emit "web_tests=$(bool "$web_tests")"
 emit "ui_audit=$(bool "$ui_audit")"
 emit "web_reproducible=$(bool "$web_reproducible")"
 emit "server=$(bool "$server")"
-emit "fs_guard_macos=$(bool "$fs_guard_macos")"
 emit "release_tooling=$(bool "$release_tooling")"
 emit "desktop_core=$(bool "$desktop_core")"
 emit "update_signer=$(bool "$update_signer")"
