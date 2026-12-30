@@ -35,7 +35,7 @@ use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
 use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
-use droppen_acp::store::{archive_file, is_same_hard_linked_file};
+use droppen_acp::store::{archive_file, is_same_hard_linked_file, unarchive_file};
 use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
@@ -143,8 +143,6 @@ pub struct AgyRuns {
     driver_starts: Mutex<Option<Arc<testing::StartHold>>>,
     #[cfg(test)]
     cold_open_hooks: testing::ColdOpenTestHooks,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) unarchive_move_pause: Mutex<Option<testing::HardLinkMoveGate>>,
 }
 
 impl AgyRuns {
@@ -162,8 +160,6 @@ impl AgyRuns {
             driver_starts: Mutex::new(None),
             #[cfg(test)]
             cold_open_hooks: testing::ColdOpenTestHooks::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            unarchive_move_pause: Mutex::new(None),
         })
     }
 
@@ -965,11 +961,7 @@ impl Run for Agy {
             if let Some(picks) = self.runs.host.picks.get() {
                 picks.clear_permission(Source::Agy, id);
             }
-            #[cfg(any(test, feature = "test-support"))]
-            let move_result = self.runs.unarchive_file_or_paused(&src, &dst).await;
-            #[cfg(not(any(test, feature = "test-support")))]
-            let move_result = droppen_acp::store::unarchive_file(&src, &dst).await;
-            move_result.map_err(|e| {
+            unarchive_file(&src, &dst).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     "Antigravity session is already active".to_string()
                 } else {

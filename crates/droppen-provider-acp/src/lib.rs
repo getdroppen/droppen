@@ -263,9 +263,6 @@ pub(crate) struct AcpRuns {
     /// Test-only synchronization hooks for offline permission race tests.
     #[cfg(test)]
     offline_test_hooks: lifecycle::OfflineTestHooks,
-    /// Test-only one-shot pause inside the fallback hard-link unarchive move.
-    #[cfg(any(test, feature = "test-support"))]
-    unarchive_move_pause: Mutex<Option<testing::HardLinkMoveGate>>,
 }
 
 impl AcpRuns {
@@ -286,24 +283,7 @@ impl AcpRuns {
             open_try_override: Mutex::new(None),
             #[cfg(test)]
             offline_test_hooks: lifecycle::OfflineTestHooks::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            unarchive_move_pause: Mutex::new(None),
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn arm_unarchive_move_pause(&self) -> testing::HardLinkMovePause {
-        let (gate, pause) = testing::HardLinkMoveGate::pair();
-        *self.unarchive_move_pause.lock().expect("unarchive_move_pause poisoned") = Some(gate);
-        pause
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn take_unarchive_move_pause(&self) -> Option<testing::HardLinkMoveGate> {
-        self.unarchive_move_pause
-            .lock()
-            .expect("unarchive_move_pause poisoned")
-            .take()
     }
 
     /// Current effective post-turn idle grace for ACP session `id`.

@@ -292,11 +292,8 @@ pub trait Run: Send + Sync {
     /// meanwhile.
     ///
     /// Callers must run this future inside a detached task that survives
-    /// request cancellation or client disconnect: dropping it mid-flight
-    /// releases [`SpawnGate`] (and any per-session locks) while underlying
-    /// `spawn_blocking` transcript moves (such as hard-link + source-unlink
-    /// fallbacks) or cleanup continue running, which can race with a subsequent
-    /// archive/unarchive and delete both paths or skip post-op cleanup.
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     ///
     /// Do not implement this by delegating to [`Run::archive_checked`] (whose
     /// default returns `None`). Providers that override both methods should
@@ -309,7 +306,8 @@ pub trait Run: Send + Sync {
     /// not match on error strings.
     ///
     /// Callers must run this future inside a detached task that survives
-    /// request cancellation or client disconnect; see [`Run::archive`].
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     ///
     /// The default returns `None`, in which case
     /// [`ProviderRegistry::archive_checked`] falls back to [`Run::archive`]
@@ -326,12 +324,8 @@ pub trait Run: Send + Sync {
     /// why it could not be restored.
     ///
     /// Callers must run this future inside a detached task that survives
-    /// request cancellation or client disconnect: dropping it mid-flight
-    /// releases [`SpawnGate`] (and any per-session locks) while underlying
-    /// `spawn_blocking` transcript moves (such as hard-link + source-unlink
-    /// fallbacks) continue running, allowing a subsequent archive to race with
-    /// the unfinished source unlink and delete both paths, or skipping audit
-    /// and refresh.
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     fn unarchive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(std::future::ready(Err(
             "unarchive is not supported for this provider".to_string(),
@@ -747,11 +741,9 @@ impl ProviderRegistry {
     /// busy conflict ([`ArchiveRefusal::Busy`]) or another error
     /// ([`ArchiveRefusal::Other`]).
     ///
-    /// Callers must run this future inside a detached task (such as
-    /// `tokio::spawn`) that survives request cancellation or client disconnect:
-    /// dropping it mid-flight releases [`SpawnGate`] while blocking transcript
-    /// moves or cleanup continue running, which can race with a subsequent
-    /// archive/unarchive and lose data or skip post-archive cleanup.
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
@@ -777,7 +769,7 @@ impl ProviderRegistry {
     ///
     /// Callers must run this future inside a detached task that survives
     /// request cancellation or client disconnect; see
-    /// [`ProviderRegistry::archive_checked`].
+    /// [`ProviderRegistry::unarchive`].
     ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
@@ -801,11 +793,11 @@ impl ProviderRegistry {
     ///
     /// Callers must run this future inside a detached task (such as
     /// `tokio::spawn`) that survives request cancellation or client disconnect:
-    /// dropping it mid-flight releases [`SpawnGate`] while a `spawn_blocking`
-    /// hard-link + source-unlink move is still running, allowing an immediate
-    /// re-archive to race with the unfinished source unlink and delete both
-    /// transcript paths, or skipping audit, status-cache invalidation, and list
-    /// refresh.
+    /// dropping it mid-flight releases [`SpawnGate`] (and any per-session locks)
+    /// while a `spawn_blocking` hard-link + source-unlink move or cleanup is
+    /// still running, allowing a subsequent archive/unarchive to race with the
+    /// unfinished source unlink and delete both transcript paths, or skipping
+    /// audit, status-cache invalidation, and list refresh.
     ///
     /// Each provider clears any dangerous stored permission pick after
     /// confirming the session is archived and before restoring it, so a

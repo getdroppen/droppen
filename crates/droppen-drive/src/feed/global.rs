@@ -155,8 +155,8 @@ impl GlobalFeed {
 
     /// A receiver on this feed's refresh requests with no watcher behind it,
     /// for tests that want to assert [`Self::request_refresh`] calls.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn listen_refresh_requests(&self) -> mpsc::Receiver<Option<String>> {
+    #[cfg(test)]
+    pub(crate) fn listen_refresh_requests(&self) -> mpsc::Receiver<Option<String>> {
         let mut guard = self.live.lock().unwrap_or_else(|error| error.into_inner());
         let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
         let (requests, rx) = mpsc::channel(CHANNEL_CAPACITY);

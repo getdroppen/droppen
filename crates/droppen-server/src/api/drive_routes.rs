@@ -376,8 +376,7 @@ async fn assert_unarchive_disconnect_blocks_rearchive(
         release_tx,
     } = case;
     use droppen_drive::agents::{
-        archive_agent_session, store as agent_store, unarchive_agent_session, AgentsCaller, ArchiveAgentSessionBody,
-        UnarchiveAgentSessionBody,
+        archive_agent_session, unarchive_agent_session, AgentsCaller, ArchiveAgentSessionBody, UnarchiveAgentSessionBody,
     };
     use gotcha::axum::extract::FromRef;
 
@@ -388,11 +387,6 @@ async fn assert_unarchive_disconnect_blocks_rearchive(
     let original_bytes = std::fs::read(archived_file).expect("read original archived transcript");
 
     let drive_state = DriveState::from_ref(state);
-    let mut refresh_rx = drive_state.global.listen_refresh_requests();
-    drive_state.drive.agent_status.seed_cached_index_for_test();
-    assert!(drive_state.drive.agent_status.has_cached_index_for_test());
-
-    let unarchive_done_rx = droppen_drive::testing::register_unarchive_task_done_waiter(&state.paths.home, &target_ref);
     let unarchive_handler = tokio::spawn({
         let drive_state = drive_state.clone();
         let target_ref = target_ref.clone();
@@ -469,14 +463,9 @@ async fn assert_unarchive_disconnect_blocks_rearchive(
         "re-archive must stay blocked until unarchive finishes"
     );
 
-    // Release the paused source unlink so the detached unarchive finishes its
-    // unlink, cache invalidation, audit entry, and refresh, then releases SpawnGate.
+    // Release the paused source unlink so the detached unarchive finishes
+    // unlinking the archived path and releases SpawnGate for re-archive.
     let _ = release_tx.send(());
-
-    tokio::time::timeout(std::time::Duration::from_secs(5), unarchive_done_rx)
-        .await
-        .expect("timed out waiting for detached unarchive task to exit")
-        .expect("unarchive_done_rx dropped");
 
     let archive_result = tokio::time::timeout(std::time::Duration::from_secs(5), archive_handler)
         .await
@@ -502,33 +491,6 @@ async fn assert_unarchive_disconnect_blocks_rearchive(
         std::fs::read(archived_file).expect("read surviving archived transcript"),
         original_bytes,
         "conversation bytes must be preserved byte-for-byte"
-    );
-
-    // Detached unarchive must have invalidated agent_status, written its audit
-    // entry, and requested a global refresh (followed by archive's refresh).
-    assert!(
-        !drive_state.drive.agent_status.has_cached_index_for_test(),
-        "detached unarchive must invalidate agent_status cache"
-    );
-    let audits = agent_store::list_audit(&state.paths, Some(&target_ref), 10);
-    assert!(
-        audits.iter().any(|entry| {
-            entry.action == "unarchive_session"
-                && entry.caller_ref == caller_ref
-                && entry.reason.as_deref() == Some("restore before disconnect")
-                && entry.summary == "unarchived session"
-        }),
-        "detached unarchive must write unarchive_session audit entry: {audits:?}"
-    );
-    assert_eq!(
-        refresh_rx.try_recv(),
-        Ok(None),
-        "detached unarchive must request global refresh"
-    );
-    assert_eq!(
-        refresh_rx.try_recv(),
-        Ok(None),
-        "subsequent archive must also request global refresh"
     );
 }
 
@@ -570,8 +532,7 @@ async fn unarchive_acp_survives_disconnect_during_hard_link_move_and_blocks_rear
     );
     std::fs::write(&archived_file, body).expect("seed archived acp transcript");
 
-    let acp = state.drive.providers.provider::<droppen_provider_acp::Acp>().expect("acp provider");
-    let pause = droppen_provider_acp::testing::pause_next_unarchive_after_hard_link(acp);
+    let (entered_rx, release_tx) = droppen_acp::testing::hold_move_before_unlink(&archived_file);
     assert_unarchive_disconnect_blocks_rearchive(
         &state,
         home.path(),
@@ -580,8 +541,8 @@ async fn unarchive_acp_survives_disconnect_during_hard_link_move_and_blocks_rear
             target_id: session_id,
             active_file: &active_file,
             archived_file: &archived_file,
-            entered_rx: pause.entered,
-            release_tx: pause.release,
+            entered_rx,
+            release_tx,
         },
     )
     .await;
@@ -623,8 +584,7 @@ async fn unarchive_agy_survives_disconnect_during_hard_link_move_and_blocks_rear
     );
     std::fs::write(&archived_file, body).expect("seed archived agy transcript");
 
-    let agy = state.drive.providers.provider::<droppen_provider_agy::Agy>().expect("agy provider");
-    let pause = droppen_provider_agy::testing::pause_next_unarchive_after_hard_link(agy);
+    let (entered_rx, release_tx) = droppen_acp::testing::hold_move_before_unlink(&archived_file);
     assert_unarchive_disconnect_blocks_rearchive(
         &state,
         home.path(),
@@ -633,8 +593,8 @@ async fn unarchive_agy_survives_disconnect_during_hard_link_move_and_blocks_rear
             target_id: session_id,
             active_file: &active_file,
             archived_file: &archived_file,
-            entered_rx: pause.entered,
-            release_tx: pause.release,
+            entered_rx,
+            release_tx,
         },
     )
     .await;

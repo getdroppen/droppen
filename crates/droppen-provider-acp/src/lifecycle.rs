@@ -371,14 +371,7 @@ impl AcpRuns {
         if let Some(picks) = self.host.picks.get() {
             picks.clear_permission(Source::Acp, id);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let move_result = match self.take_unarchive_move_pause() {
-            Some(gate) => gate.run(&archived_file, &dest).await,
-            None => unarchive_file(&archived_file, &dest).await,
-        };
-        #[cfg(not(any(test, feature = "test-support")))]
-        let move_result = unarchive_file(&archived_file, &dest).await;
-        move_result.map_err(|error| {
+        unarchive_file(&archived_file, &dest).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 "ACP session is already active".to_string()
             } else {

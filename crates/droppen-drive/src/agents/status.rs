@@ -787,14 +787,14 @@ impl StatusReceipts {
     }
 
     /// Populate the cached watch index so tests can assert [`StatusReceipts::invalidate`] clears it.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn seed_cached_index_for_test(&self) {
+    #[cfg(test)]
+    pub(crate) fn seed_cached_index_for_test(&self) {
         self.tracker().index = Some(WatchIndex::default());
     }
 
     /// Whether the watch index cache is currently populated.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn has_cached_index_for_test(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_cached_index_for_test(&self) -> bool {
         self.tracker().index.is_some()
     }
 

@@ -23,8 +23,6 @@ use super::status;
 pub(crate) use keyed::KeyedSends;
 pub use lifecycle::{archive_agent_session, unarchive_agent_session};
 pub(crate) use lifecycle::{archive_for_schedule, busy_reason, NotYet};
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use lifecycle::register_unarchive_task_done_waiter;
 pub use messaging::{cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target, send_agent_message};
 pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
 pub use schedules::{
@@ -115,7 +113,7 @@ use super::store::{self, AgentAccount, AgentSessionMeta};
 #[cfg(test)]
 use super::token::AgentsCaller;
 #[cfg(test)]
-use lifecycle::register_archive_task_done_waiter;
+use lifecycle::{register_archive_task_done_waiter, register_unarchive_task_done_waiter};
 #[cfg(test)]
 use resolve::{account_pick, AccountPick};
 
