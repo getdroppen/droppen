@@ -166,16 +166,18 @@ async fn purge_archived_dir_keeps_archived_file_when_active_probe_errors() {
     std::fs::write(&archived, b"must-survive\n").expect("archived");
     backdate(&archived);
 
+    struct FailProbe(std::io::ErrorKind);
+    impl super::PurgeFs for FailProbe {
+        fn probe_active<'a>(&'a self, _path: &'a std::path::Path) -> futures_util::future::BoxFuture<'a, std::io::Result<()>> {
+            let kind = self.0;
+            Box::pin(async move { Err(std::io::Error::new(kind, "simulated active stat error")) })
+        }
+    }
+
     let cutoff = droppen_base::time::now_ms() - 60_000;
     for kind in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::Other] {
         let mut purged = droppen_sessions::Purged::default();
-        let hooks = super::PurgeHooks {
-            before_lock: || async {},
-            acquire_lock: || gate.lock(),
-            probe_active: move |_| async move { Err(std::io::Error::new(kind, "simulated active stat error")) },
-            remove_file: |path| async move { tokio::fs::remove_file(&path).await },
-        };
-        super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, &mut purged, &hooks).await;
+        super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, || gate.lock(), &mut purged, &FailProbe(kind)).await;
         assert_eq!(purged.sessions, 0, "probe error {kind:?} must prevent deletion");
         assert!(archived.exists(), "archived transcript must survive probe error {kind:?}");
     }
@@ -220,21 +222,21 @@ async fn purge_archived_dir_does_not_record_purge_when_remove_returns_not_found(
     std::fs::write(&archived, b"restored-mid-purge\n").expect("archived");
     backdate(&archived);
 
+    struct MoveAwayOnRemove(std::path::PathBuf);
+    impl super::PurgeFs for MoveAwayOnRemove {
+        fn remove_file<'a>(&'a self, path: &'a std::path::Path) -> futures_util::future::BoxFuture<'a, std::io::Result<()>> {
+            let active = self.0.clone();
+            Box::pin(async move {
+                tokio::fs::rename(path, &active).await?;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+        }
+    }
+
     let cutoff = droppen_base::time::now_ms() - 60_000;
     let mut purged = droppen_sessions::Purged::default();
-    let hooks = super::PurgeHooks {
-        before_lock: || async {},
-        acquire_lock: || gate.lock(),
-        probe_active: |active_path| async move { tokio::fs::symlink_metadata(&active_path).await.map(|_| ()) },
-        remove_file: |path| {
-            let active = active.clone();
-            async move {
-                tokio::fs::rename(&path, &active).await?;
-                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-            }
-        },
-    };
-    super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, &mut purged, &hooks).await;
+    let fs = MoveAwayOnRemove(active.clone());
+    super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, || gate.lock(), &mut purged, &fs).await;
 
     assert_eq!(purged.sessions, 0, "NotFound during remove_file must not mark session as purged");
     assert!(purged.ids.is_empty());
@@ -291,19 +293,20 @@ async fn purge_archived_dir_does_not_delete_when_half_moved_archive_finishes_bef
         let gate = gate.clone();
         tokio::spawn(async move {
             let mut purged = droppen_sessions::Purged::default();
-            let hooks = super::PurgeHooks {
-                before_lock: || {
+            super::purge_archived_dir(
+                &archived_dir,
+                cutoff,
+                &|_| false,
+                || {
                     let tx = seen_tx.lock().unwrap().take();
                     if let Some(tx) = tx {
                         let _ = tx.send(());
                     }
-                    async {}
+                    gate.lock()
                 },
-                acquire_lock: || gate.lock(),
-                probe_active: |active_path| async move { tokio::fs::symlink_metadata(&active_path).await.map(|_| ()) },
-                remove_file: |path| async move { tokio::fs::remove_file(&path).await },
-            };
-            super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, &mut purged, &hooks).await;
+                &mut purged,
+            )
+            .await;
             purged
         })
     };
@@ -348,19 +351,20 @@ async fn purge_archived_dir_does_not_delete_when_unarchive_and_rearchive_race_be
         let gate = gate.clone();
         tokio::spawn(async move {
             let mut purged = droppen_sessions::Purged::default();
-            let hooks = super::PurgeHooks {
-                before_lock: || {
+            super::purge_archived_dir(
+                &archived_dir,
+                cutoff,
+                &|_| false,
+                || {
                     let tx = seen_tx.lock().unwrap().take();
                     if let Some(tx) = tx {
                         let _ = tx.send(());
                     }
-                    async {}
+                    gate.lock()
                 },
-                acquire_lock: || gate.lock(),
-                probe_active: |active_path| async move { tokio::fs::symlink_metadata(&active_path).await.map(|_| ()) },
-                remove_file: |path| async move { tokio::fs::remove_file(&path).await },
-            };
-            super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, &mut purged, &hooks).await;
+                &mut purged,
+            )
+            .await;
             purged
         })
     };

@@ -245,15 +245,10 @@ impl TranscriptStore {
     /// Delete archived transcripts whose mtime is at or before `cutoff_ms`,
     /// calling `acquire_lock` once per candidate file before re-checking and
     /// deleting.
-    pub async fn purge_archived<L, LFut, G>(
-        &self,
-        cutoff_ms: i64,
-        skip: &(dyn Fn(&str) -> bool + Sync),
-        acquire_lock: L,
-    ) -> Purged
+    pub async fn purge_archived<L, Fut>(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), acquire_lock: L) -> Purged
     where
-        L: Fn() -> LFut,
-        LFut: std::future::Future<Output = G>,
+        L: Fn() -> Fut,
+        Fut: std::future::Future,
     {
         let mut purged = Purged::default();
         match self.layout {
@@ -448,63 +443,62 @@ fn mtime_update_error(err: std::io::Error) -> std::io::Error {
     )
 }
 
-struct ArchiveOps<S, R, M, U, I> {
-    set_mtime: S,
-    read_mtime: R,
-    move_file: M,
-    remove_source: U,
-    inspect_inode: I,
+trait ArchiveFs {
+    fn set_mtime(&mut self, file: &std::fs::File, time: SystemTime) -> std::io::Result<()> {
+        file.set_modified(time)
+    }
+
+    fn read_mtime(&mut self, file: &std::fs::File) -> std::io::Result<SystemTime> {
+        file.metadata()?.modified()
+    }
+
+    fn move_file(&mut self, from: &Path, to: &Path) -> Result<(), MoveFailure> {
+        rename_no_replace_outcome(from, to, ARCHIVE_EXISTS_MSG)
+    }
+
+    fn remove_source(&mut self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn inspect_inode(&mut self, path: &Path, expected: Option<InodeId>) -> PathInodeState {
+        inspect_path_inode(path, expected)
+    }
 }
+
+struct OsArchiveFs;
+
+impl ArchiveFs for OsArchiveFs {}
 
 fn archive_file_sync(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |src: &Path, dst: &Path| rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG),
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    archive_file_sync_with(from, to, &mut ops)
+    archive_file_sync_with(from, to, &mut OsArchiveFs)
 }
 
-fn stamp_and_verify_mtime<S, R>(
+fn stamp_and_verify_mtime(
     file: &std::fs::File,
     target_mtime: SystemTime,
     original_mtime: SystemTime,
-    set_mtime: &mut S,
-    read_mtime: &mut R,
-) -> std::io::Result<()>
-where
-    S: FnMut(&std::fs::File, SystemTime) -> std::io::Result<()>,
-    R: FnMut(&std::fs::File) -> std::io::Result<SystemTime>,
-{
-    if let Err(err) = set_mtime(file, target_mtime) {
-        let _ = set_mtime(file, original_mtime);
+    fs: &mut dyn ArchiveFs,
+) -> std::io::Result<()> {
+    if let Err(err) = fs.set_mtime(file, target_mtime) {
+        let _ = fs.set_mtime(file, original_mtime);
         return Err(mtime_update_error(err));
     }
-    match read_mtime(file) {
+    match fs.read_mtime(file) {
         Ok(actual) if mtime_matches(actual, target_mtime) => Ok(()),
         Ok(_) => {
-            let _ = set_mtime(file, original_mtime);
+            let _ = fs.set_mtime(file, original_mtime);
             Err(std::io::Error::other(
                 "could not update transcript timestamp, so the session was not archived: file modification time did not update",
             ))
         }
         Err(err) => {
-            let _ = set_mtime(file, original_mtime);
+            let _ = fs.set_mtime(file, original_mtime);
             Err(mtime_update_error(err))
         }
     }
 }
 
-fn archive_file_sync_with<S, R, M, U, I>(from: &Path, to: &Path, ops: &mut ArchiveOps<S, R, M, U, I>) -> std::io::Result<()>
-where
-    S: FnMut(&std::fs::File, SystemTime) -> std::io::Result<()>,
-    R: FnMut(&std::fs::File) -> std::io::Result<SystemTime>,
-    M: FnMut(&Path, &Path) -> Result<(), MoveFailure>,
-    U: FnMut(&Path) -> std::io::Result<()>,
-    I: FnMut(&Path, Option<InodeId>) -> PathInodeState,
-{
+fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std::io::Result<()> {
     let file = match std::fs::OpenOptions::new().write(true).open(from) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
@@ -530,23 +524,23 @@ where
     };
 
     let target_mtime = SystemTime::now();
-    stamp_and_verify_mtime(&file, target_mtime, original_mtime, &mut ops.set_mtime, &mut ops.read_mtime)?;
+    stamp_and_verify_mtime(&file, target_mtime, original_mtime, fs)?;
 
     let move_result = if already_hard_linked {
-        unlink_source_after_link(from, &mut ops.remove_source).map_err(MoveFailure::Linked)
+        unlink_source_after_link(from, |path| fs.remove_source(path)).map_err(MoveFailure::Linked)
     } else {
-        (ops.move_file)(from, to)
+        fs.move_file(from, to)
     };
 
     match move_result {
         Ok(()) => Ok(()),
         Err(MoveFailure::Linked(err)) => Err(err),
         Err(MoveFailure::Uncertain(err)) => {
-            let from_state = (ops.inspect_inode)(from, open_inode);
-            let to_state = (ops.inspect_inode)(to, open_inode);
+            let from_state = fs.inspect_inode(from, open_inode);
+            let to_state = fs.inspect_inode(to, open_inode);
             match (from_state, to_state) {
                 (PathInodeState::SameFile, PathInodeState::Missing | PathInodeState::DifferentFile) => {
-                    if let Err(restore_err) = (ops.set_mtime)(&file, original_mtime) {
+                    if let Err(restore_err) = fs.set_mtime(&file, original_mtime) {
                         tracing::warn!(
                             path = %from.display(),
                             error = %restore_err,

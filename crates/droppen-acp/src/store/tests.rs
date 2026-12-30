@@ -382,6 +382,35 @@ async fn store_purge_skips_archived_copy_when_active_exists_in_both_layouts() {
 
 #[tokio::test]
 async fn archive_file_updates_mtime_before_file_appears_in_archived_dir() {
+    struct ObserveMove {
+        before_ms: i64,
+        fresh_before_move: bool,
+        fresh_after_rename: bool,
+    }
+    impl ArchiveFs for ObserveMove {
+        fn move_file(&mut self, src: &Path, dst: &Path) -> Result<(), MoveFailure> {
+            assert!(!dst.exists(), "destination must not exist before move");
+            let src_mtime = mtime_ms(&std::fs::metadata(src).expect("stat src")) as i64;
+            assert!(
+                src_mtime >= self.before_ms - 2_000,
+                "source mtime must already be fresh before moving into archived/ (got {src_mtime}, before {})",
+                self.before_ms
+            );
+            self.fresh_before_move = true;
+
+            rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
+
+            let dst_mtime = mtime_ms(&std::fs::metadata(dst).expect("stat dst")) as i64;
+            assert!(
+                dst_mtime >= self.before_ms - 2_000,
+                "archived mtime must already be fresh the instant rename finishes (got {dst_mtime}, before {})",
+                self.before_ms
+            );
+            self.fresh_after_rename = true;
+            Ok(())
+        }
+    }
+
     let home = tempfile::tempdir().expect("tempdir");
     let paths = Paths::new(home.path().to_path_buf());
     let store = TranscriptStore::of(&paths, "agy-transcripts", Layout::Flat);
@@ -393,37 +422,14 @@ async fn archive_file_updates_mtime_before_file_appears_in_archived_dir() {
     backdate(&active);
 
     let before_ms = now_ms();
-    let mut observed_fresh_before_move = false;
-    let mut observed_fresh_right_after_rename = false;
-
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |src: &Path, dst: &Path| {
-            assert!(!dst.exists(), "destination must not exist before move");
-            let src_mtime = mtime_ms(&std::fs::metadata(src).expect("stat src")) as i64;
-            assert!(
-                src_mtime >= before_ms - 2_000,
-                "source mtime must already be fresh before moving into archived/ (got {src_mtime}, before {before_ms})"
-            );
-            observed_fresh_before_move = true;
-
-            rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
-
-            let dst_mtime = mtime_ms(&std::fs::metadata(dst).expect("stat dst")) as i64;
-            assert!(
-                dst_mtime >= before_ms - 2_000,
-                "archived mtime must already be fresh the instant rename finishes (got {dst_mtime}, before {before_ms})"
-            );
-            observed_fresh_right_after_rename = true;
-            Ok(())
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
+    let mut fs = ObserveMove {
+        before_ms,
+        fresh_before_move: false,
+        fresh_after_rename: false,
     };
-    archive_file_sync_with(&active, &archived, &mut ops).expect("archive succeeds");
+    archive_file_sync_with(&active, &archived, &mut fs).expect("archive succeeds");
 
-    assert!(observed_fresh_before_move && observed_fresh_right_after_rename);
+    assert!(fs.fresh_before_move && fs.fresh_after_rename);
     let purged = store.purge_archived(before_ms - 60_000, &|_| false, no_lock).await;
     assert_eq!(purged.sessions, 0, "freshly archived stale transcript must survive immediate purge");
     assert!(archived.exists());
@@ -431,6 +437,20 @@ async fn archive_file_updates_mtime_before_file_appears_in_archived_dir() {
 
 #[test]
 fn archive_file_refuses_to_move_when_set_modified_fails() {
+    struct FailSetMtime {
+        move_called: bool,
+    }
+    impl ArchiveFs for FailSetMtime {
+        fn set_mtime(&mut self, _file: &std::fs::File, _time: SystemTime) -> std::io::Result<()> {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "cannot stamp mtime"))
+        }
+
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            self.move_called = true;
+            Ok(())
+        }
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
     let active = dir.path().join("sess.jsonl");
     let archived = dir.path().join("archived").join("sess.jsonl");
@@ -439,27 +459,15 @@ fn archive_file_refuses_to_move_when_set_modified_fails() {
     std::fs::write(&active, bytes).expect("active");
     let original_mtime = backdate(&active);
 
-    let mut move_called = false;
-    let mut ops = ArchiveOps {
-        set_mtime: |_file: &std::fs::File, _time: SystemTime| {
-            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "cannot stamp mtime"))
-        },
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |_src: &Path, _dst: &Path| {
-            move_called = true;
-            Ok(())
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("failed mtime stamp must fail archive");
+    let mut fs = FailSetMtime { move_called: false };
+    let err = archive_file_sync_with(&active, &archived, &mut fs).expect_err("failed mtime stamp must fail archive");
 
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(
         err.to_string().contains("could not update transcript timestamp") && err.to_string().contains("cannot stamp mtime"),
         "error should explain timestamp failure and include OS error: {err}"
     );
-    assert!(!move_called, "file must not be moved when mtime update fails");
+    assert!(!fs.move_called, "file must not be moved when mtime update fails");
     assert!(!archived.exists(), "archived destination must not be created");
     assert_eq!(std::fs::read(&active).expect("active bytes"), bytes);
     assert_eq!(std::fs::metadata(&active).expect("stat").modified().expect("mtime"), original_mtime);
@@ -467,6 +475,24 @@ fn archive_file_refuses_to_move_when_set_modified_fails() {
 
 #[test]
 fn archive_file_restores_original_mtime_when_set_modified_errors_after_mutating() {
+    struct ErrorAfterMutatingMtime {
+        calls: usize,
+    }
+    impl ArchiveFs for ErrorAfterMutatingMtime {
+        fn set_mtime(&mut self, file: &std::fs::File, time: SystemTime) -> std::io::Result<()> {
+            self.calls += 1;
+            file.set_modified(time)?;
+            if self.calls == 1 {
+                return Err(std::io::Error::from_raw_os_error(libc::EIO));
+            }
+            Ok(())
+        }
+
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            panic!("must not move after set_modified error");
+        }
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
     let active = dir.path().join("sess.jsonl");
     let archived = dir.path().join("archived").join("sess.jsonl");
@@ -475,28 +501,14 @@ fn archive_file_restores_original_mtime_when_set_modified_errors_after_mutating(
     std::fs::write(&active, bytes).expect("active");
     let original_mtime = backdate(&active);
 
-    let mut calls = 0usize;
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| {
-            calls += 1;
-            file.set_modified(time)?;
-            if calls == 1 {
-                return Err(std::io::Error::from_raw_os_error(libc::EIO));
-            }
-            Ok(())
-        },
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |_src: &Path, _dst: &Path| panic!("must not move after set_modified error"),
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("set_modified EIO must fail archive");
+    let mut fs = ErrorAfterMutatingMtime { calls: 0 };
+    let err = archive_file_sync_with(&active, &archived, &mut fs).expect_err("set_modified EIO must fail archive");
 
     assert!(
         err.to_string().contains("could not update transcript timestamp") && err.to_string().contains("not archived"),
         "unexpected error: {err}"
     );
-    assert_eq!(calls, 2, "must attempt to restore original mtime after set_modified error");
+    assert_eq!(fs.calls, 2, "must attempt to restore original mtime after set_modified error");
     assert!(!archived.exists());
     assert_eq!(
         std::fs::metadata(&active).expect("stat").modified().expect("mtime"),
@@ -507,6 +519,22 @@ fn archive_file_restores_original_mtime_when_set_modified_errors_after_mutating(
 
 #[test]
 fn archive_file_fails_when_set_modified_succeeds_without_updating_mtime() {
+    struct SilentNoopMtime {
+        move_called: bool,
+    }
+    impl ArchiveFs for SilentNoopMtime {
+        // Simulate a filesystem (e.g. FAT mounted with `quiet`) that returns Ok
+        // without changing the file's mtime.
+        fn set_mtime(&mut self, _file: &std::fs::File, _time: SystemTime) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            self.move_called = true;
+            Ok(())
+        }
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
     let active = dir.path().join("sess.jsonl");
     let archived = dir.path().join("archived").join("sess.jsonl");
@@ -515,27 +543,15 @@ fn archive_file_fails_when_set_modified_succeeds_without_updating_mtime() {
     std::fs::write(&active, bytes).expect("active");
     let original_mtime = backdate(&active);
 
-    let mut move_called = false;
-    let mut ops = ArchiveOps {
-        // Simulate a filesystem (e.g. FAT mounted with `quiet`) that returns Ok
-        // without changing the file's mtime.
-        set_mtime: |_file: &std::fs::File, _time: SystemTime| Ok(()),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |_src: &Path, _dst: &Path| {
-            move_called = true;
-            Ok(())
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops)
+    let mut fs = SilentNoopMtime { move_called: false };
+    let err = archive_file_sync_with(&active, &archived, &mut fs)
         .expect_err("silent mtime no-op must be caught by read-back verification");
 
     assert!(
         err.to_string().contains("could not update transcript timestamp") && err.to_string().contains("not archived"),
         "unexpected error: {err}"
     );
-    assert!(!move_called, "file must not move when mtime did not update");
+    assert!(!fs.move_called, "file must not move when mtime did not update");
     assert!(!archived.exists());
     assert_eq!(std::fs::metadata(&active).expect("stat").modified().expect("mtime"), original_mtime);
 }
@@ -552,6 +568,13 @@ fn mtime_matches_allows_fat_two_second_granularity() {
 
 #[test]
 fn archive_file_restores_original_mtime_when_move_fails_before_linking() {
+    struct FailMoveEio;
+    impl ArchiveFs for FailMoveEio {
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EIO)))
+        }
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
     let active = dir.path().join("sess.jsonl");
     let archived = dir.path().join("archived").join("sess.jsonl");
@@ -560,14 +583,7 @@ fn archive_file_restores_original_mtime_when_move_fails_before_linking() {
     std::fs::write(&active, bytes).expect("active");
     let original_mtime = backdate(&active);
 
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |_src: &Path, _dst: &Path| Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EIO))),
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("move failure must propagate");
+    let err = archive_file_sync_with(&active, &archived, &mut FailMoveEio).expect_err("move failure must propagate");
 
     assert_eq!(err.raw_os_error(), Some(libc::EIO));
     assert!(!archived.exists());
@@ -581,6 +597,14 @@ fn archive_file_restores_original_mtime_when_move_fails_before_linking() {
 
 #[tokio::test]
 async fn archive_file_succeeds_and_keeps_fresh_mtime_when_move_errors_after_renaming() {
+    struct ErrorAfterRename(i32);
+    impl ArchiveFs for ErrorAfterRename {
+        fn move_file(&mut self, src: &Path, dst: &Path) -> Result<(), MoveFailure> {
+            rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
+            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(self.0)))
+        }
+    }
+
     for errno in [libc::EIO, libc::ENOENT, libc::EACCES] {
         let home = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(home.path().to_path_buf());
@@ -594,17 +618,7 @@ async fn archive_file_succeeds_and_keeps_fresh_mtime_when_move_errors_after_rena
         backdate(&active);
 
         let before_ms = now_ms();
-        let mut ops = ArchiveOps {
-            set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-            read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-            move_file: |src: &Path, dst: &Path| {
-                rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
-                Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(errno)))
-            },
-            remove_source: |path: &Path| std::fs::remove_file(path),
-            inspect_inode: inspect_path_inode,
-        };
-        archive_file_sync_with(&active, &archived, &mut ops)
+        archive_file_sync_with(&active, &archived, &mut ErrorAfterRename(errno))
             .expect("error after rename landed on archived path must succeed without reverting mtime");
 
         assert!(!active.exists());
@@ -621,6 +635,18 @@ async fn archive_file_succeeds_and_keeps_fresh_mtime_when_move_errors_after_rena
 
 #[tokio::test]
 async fn archive_file_keeps_fresh_mtime_when_post_error_identity_is_uncertain() {
+    struct ErrorAfterRenameUnknownInode;
+    impl ArchiveFs for ErrorAfterRenameUnknownInode {
+        fn move_file(&mut self, src: &Path, dst: &Path) -> Result<(), MoveFailure> {
+            rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
+            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EIO)))
+        }
+
+        fn inspect_inode(&mut self, _path: &Path, _expected: Option<InodeId>) -> PathInodeState {
+            PathInodeState::Unknown
+        }
+    }
+
     let home = tempfile::tempdir().expect("tempdir");
     let paths = Paths::new(home.path().to_path_buf());
     let store = TranscriptStore::of(&paths, "agy-transcripts", Layout::Flat);
@@ -633,17 +659,8 @@ async fn archive_file_keeps_fresh_mtime_when_post_error_identity_is_uncertain() 
     backdate(&active);
 
     let before_ms = now_ms();
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |src: &Path, dst: &Path| {
-            rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG)?;
-            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EIO)))
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: |_path: &Path, _expected: Option<InodeId>| PathInodeState::Unknown,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("unverifiable error must propagate");
+    let err = archive_file_sync_with(&active, &archived, &mut ErrorAfterRenameUnknownInode)
+        .expect_err("unverifiable error must propagate");
     assert_eq!(err.raw_os_error(), Some(libc::EIO));
     let dst_mtime = mtime_ms(&std::fs::metadata(&archived).expect("stat archived")) as i64;
     assert!(
@@ -656,6 +673,15 @@ async fn archive_file_keeps_fresh_mtime_when_post_error_identity_is_uncertain() 
 
 #[test]
 fn archive_file_does_not_recompare_hard_linked_destination_after_stamping_mtime() {
+    struct StaleDestAttrCache;
+    impl ArchiveFs for StaleDestAttrCache {
+        // If code tried to re-enter move_file after stamping mtime, a filesystem
+        // caching `archived`'s stale mtime separately would reject with AlreadyExists.
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG))
+        }
+    }
+
     let dir = tempfile::tempdir().expect("tempdir");
     let active = dir.path().join("sess.jsonl");
     let archived = dir.path().join("archived").join("sess.jsonl");
@@ -666,16 +692,7 @@ fn archive_file_does_not_recompare_hard_linked_destination_after_stamping_mtime(
     backdate(&active);
 
     let before_ms = now_ms();
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        // If code tried to re-enter move_file after stamping mtime, a filesystem
-        // caching `archived`'s stale mtime separately would reject with AlreadyExists.
-        move_file: |_src: &Path, _dst: &Path| Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG)),
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    archive_file_sync_with(&active, &archived, &mut ops)
+    archive_file_sync_with(&active, &archived, &mut StaleDestAttrCache)
         .expect("pre-check hard-link match must unlink directly without recomparing mtime");
 
     assert!(!active.exists(), "source link must be removed");
@@ -686,6 +703,34 @@ fn archive_file_does_not_recompare_hard_linked_destination_after_stamping_mtime(
 
 #[tokio::test]
 async fn direct_rename_and_fallback_keep_fresh_mtime_when_unlinking_hard_linked_source_fails() {
+    struct FailHardLinkUnlink(&'static str);
+    impl ArchiveFs for FailHardLinkUnlink {
+        fn move_file(&mut self, src: &Path, dst: &Path) -> Result<(), MoveFailure> {
+            // Create the hard link after pre-check so the move function's own
+            // AlreadyExists + same_hard_linked_file branch is exercised.
+            std::fs::hard_link(src, dst).expect("race hard link");
+            let fail_after_remove = |path: &Path| {
+                std::fs::remove_file(path)?;
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            };
+            let outcome = match self.0 {
+                "direct-rename" => rename_no_replace_outcome_with(src, dst, ARCHIVE_EXISTS_MSG, fail_after_remove),
+                _ => link_and_unlink_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG, fail_after_remove),
+            };
+            assert!(
+                matches!(outcome, Err(MoveFailure::Linked(_))),
+                "{}: hard-linked source unlink error must return MoveFailure::Linked",
+                self.0
+            );
+            outcome
+        }
+
+        fn remove_source(&mut self, path: &Path) -> std::io::Result<()> {
+            std::fs::remove_file(path)?;
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+
     // Tests all three hard-link unlink-failure branches: pre-checked hard-link
     // unlink in `archive_file_sync_with`, `rename_no_replace_outcome_with`, and
     // `link_and_unlink_no_replace_outcome`.
@@ -705,34 +750,7 @@ async fn direct_rename_and_fallback_keep_fresh_mtime_when_unlinking_hard_linked_
         backdate(&active);
 
         let before_ms = now_ms();
-        let mut ops = ArchiveOps {
-            set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-            read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-            move_file: |src: &Path, dst: &Path| {
-                // Create the hard link after pre-check so the move function's own
-                // AlreadyExists + same_hard_linked_file branch is exercised.
-                std::fs::hard_link(src, dst).expect("race hard link");
-                let fail_after_remove = |path: &Path| {
-                    std::fs::remove_file(path)?;
-                    Err(std::io::Error::from_raw_os_error(libc::EIO))
-                };
-                let outcome = match path_kind {
-                    "direct-rename" => rename_no_replace_outcome_with(src, dst, ARCHIVE_EXISTS_MSG, fail_after_remove),
-                    _ => link_and_unlink_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG, fail_after_remove),
-                };
-                assert!(
-                    matches!(outcome, Err(MoveFailure::Linked(_))),
-                    "{path_kind}: hard-linked source unlink error must return MoveFailure::Linked"
-                );
-                outcome
-            },
-            remove_source: |path: &Path| {
-                std::fs::remove_file(path)?;
-                Err(std::io::Error::from_raw_os_error(libc::EIO))
-            },
-            inspect_inode: inspect_path_inode,
-        };
-        let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("EIO must propagate");
+        let err = archive_file_sync_with(&active, &archived, &mut FailHardLinkUnlink(path_kind)).expect_err("EIO must propagate");
         assert_eq!(err.raw_os_error(), Some(libc::EIO));
         assert!(!active.exists());
         let dst_mtime = mtime_ms(&std::fs::metadata(&archived).expect("stat archived")) as i64;
@@ -747,6 +765,21 @@ async fn direct_rename_and_fallback_keep_fresh_mtime_when_unlinking_hard_linked_
 
 #[tokio::test]
 async fn archive_file_fallback_unlink_error_after_source_removed_keeps_fresh_mtime_against_purge() {
+    struct FallbackUnlinkFail {
+        remove_first: bool,
+    }
+    impl ArchiveFs for FallbackUnlinkFail {
+        fn move_file(&mut self, src: &Path, dst: &Path) -> Result<(), MoveFailure> {
+            let remove_first = self.remove_first;
+            link_and_unlink_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG, |path| {
+                if remove_first {
+                    std::fs::remove_file(path)?;
+                }
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            })
+        }
+    }
+
     let home = tempfile::tempdir().expect("tempdir");
     let paths = Paths::new(home.path().to_path_buf());
     let store = TranscriptStore::of(&paths, "agy-transcripts", Layout::Flat);
@@ -759,19 +792,8 @@ async fn archive_file_fallback_unlink_error_after_source_removed_keeps_fresh_mti
     backdate(&active);
 
     let before_ms = now_ms();
-    let mut ops = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |src: &Path, dst: &Path| {
-            link_and_unlink_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG, |path| {
-                std::fs::remove_file(path)?;
-                Err(std::io::Error::from_raw_os_error(libc::EIO))
-            })
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err = archive_file_sync_with(&active, &archived, &mut ops).expect_err("unlink EIO after source removal must propagate");
+    let err = archive_file_sync_with(&active, &archived, &mut FallbackUnlinkFail { remove_first: true })
+        .expect_err("unlink EIO after source removal must propagate");
 
     assert_eq!(err.raw_os_error(), Some(libc::EIO));
     assert!(!active.exists(), "source was already removed before EIO");
@@ -799,16 +821,8 @@ async fn archive_file_fallback_unlink_error_after_source_removed_keeps_fresh_mti
     std::fs::write(&active2, &bytes2).expect("active2");
     backdate(&active2);
 
-    let mut ops2 = ArchiveOps {
-        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
-        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
-        move_file: |src: &Path, dst: &Path| {
-            link_and_unlink_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG, |_| Err(std::io::Error::from_raw_os_error(libc::EIO)))
-        },
-        remove_source: |path: &Path| std::fs::remove_file(path),
-        inspect_inode: inspect_path_inode,
-    };
-    let err2 = archive_file_sync_with(&active2, &archived2, &mut ops2).expect_err("unlink EIO while source remains must propagate");
+    let err2 = archive_file_sync_with(&active2, &archived2, &mut FallbackUnlinkFail { remove_first: false })
+        .expect_err("unlink EIO while source remains must propagate");
     assert_eq!(err2.raw_os_error(), Some(libc::EIO));
     assert!(active2.exists() && archived2.exists());
     let archived2_mtime = mtime_ms(&std::fs::metadata(&archived2).expect("stat archived2")) as i64;
