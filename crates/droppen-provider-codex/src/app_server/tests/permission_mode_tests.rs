@@ -333,11 +333,27 @@ async fn live_codex_no_stored_pick_and_explicit_permission_unchanged() {
     assert_eq!(start3["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
 }
 
-/// When the stored permission is unsupported while the live Codex thread is in
-/// `dangerFullAccess`, the turn is refused instead of running unsafely and the
-/// stale pick is cleared with a notice.
+/// Safe-to-safe stored picks apply on Codex (`ApplyNonWidening`).
 #[tokio::test]
-async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
+async fn live_codex_safe_to_safe_applies_stored_pick() {
+    let mut h = Harness::new().await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    h.providers.injections().host.attach_picks(stored.clone());
+
+    turn_under(&mut h, "auto", "turn-1").await;
+    turn_ends(&mut h, "turn-1").await;
+
+    stored.set(Some("read-only"));
+    h.enqueue("safe to read-only").await;
+    let start = submit_and_ack(&mut h, "turn-2").await;
+    assert_eq!(start["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+/// Refusing `turn/start` must NOT bake the stored permission pick into the
+/// queued message: when the user tightens the stored pick before retrying, the
+/// retried message uses the newly stored pick instead of the old dangerous one.
+#[tokio::test]
+async fn live_codex_refused_turn_start_does_not_bake_stored_pick_into_queue() {
     let mut h = Harness::new().await;
     let stored = Arc::new(LiveStoredPicks::default());
     h.providers.injections().host.attach_picks(stored.clone());
@@ -346,11 +362,131 @@ async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
     turn_under(&mut h, "full-access", "turn-1").await;
     turn_ends(&mut h, "turn-1").await;
 
+    h.enqueue("permissionless retry me").await;
+    h.driver.submit(0, false).await.unwrap();
+    let first_attempt = h.request().await;
+    assert_eq!(first_attempt["method"], "turn/start");
+    assert_eq!(first_attempt["params"]["sandboxPolicy"]["type"], "dangerFullAccess");
+
+    // Codex rejects turn/start; the message remains in the queue.
+    h.event(json!({"id": first_attempt["id"], "error": {"code": -32000, "message": "temporary refusal"}}))
+        .await;
+    assert_eq!(h.driver.state.queue.len(), 1);
+    assert!(
+        h.driver.state.queue[0].permission.is_none(),
+        "stored pick must never be written back onto queued message"
+    );
+    assert!(
+        h.driver.state.queue[0].params.get("sandboxPolicy").is_none(),
+        "stored sandboxPolicy must never be written back onto queued message"
+    );
+
+    // User tightens stored pick to read-only, then retries the queued message.
+    stored.set(Some("read-only"));
+    h.driver.state.paused = false;
+    let retry = submit_and_ack(&mut h, "turn-2").await;
+    assert_eq!(retry["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+/// When the stored permission is unsupported while the live Codex thread is in
+/// unnamed `dangerFullAccess`, every permission-less message fails (with a
+/// Failed receipt) and is removed from the queue without pausing or clearing
+/// the stored pick, so a subsequent explicit safe message still runs.
+#[tokio::test]
+async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
+    use droppen_provider::receipts::{Claim, Kind};
+    use droppen_sessions::delivery::ReceiptStatus;
+
+    let mut h = Harness::new().await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    h.providers.injections().host.attach_picks(stored.clone());
+    let receipts = h.driver.runs.host.receipts().clone();
+    let receipt_status = |qid: &str| {
+        receipts
+            .for_session(Source::Codex, "test-thread", droppen_provider::receipts::now_ms())
+            .into_iter()
+            .find(|r| r.qid.0.as_deref() == Some(qid))
+            .map(|r| r.status)
+    };
+    let enqueue_claimed = |h: &mut Harness, text: &str| {
+        let client = new_uuid();
+        let now = droppen_provider::receipts::now_ms();
+        let Claim::Owned { qid } = receipts.claim(&client, Kind::Message, Source::Codex, Some("test-thread"), now).unwrap() else {
+            panic!("claim");
+        };
+        receipts.complete(&client, "{}", None, now);
+        let opts = SendOptions {
+            message_id: Some(qid.clone()),
+            ..Default::default()
+        };
+        let msg = message(text, &opts).unwrap();
+        h.driver.state.queue.push(msg);
+        qid
+    };
+
+    stored.set(Some("full-access"));
+    turn_under(&mut h, "full-access", "turn-1").await;
+    turn_ends(&mut h, "turn-1").await;
+    // Clear the friendly name to also exercise unnamed `dangerFullAccess` fallback detection.
+    h.driver.state.permission = None;
+
     stored.set(Some("removed-mode"));
-    h.enqueue("must not run in dangerFullAccess").await;
+    let qid1 = enqueue_claimed(&mut h, "refused 1");
+    let qid2 = enqueue_claimed(&mut h, "refused 2");
+    h.enqueue_with(
+        "explicit read-only runs",
+        &SendOptions {
+            permission: Some("read-only".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    // Message 1: failed receipt, removed from queue, NOT paused, stored pick preserved.
     h.driver.submit(0, false).await.unwrap();
     h.writes_nothing().await;
-    assert!(h.driver.state.paused, "queue must pause instead of running unsafely");
+    assert!(!h.driver.state.paused, "queue must not pause on stale-pick refusal");
+    assert_eq!(receipt_status(&qid1), Some(ReceiptStatus::Failed));
+    assert_eq!(h.driver.state.queue.len(), 2, "failed message 1 must leave queue");
+    assert!(stored.cleared().is_empty(), "stored stale pick must remain intact while dangerous");
+
+    // Message 2: also refused and removed from queue (never runs in dangerFullAccess).
+    h.driver.submit(0, false).await.unwrap();
+    h.writes_nothing().await;
+    assert_eq!(receipt_status(&qid2), Some(ReceiptStatus::Failed));
+    assert_eq!(h.driver.state.queue.len(), 1, "failed message 2 must leave queue");
+    assert!(stored.cleared().is_empty());
+
+    // Message 3: explicit safe permission runs immediately.
+    let start = submit_and_ack(&mut h, "turn-3").await;
+    assert_eq!(start["params"]["sandboxPolicy"]["type"], "readOnly");
+    assert!(
+        h.providers
+            .injections()
+            .host
+            .session_notices(Source::Codex, "test-thread")
+            .iter()
+            .any(|n| n.contains("removed-mode")),
+        "expected stale permission notice"
+    );
+}
+
+/// When the stored permission is unsupported while the live Codex thread is in
+/// a safe mode (`auto`), the stale pick is cleared with a notice and the turn
+/// proceeds in the live safe mode.
+#[tokio::test]
+async fn live_codex_stale_stored_permission_clears_and_runs_when_safe() {
+    let mut h = Harness::new().await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    h.providers.injections().host.attach_picks(stored.clone());
+
+    turn_under(&mut h, "auto", "turn-1").await;
+    turn_ends(&mut h, "turn-1").await;
+
+    stored.set(Some("removed-mode"));
+    h.enqueue("safe thread clears stale pick").await;
+    let start = submit_and_ack(&mut h, "turn-2").await;
+    assert!(start["params"].get("sandboxPolicy").is_none());
     assert_eq!(
         stored.cleared(),
         vec![droppen_provider::StalePicks {

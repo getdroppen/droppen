@@ -41,7 +41,7 @@ pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_R
 pub use common::{AnswerOutcome, ApplyOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, LivePermission, ProviderRuns, RunEntry, RunHost, RunState};
+pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, LivePermission, LivePermissionPolicy, ProviderRuns, RunEntry, RunHost, RunState};
 pub use operations::{first_ahead_push, Sent};
 pub use options::{
     attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn live_permission_enforces_stored_picks_without_widening_safe_processes() {
+    fn live_permission_enforces_stored_picks_per_policy_without_widening() {
         struct MemPicks(std::sync::Mutex<Option<String>>);
         impl PermissionPicks for MemPicks {
             fn fell_back(&self, _source: Source, _id: &str, permission: &str) {
@@ -214,6 +214,11 @@ mod tests {
             fn stored_permission(&self, _source: Source, _id: &str) -> Option<String> {
                 self.0.lock().unwrap().clone()
             }
+            fn clear_stale_picks(&self, _source: Source, _id: &str, stale: &StalePicks) {
+                if stale.permission.is_some() {
+                    *self.0.lock().unwrap() = None;
+                }
+            }
         }
 
         let home = tempfile::tempdir().expect("tempdir");
@@ -221,56 +226,128 @@ mod tests {
         let picks = Arc::new(MemPicks(std::sync::Mutex::new(None)));
         registry.host.attach_picks(picks.clone());
 
-        // No stored pick -> keep live.
-        assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
-            LivePermission::KeepLive
-        );
+        // No stored pick -> keep live under both policies.
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
+                LivePermission::KeepLive
+            );
+        }
 
-        // Explicit permission always wins (even widening safe -> dangerous).
+        // Explicit permission always wins (except Ignore).
         *picks.0.lock().unwrap() = Some("plan".into());
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry
+                    .host
+                    .live_permission(Source::Claude, "s1", Some("bypassPermissions"), Some("auto"), policy),
+                LivePermission::Explicit("bypassPermissions".into())
+            );
+        }
+
+        // Ignore (instant chat) always keeps live.
         assert_eq!(
             registry
                 .host
-                .live_permission(Source::Claude, "s1", Some("bypassPermissions"), Some("auto"), false),
-            LivePermission::Explicit("bypassPermissions".into())
-        );
-
-        // Chat always keeps live.
-        assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", Some("plan"), Some("auto"), true),
+                .live_permission(Source::Claude, "s1", Some("plan"), Some("auto"), LivePermissionPolicy::Ignore),
             LivePermission::KeepLive
         );
         assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), true),
+            registry
+                .host
+                .live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), LivePermissionPolicy::Ignore),
             LivePermission::KeepLive
         );
 
-        // Stored safe tightens dangerous live process (and switches safe -> safe).
+        // Stored safe tightens dangerous or unknown live process under both policies.
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry
+                    .host
+                    .live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
+                LivePermission::Stored("plan".into())
+            );
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, None, policy),
+                LivePermission::Stored("plan".into())
+            );
+        }
+
+        // Safe -> safe: TightenDangerous keeps live; ApplyNonWidening adopts stored.
         assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
-            LivePermission::Stored("plan".into())
+            registry.host.live_permission(
+                Source::Claude,
+                "s1",
+                None,
+                Some("acceptEdits"),
+                LivePermissionPolicy::TightenDangerous
+            ),
+            LivePermission::KeepLive
         );
         assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), false),
+            registry.host.live_permission(
+                Source::Codex,
+                "s1",
+                None,
+                Some("auto"),
+                LivePermissionPolicy::ApplyNonWidening
+            ),
             LivePermission::Stored("plan".into())
         );
 
         // Stored dangerous NEVER widens a safe or unknown live process.
         *picks.0.lock().unwrap() = Some("bypassPermissions".into());
-        assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), false),
-            LivePermission::KeepLive
-        );
-        assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, None, false),
-            LivePermission::KeepLive
-        );
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), policy),
+                LivePermission::KeepLive
+            );
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, None, policy),
+                LivePermission::KeepLive
+            );
+        }
 
-        // Stored dangerous while already dangerous stays allowed (no widening).
+        // Stored dangerous while already dangerous: TightenDangerous keeps live, ApplyNonWidening adopts.
         assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
+            registry.host.live_permission(
+                Source::Claude,
+                "s1",
+                None,
+                Some("bypassPermissions"),
+                LivePermissionPolicy::TightenDangerous
+            ),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry.host.live_permission(
+                Source::Codex,
+                "s1",
+                None,
+                Some("full-access"),
+                LivePermissionPolicy::ApplyNonWidening
+            ),
             LivePermission::Stored("bypassPermissions".into())
         );
+
+        // Stale stored pick while dangerous refuses and leaves pick intact.
+        *picks.0.lock().unwrap() = Some("removed-mode".into());
+        let err = registry
+            .host
+            .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("yolo"))
+            .expect_err("dangerous live process must refuse stale stored pick");
+        assert!(err.contains("yolo") && err.contains("removed-mode"), "{err}");
+        assert_eq!(
+            picks.0.lock().unwrap().as_deref(),
+            Some("removed-mode"),
+            "stored pick must remain so subsequent messages are also refused"
+        );
+
+        // Stale stored pick while safe clears pick and allows turn.
+        registry
+            .host
+            .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("plan"))
+            .expect("safe live process clears stale pick");
+        assert_eq!(*picks.0.lock().unwrap(), None);
     }
 }

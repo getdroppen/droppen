@@ -1,15 +1,23 @@
 //! Live permission-pick enforcement for permission-less messages and steering
 //! on a running Claude Code resident.
 
-use super::permission_switch_tests::{in_mode, init, switch_harness, switching, ANSWERS};
+use super::permission_switch_tests::{in_mode, init, switch_harness, switching, ANSWERS, INIT_MODEL};
+use super::rotation_tests::{accounts_in, refused_once, rotated_claude, SESSION_LIMIT, TURN_OK};
 use super::*;
 
 #[derive(Default)]
-struct LiveStoredPicks(Mutex<Option<String>>);
+struct LiveStoredPicks {
+    permission: Mutex<Option<String>>,
+    cleared_stale: Mutex<Vec<droppen_provider::StalePicks>>,
+}
 
 impl LiveStoredPicks {
     fn set(&self, permission: Option<&str>) {
-        *self.0.lock().unwrap() = permission.map(str::to_owned);
+        *self.permission.lock().unwrap() = permission.map(str::to_owned);
+    }
+
+    fn cleared(&self) -> Vec<droppen_provider::StalePicks> {
+        self.cleared_stale.lock().unwrap().clone()
     }
 }
 
@@ -19,11 +27,19 @@ impl droppen_provider::PermissionPicks for LiveStoredPicks {
     }
 
     fn matches_permission(&self, _source: Source, _id: &str, permission: &str) -> bool {
-        self.0.lock().unwrap().as_deref() == Some(permission)
+        self.permission.lock().unwrap().as_deref() == Some(permission)
     }
 
     fn stored_permission(&self, _source: Source, _id: &str) -> Option<String> {
-        self.0.lock().unwrap().clone()
+        self.permission.lock().unwrap().clone()
+    }
+
+    fn clear_stale_picks(&self, _source: Source, _id: &str, stale: &droppen_provider::StalePicks) {
+        self.cleared_stale.lock().unwrap().push(stale.clone());
+        let mut held = self.permission.lock().unwrap();
+        if stale.permission.as_deref().is_some() && held.as_deref() == stale.permission.as_deref() {
+            *held = None;
+        }
     }
 }
 
@@ -260,4 +276,234 @@ async fn live_claude_no_stored_pick_and_explicit_permission_unchanged() {
             && harness.after().iter().any(|line| line.contains("explicit bypass message"))
     })
     .await;
+}
+
+/// Safe-to-safe stored picks (e.g. CLI switched to `acceptEdits` via "always
+/// allow" while stored pick is `default` or `plan`) must NOT restart Claude on
+/// permission-less messages.
+#[tokio::test]
+async fn live_claude_safe_to_safe_keeps_live_without_restart() {
+    let harness = switch_harness(
+        &init(Some("2.1.353"), "acceptEdits"),
+        &switching(ANSWERS),
+        Adoption {
+            live: Some(in_mode(Some("default"))),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+
+    stored.set(Some("plan"));
+    harness.send_with("safe to safe no restart", open_recipe(&harness));
+    until("delivered on original safe process", || {
+        harness.seen().iter().any(|line| line.contains("safe to safe no restart"))
+    })
+    .await;
+    assert!(harness.spawns().is_empty(), "safe-to-safe must not restart Claude");
+}
+
+/// When the running Claude process's permission mode is unknown (`None`), a
+/// stored safe pick still tightens it.
+#[tokio::test]
+async fn live_claude_unknown_live_mode_tightens_to_stored_safe_pick() {
+    let unknown_init = format!(
+        r#"printf '%s\n' '{{"type":"system","subtype":"init","session_id":"{SESSION}","model":"{INIT_MODEL}","claude_code_version":"2.1.353"}}'"#
+    );
+    let harness = Harness::build(
+        &unknown_init,
+        &switching(ANSWERS),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            live: None,
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+
+    stored.set(Some("plan"));
+    harness.send_with("tighten unknown live", open_recipe(&harness));
+    until("respawned into plan from unknown live mode", || {
+        harness.spawns().iter().any(|argv| argv.contains("--permission-mode plan"))
+            && harness.after().iter().any(|line| line.contains("tighten unknown live"))
+    })
+    .await;
+}
+
+/// An unrecognized stored Claude permission mode while the live process is in
+/// `bypassPermissions` refuses and dequeues every permission-less message
+/// without spawning the invalid mode and without clearing the stored pick,
+/// while an explicit safe mode still restarts and runs.
+#[tokio::test]
+async fn live_claude_stale_stored_permission_refuses_without_clearing_while_dangerous() {
+    let harness = switch_harness(
+        &init(Some("2.1.353"), "bypassPermissions"),
+        hold_until_released(),
+        Adoption {
+            live: Some(in_mode(Some("bypassPermissions"))),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+    stored.set(Some("bypassPermissions"));
+
+    // Start turn 1 in bypassPermissions so we can also test steer refusal.
+    harness.send_with("turn 1 in bypass", open_recipe(&harness));
+    until("turn 1 running", || harness.seen().iter().any(|line| line.contains("turn 1 in bypass"))).await;
+
+    stored.set(Some("removed-mode"));
+    harness.send_with("refused 1", open_recipe(&harness));
+    harness.send_with("refused 2", open_recipe(&harness));
+    let explicit_plan = crate::resident::spawn::with_permission_mode(&open_recipe(&harness), "plan");
+    harness.send_with("explicit plan runs", explicit_plan);
+    until("3 queued", || harness.queued().len() == 3).await;
+
+    let qid1 = harness.qid("refused 1");
+    let steer_outcome = harness.steer(&qid1).await;
+    assert!(
+        matches!(steer_outcome, QueueOutcome::Refused { .. }),
+        "steer with stale stored pick on dangerous live process must be refused, got {steer_outcome:?}"
+    );
+
+    release_go(&harness);
+    until("explicit plan respawned and ran", || {
+        harness.spawns().iter().any(|argv| argv.contains("--permission-mode plan"))
+            && harness.after().iter().any(|line| line.contains("explicit plan runs"))
+    })
+    .await;
+
+    assert!(
+        harness.spawns().iter().all(|argv| !argv.contains("removed-mode")),
+        "must never spawn with unrecognized stored permission: {:?}",
+        harness.spawns()
+    );
+    assert!(
+        harness.seen().iter().all(|line| !line.contains("refused 1") && !line.contains("refused 2")),
+        "refused permission-less messages must not run on bypassPermissions process"
+    );
+    assert!(
+        harness.after().iter().all(|line| !line.contains("refused 1") && !line.contains("refused 2")),
+        "refused messages must be removed from queue and not re-run later"
+    );
+    assert!(stored.cleared().is_empty(), "stored stale pick must NOT be cleared while dangerous");
+    assert_eq!(
+        droppen_provider::PermissionPicks::stored_permission(stored.as_ref(), Source::Claude, SESSION).as_deref(),
+        Some("removed-mode")
+    );
+    assert!(
+        harness
+            .injections
+            .host
+            .session_notices(Source::Claude, SESSION)
+            .iter()
+            .any(|n| n.contains("removed-mode")),
+        "expected stale permission notice"
+    );
+}
+
+/// Droppen-authored Claude continuations (both account switch and quota-hold
+/// lift) treat permission as omitted, so tightening the stored pick from
+/// `bypassPermissions` to `plan` runs the continuation in `plan`.
+#[tokio::test]
+async fn live_claude_account_switch_and_hold_lift_continuations_honor_stored_safe_pick() {
+    // Part 1: Account switch (Wait::Now) while running in bypassPermissions.
+    {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (_, bare) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+        let live = Fingerprint {
+            permission: Some("bypassPermissions".into()),
+            ..bare.clone()
+        };
+        let resets = rest::now_ms() / 1000 + 7200;
+        let harness = Harness::rotating(home, &refused_once("five_hour", resets, SESSION_LIMIT, ""), live.clone()).await;
+        harness.plan_claude(&rotated_claude(TURN_OK));
+        let stored = Arc::new(LiveStoredPicks::default());
+        harness.injections.host.attach_picks(stored.clone());
+        stored.set(Some("bypassPermissions"));
+
+        until("init idle", || harness.state().phase == Phase::Idle).await;
+        // Original user message carried explicit bypassPermissions (like the web composer).
+        harness.send_with("work in bypass", harness.recipe(live.clone()));
+        until("turn working", || harness.state().phase == Phase::Working).await;
+
+        stored.set(Some("plan"));
+        harness.release();
+
+        until("continuation ran on b@team", || {
+            harness.after().len() == 1 && harness.state().phase == Phase::Idle
+        })
+        .await;
+        let respawns = harness.respawns();
+        assert_eq!(respawns.len(), 1, "expected one account-switch respawn: {respawns:?}");
+        assert!(
+            respawns[0].contains("--permission-mode plan"),
+            "account-switch continuation must spawn in stored plan mode: {}",
+            respawns[0]
+        );
+        assert!(
+            !respawns[0].contains("bypassPermissions"),
+            "account-switch continuation must NOT inherit bypassPermissions: {}",
+            respawns[0]
+        );
+    }
+
+    // Part 2: Hold lift (quota recovery) while running in bypassPermissions.
+    {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (_, bare) = accounts_in(home.path(), &[("a@work", true), ("relay", false)], None).await;
+        let live = Fingerprint {
+            permission: Some("bypassPermissions".into()),
+            ..bare.clone()
+        };
+        let resets = rest::now_ms() / 1000 + 2;
+        let result = format!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|{resets}","api_error_status":429}}"#
+        );
+        let harness = Harness::rotating_with(
+            home,
+            &refused_once("five_hour", resets, &result, ""),
+            live.clone(),
+            Duration::from_millis(50),
+            Vec::new(),
+            None,
+        )
+        .await;
+        harness.plan_claude(&rotated_claude(TURN_OK));
+        let stored = Arc::new(LiveStoredPicks::default());
+        harness.injections.host.attach_picks(stored.clone());
+        stored.set(Some("bypassPermissions"));
+
+        until("init idle", || harness.state().phase == Phase::Idle).await;
+        harness.send_with("first in bypass", harness.recipe(live.clone()));
+        until("turn working", || harness.state().phase == Phase::Working).await;
+        harness.release();
+        until("held on quota", || harness.rotations().len() == 1).await;
+
+        // User tightens permission while waiting for quota recovery.
+        stored.set(Some("plan"));
+
+        until("hold-lift continuation respawned in plan", || {
+            harness.after().len() == 1 && harness.state().phase == Phase::Idle
+        })
+        .await;
+        let respawns = harness.respawns();
+        assert!(
+            respawns.iter().any(|argv| argv.contains("--permission-mode plan")),
+            "hold-lift continuation must respawn in plan: {respawns:?}"
+        );
+        assert!(
+            harness.seen().len() == 1,
+            "hold-lift continuation must NOT run on the old bypassPermissions process: {:?}",
+            harness.seen()
+        );
+    }
 }

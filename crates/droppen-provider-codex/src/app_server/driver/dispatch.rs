@@ -305,6 +305,10 @@ impl Driver {
             let Some(request) = self.state.queue[index].request.take() else {
                 return Ok(());
             };
+            let inflight = self
+                .inflight_turn_permission
+                .take()
+                .filter(|override_perm| override_perm.request_id == request);
             let qid = self.state.queue[index].id.clone();
             let outcome = if let Some(error) = value.get("error") {
                 if self.maybe_downgrade_granular_turn(index, &request, error).await? {
@@ -341,8 +345,16 @@ impl Driver {
                             }
                         }
                     }
-                    super::super::driver_io::apply_turn_ack_settings(&mut self.state, &sent.params, self.record.payload.chat == Some(true));
-                    self.name_running_policy(sent.permission);
+                    let mut sent_params = sent.params;
+                    let mut asked_permission = sent.permission;
+                    if let Some(override_perm) = inflight {
+                        if let Some(map) = sent_params.as_object_mut() {
+                            map.insert("sandboxPolicy".to_string(), override_perm.sandbox_policy);
+                        }
+                        asked_permission = Some(override_perm.permission);
+                    }
+                    super::super::driver_io::apply_turn_ack_settings(&mut self.state, &sent_params, self.record.payload.chat == Some(true));
+                    self.name_running_policy(asked_permission);
                 }
                 QueueOutcome::Done
             };

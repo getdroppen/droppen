@@ -194,6 +194,25 @@ pub(super) fn with_permission_mode(recipe: &resident::Recipe, mode: &str) -> res
     }
 }
 
+/// `recipe` with `--permission-mode` stripped so a continuation resolves the latest stored pick.
+pub(super) fn without_permission_mode(recipe: &resident::Recipe) -> resident::Recipe {
+    let mut args = Vec::with_capacity(recipe.args.len());
+    let mut iter = recipe.args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--permission-mode" {
+            let _ = iter.next();
+        } else if !arg.starts_with("--permission-mode=") {
+            args.push(arg.clone());
+        }
+    }
+    resident::Recipe {
+        args,
+        env: recipe.env.clone(),
+        workdir: recipe.workdir.clone(),
+        fingerprint: resident::Fingerprint { permission: None, ..recipe.fingerprint.clone() },
+    }
+}
+
 /// Insert `--mcp-config <path>` ahead of `--permission-prompt-tool` so the
 /// variadic `--mcp-config` option stops before later flags and never collides
 /// with `--disallowedTools`.

@@ -504,6 +504,7 @@ impl CodexRuns {
             last_subagent_warn: None,
             mcp,
             approvals: approval::DriverApprovals::new(adopted),
+            inflight_turn_permission: None,
         };
         tokio::spawn(driver.run());
         handle

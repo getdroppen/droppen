@@ -146,13 +146,16 @@ impl Driver {
             u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
         );
         note.record = droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
+        // Droppen-authored continuations never carry an explicit permission so
+        // the session's latest stored pick governs the replacement process.
+        let continuation_recipe = super::spawn::without_permission_mode(&recipe);
         let continuation = Pending {
             id: new_uuid(),
             text,
             images: Vec::new(),
             files: Vec::new(),
-            fingerprint: recipe.fingerprint.clone(),
-            recipe: Some(recipe.clone()),
+            fingerprint: continuation_recipe.fingerprint.clone(),
+            recipe: Some(continuation_recipe.clone()),
             rotation_attempt: switches.saturating_add(1),
             continuation: Some(note),
         };
@@ -162,12 +165,19 @@ impl Driver {
                 // they are undelivered again — and they were sent after the
                 // message the continuation stands in for, so they go behind it.
                 self.requeue_delivered();
+                let wanted = match self.resolve_turn_permission(&continuation) {
+                    Ok(resolved) => resolved.recipe.unwrap_or(continuation_recipe),
+                    Err(reason) => {
+                        self.fail_stale_permission(&continuation, &reason);
+                        return Ok(());
+                    }
+                };
                 // Known limitation: the old process still holds these in its stdin
                 // until it exits, and claude may open a turn for one (refused by the
                 // same limit) before it goes. The resumed process then receives the
                 // same user message a second time. Not verified against the CLI's
                 // behaviour at stdin EOF.
-                if self.respawn_for(continuation, &recipe).await {
+                if self.respawn_for(continuation, &wanted).await {
                     self.pump().await;
                 }
             }
@@ -256,8 +266,27 @@ impl Driver {
         self.set_hold(None);
         if hold.continue_failed {
             if let Some(live) = self.live.clone() {
-                let fingerprint = Fingerprint { resolved: None, ..live };
-                let recipe = self.recipe.clone().filter(|recipe| recipe.fingerprint.account == fingerprint.account);
+                // Clear explicit permission so `pump()` resolves the session's
+                // latest stored pick when quota recovers.
+                let fingerprint = Fingerprint {
+                    resolved: None,
+                    permission: None,
+                    ..live
+                };
+                let recipe = match self
+                    .recipe
+                    .clone()
+                    .filter(|recipe| recipe.fingerprint.account == fingerprint.account)
+                {
+                    Some(recipe) => Some(super::spawn::without_permission_mode(&recipe)),
+                    None => {
+                        let cwd = self.journalled_cwd();
+                        match fingerprint.account.as_deref() {
+                            Some(account) => self.runs.recipe_from_settings(&self.id, &fingerprint, cwd.as_deref(), account).await.ok(),
+                            None => None,
+                        }
+                    }
+                };
                 self.queue.push_front(Pending {
                     id: new_uuid(),
                     text: rotation::resumed_prompt(&hold.label),

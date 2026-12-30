@@ -327,9 +327,48 @@ async fn live_acp_no_stored_pick_and_explicit_permission_unchanged() {
     assert_eq!(runs.acp_handle(&id).unwrap().state().permission_mode.as_deref(), Some("yolo"));
 }
 
+/// Safe-to-safe stored picks and unlisted custom modes must keep the live ACP
+/// process unchanged so an agent-initiated switch (or unknown mode) is neither
+/// reverted nor widened.
+#[tokio::test]
+async fn live_acp_safe_to_safe_and_unlisted_mode_keep_live() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let state = acp_alone(home.path());
+    let runs = acp_of(&state);
+    let stored = Arc::new(LiveStoredPicks::default());
+    runs.host.attach_picks(stored.clone());
+    let workdir = workdirs(home.path(), &["work"]).remove(0);
+    configure_fake(&state.paths, home.path(), "fake", "FAKE_AGENT_EXTRA_MODES=auto-approve");
+
+    let id = runs
+        .acp_start(state.providers.gate(), "fake", workdir.to_str().unwrap(), "turn 1", &SendOptions::default())
+        .await
+        .expect("start in default");
+    wait_acp_idle(&runs, &id).await;
+    assert_eq!(runs.acp_handle(&id).unwrap().state().permission_mode.as_deref(), Some("default"));
+
+    // Stored safe mode ("plan") while live is another safe mode ("default"): keep live.
+    stored.set(Some("plan"));
+    runs.acp_send(state.providers.gate(), &id, "turn 2 safe-to-safe", &SendOptions::default())
+        .await
+        .expect("send turn 2");
+    wait_acp_idle(&runs, &id).await;
+    assert!(mode_set_values(&workdir).is_empty(), "safe-to-safe must not switch live ACP mode");
+
+    // Unlisted custom mode ("auto-approve") while live is safe: keep live.
+    stored.set(Some("auto-approve"));
+    runs.acp_send(state.providers.gate(), &id, "turn 3 unlisted", &SendOptions::default())
+        .await
+        .expect("send turn 3");
+    wait_acp_idle(&runs, &id).await;
+    assert!(mode_set_values(&workdir).is_empty(), "unlisted mode must not widen safe live ACP process");
+}
+
 /// If the stored permission pick is no longer offered by the agent while the
-/// live process is in a dangerous mode, the turn is refused instead of running
-/// in the dangerous mode, and the stale pick is cleared with a notice.
+/// live process is in a dangerous mode, every permission-less message is
+/// refused (and dequeued), the stored pick stays intact so later messages are
+/// also refused, and a queued message with an explicit safe mode still runs
+/// immediately without stalling the queue.
 #[tokio::test]
 async fn live_acp_stale_stored_permission_refuses_turn_while_dangerous() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -338,8 +377,15 @@ async fn live_acp_stale_stored_permission_refuses_turn_while_dangerous() {
     let stored = Arc::new(LiveStoredPicks::default());
     runs.host.attach_picks(stored.clone());
     let workdir = workdirs(home.path(), &["work"]).remove(0);
-    configure_fake(&state.paths, home.path(), "fake", "FAKE_AGENT_EXTRA_MODES=yolo");
+    configure_fake(
+        &state.paths,
+        home.path(),
+        "fake",
+        "FAKE_AGENT_EXTRA_MODES=yolo\nFAKE_AGENT_HOLD_WHILE=session/prompt=hold",
+    );
 
+    let hold = workdir.join("hold");
+    std::fs::write(&hold, "").expect("hold marker");
     stored.set(Some("yolo"));
     let start_opts = SendOptions {
         permission: Some("yolo".into()),
@@ -349,22 +395,40 @@ async fn live_acp_stale_stored_permission_refuses_turn_while_dangerous() {
         .acp_start(state.providers.gate(), "fake", workdir.to_str().unwrap(), "turn 1", &start_opts)
         .await
         .expect("start in yolo");
-    wait_acp_idle(&runs, &id).await;
-    assert_eq!(prompt_count(&workdir), 1);
+    until("turn 1 prompt received", || prompt_count(&workdir) == 1).await;
 
     stored.set(Some("removed-mode"));
-    runs.acp_send(state.providers.gate(), &id, "must not run in yolo", &SendOptions::default())
+    runs.acp_send(state.providers.gate(), &id, "refused 1", &SendOptions::default())
         .await
-        .expect("queued into driver");
+        .expect("queue refused 1");
+    runs.acp_send(state.providers.gate(), &id, "refused 2", &SendOptions::default())
+        .await
+        .expect("queue refused 2");
+    runs.acp_send(
+        state.providers.gate(),
+        &id,
+        "explicit plan still runs",
+        &SendOptions {
+            permission: Some("plan".into()),
+            ..SendOptions::default()
+        },
+    )
+    .await
+    .expect("queue explicit plan");
+
+    std::fs::remove_file(&hold).expect("release hold");
+    until("explicit plan ran without stalling queue", || prompt_count(&workdir) == 2).await;
     wait_acp_idle(&runs, &id).await;
 
-    assert_eq!(prompt_count(&workdir), 1, "turn must NOT run in yolo when stored pick is stale");
+    assert_eq!(prompt_count(&workdir), 2, "both permission-less turns must be refused while explicit plan runs");
+    assert_eq!(mode_set_values(&workdir), vec!["yolo", "plan"]);
+    assert!(
+        stored.cleared().is_empty(),
+        "stored stale pick must NOT be cleared while live process is dangerous"
+    );
     assert_eq!(
-        stored.cleared(),
-        vec![droppen_provider::StalePicks {
-            permission: Some("removed-mode".into()),
-            ..Default::default()
-        }]
+        droppen_provider::PermissionPicks::stored_permission(stored.as_ref(), Source::Acp, &id).as_deref(),
+        Some("removed-mode")
     );
     assert!(
         runs.host

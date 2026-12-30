@@ -24,8 +24,10 @@ use droppen_acp::protocol::{category, option_for};
 use droppen_acp::runtime::{build_prompt_blocks, Transcript};
 use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
-use droppen_provider::models::{is_dangerous_permission, TURBO_PERMISSION};
-use droppen_provider::{InjectError, LivePermission, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent, StalePicks};
+use droppen_provider::models::TURBO_PERMISSION;
+use droppen_provider::{
+    InjectError, LivePermission, LivePermissionPolicy, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
+};
 use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
@@ -38,6 +40,13 @@ use idle::IdleState;
 use mcp::{AgyRuntime, McpRenewal};
 use rotation::{RotationAction, RotationState};
 use soft_limit::LastWords;
+
+/// Source of a dequeued turn's permission mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnPermissionSource {
+    Message,
+    Stored,
+}
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
@@ -474,7 +483,7 @@ impl Driver {
             guard.turns += 1;
             (msg, guard.turns)
         };
-        let permission_from_store = self.resolve_queued_permission(&mut next);
+        let permission_source = self.resolve_queued_permission(&mut next);
         self.host.poke_feed(Source::Agy, &self.session_id);
 
         // Check if session account binding, Turbo flag, or extra MCP servers
@@ -515,7 +524,7 @@ impl Driver {
         self.idle.guard.on_busy();
 
         // Apply model, effort, and permission mode if requested.
-        if let Err(error) = self.configure_turn(&next, permission_from_store).await {
+        if let Err(error) = self.configure_turn(&next, permission_source).await {
             self.finish_failed(&next, &error.to_string()).await;
             return;
         }
@@ -588,41 +597,32 @@ impl Driver {
         Ok(true)
     }
 
-    /// Re-check the session's stored permission pick at dequeue time for a
-    /// message that did not carry an explicit permission.
-    ///
-    /// Preserves Antigravity's existing safe→turbo behavior for new messages
-    /// whose enqueue-time pick still matches the store, while tightening
-    /// already-queued messages when the user changed the session's permission
-    /// after enqueue (and never widening an already-queued message to dangerous).
-    fn resolve_queued_permission(&self, next: &mut Message) -> bool {
+    /// Re-check the stored permission pick at dequeue time for a message without
+    /// an explicit permission, preserving new-message safe→turbo while tightening
+    /// queued messages and never widening a queued message into Turbo.
+    fn resolve_queued_permission(&self, next: &mut Message) -> TurnPermissionSource {
         if next.explicit_permission {
-            return false;
+            return TurnPermissionSource::Message;
         }
         let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
-        match self.host.live_permission(Source::Agy, &self.session_id, None, live_mode.as_deref(), false) {
+        match self.host.live_permission(Source::Agy, &self.session_id, None, live_mode.as_deref(), LivePermissionPolicy::ApplyNonWidening) {
             LivePermission::Stored(stored) => {
                 next.permission = Some(stored);
-                true
+                TurnPermissionSource::Stored
             }
             LivePermission::KeepLive => {
                 if let Some(enqueued) = next.permission.as_deref() {
-                    let still_matches = self
-                        .host
-                        .picks
-                        .get()
-                        .is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued));
-                    if !still_matches {
+                    if !self.host.picks.get().is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued)) {
                         next.permission = None;
                     }
                 }
-                false
+                TurnPermissionSource::Message
             }
-            LivePermission::Explicit(_) => false,
+            LivePermission::Explicit(_) => TurnPermissionSource::Message,
         }
     }
 
-    async fn configure_turn(&mut self, msg: &Message, permission_from_store: bool) -> Result<(), InjectError> {
+    async fn configure_turn(&mut self, msg: &Message, permission_source: TurnPermissionSource) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
             changed |= self.set_category_option(category::MODEL, "model", model).await?;
@@ -631,7 +631,7 @@ impl Driver {
             changed |= self.set_category_option(category::THOUGHT_LEVEL, "effort", effort).await?;
         }
         if let Some(permission) = msg.permission.as_deref().filter(|p| *p != TURBO_PERMISSION) {
-            let (has_mode_option, offered, live_mode) = {
+            let (has_mode_option, offered) = {
                 let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let mode_option = option_for(&guard.options, category::MODE);
                 let offered = if let Some(option) = mode_option {
@@ -641,35 +641,14 @@ impl Driver {
                 } else {
                     false
                 };
-                (mode_option.is_some(), offered, guard.current_permission())
+                (mode_option.is_some(), offered)
             };
-            if permission_from_store && !offered {
-                if let Some(picks) = self.host.picks.get() {
-                    picks.clear_stale_picks(
-                        Source::Agy,
-                        &self.session_id,
-                        &StalePicks {
-                            permission: Some(permission.to_owned()),
-                            ..Default::default()
-                        },
-                    );
-                }
-                let label = self.host.redact(permission);
-                tracing::warn!(
-                    session = %self.session_id,
-                    permission = %label,
-                    "skipping stored Antigravity permission because the agent no longer advertises it"
-                );
-                self.host.record_notice(
-                    Source::Agy,
-                    &self.session_id,
-                    format!("Skipped saved permission mode \"{label}\" because Antigravity no longer offers it."),
-                );
-                if self.turbo || live_mode.as_deref().is_some_and(is_dangerous_permission) {
-                    return Err(InjectError::message(format!(
-                        "Antigravity is still in a dangerous permission mode and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
-                    )));
-                }
+            if permission_source == TurnPermissionSource::Stored && !offered {
+                // Non-turbo picks already exited Turbo via `respawn` in `pump`,
+                // so the live process is safe and we clear the stale pick like
+                // cold resume.
+                self.host
+                    .clear_stale_live_permission(Source::Agy, &self.session_id, "Antigravity", permission);
             } else if has_mode_option {
                 changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
             } else {

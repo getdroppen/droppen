@@ -6,7 +6,7 @@ use std::time::Duration;
 use droppen_base::procs;
 use droppen_provider::common::QueueOutcome;
 use droppen_provider::models::is_dangerous_permission;
-use droppen_provider::{InjectError, LivePermission, PermissionOutcome, StalePicks};
+use droppen_provider::{InjectError, LivePermission, LivePermissionPolicy, PermissionOutcome};
 use droppen_sessions::Source;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,37 +238,26 @@ impl Driver {
         self.checkpoint();
     }
 
-    /// Running permission mode of this app server, including unnamed
-    /// `dangerFullAccess` (which [`permission_mode`] withholds from the UI
-    /// because it cannot distinguish `full-access` from `bypass-all`).
+    /// Running permission mode, treating unnamed `dangerFullAccess` as dangerous.
     pub(super) fn live_permission_mode(&self) -> Option<String> {
-        if let Some(mode) = permission_mode(&self.state.settings["sandboxPolicy"], self.state.permission.as_deref()) {
-            return Some(mode);
-        }
-        matches!(
-            SandboxPolicy::of_value(&self.state.settings["sandboxPolicy"]),
-            Some(SandboxPolicy::DangerFullAccess)
-        )
-        .then(|| "full-access".to_owned())
+        permission_mode(&self.state.settings["sandboxPolicy"], self.state.permission.as_deref()).or_else(|| {
+            matches!(SandboxPolicy::of_value(&self.state.settings["sandboxPolicy"]), Some(SandboxPolicy::DangerFullAccess))
+                .then(|| "full-access".to_owned())
+        })
     }
 
-    /// Resolve the effective permission mode for `message` against the live
-    /// thread and currently stored session pick.
+    /// Resolve effective permission for `message` against live state and stored pick.
     pub(super) fn resolve_live_permission(&self, message: &Message) -> LivePermission {
-        let is_chat = self.record.payload.chat == Some(true);
+        let policy = if self.record.payload.chat == Some(true) {
+            LivePermissionPolicy::Ignore
+        } else {
+            LivePermissionPolicy::ApplyNonWidening
+        };
         let live_mode = self.live_permission_mode();
-        self.runs.host.live_permission(
-            Source::Codex,
-            &self.record.session_id,
-            message.permission.as_deref(),
-            live_mode.as_deref(),
-            is_chat,
-        )
+        self.runs.host.live_permission(Source::Codex, &self.record.session_id, message.permission.as_deref(), live_mode.as_deref(), policy)
     }
 
-    /// Whether steering `message` into the active turn would conflict with its
-    /// effective permission mode (either explicitly carried on `message` or
-    /// resolved from the session's stored pick).
+    /// Whether steering `message` into the active turn conflicts with its effective permission.
     pub(super) fn steer_permission_mismatch(&self, message: &Message) -> bool {
         let running = SandboxPolicy::of_value(&self.state.settings["sandboxPolicy"]);
         match self.resolve_live_permission(message) {
@@ -277,64 +266,32 @@ impl Driver {
                 None => self.live_permission_mode().as_deref().is_some_and(is_dangerous_permission),
             },
             LivePermission::KeepLive => message.params.get("sandboxPolicy").is_some_and(|wanted| {
-                if let Some(wanted_policy) = SandboxPolicy::of_value(wanted) {
-                    running != Some(wanted_policy)
-                } else {
-                    self.state.settings["sandboxPolicy"]["type"] != wanted["type"]
-                }
+                SandboxPolicy::of_value(wanted)
+                    .map(|policy| running != Some(policy))
+                    .unwrap_or_else(|| self.state.settings["sandboxPolicy"]["type"] != wanted["type"])
             }),
         }
     }
 
-    /// Apply the session's stored permission pick to queued message `index`
-    /// right before submitting `turn/start`.
-    ///
-    /// Returns `Err(reason)` when the stored pick is no longer supported by
-    /// Codex while the live thread is still running in a dangerous sandbox
-    /// policy, so the turn is refused instead of running unsafely.
-    pub(super) fn prepare_turn_permission(&mut self, index: usize) -> Result<(), String> {
+    /// Resolve a stored permission override for `turn/start` without mutating the queued message.
+    pub(super) fn prepare_turn_permission(&self, index: usize) -> Result<Option<(String, Value)>, String> {
         let LivePermission::Stored(stored) = self.resolve_live_permission(&self.state.queue[index]) else {
-            return Ok(());
+            return Ok(None);
         };
         if codex_permission_flags(&stored).is_ok() {
             if let Some(policy) = SandboxPolicy::of_permission(&stored) {
-                if let Some(map) = self.state.queue[index].params.as_object_mut() {
-                    map.insert(
-                        "sandboxPolicy".to_string(),
-                        serde_json::to_value(policy).expect("sandbox policy encode"),
-                    );
-                }
-                self.state.queue[index].permission = Some(stored);
-                return Ok(());
+                let sandbox = serde_json::to_value(policy).map_err(|error| format!("cannot encode Codex sandbox policy: {error}"))?;
+                return Ok(Some((stored, sandbox)));
             }
         }
-        if let Some(picks) = self.runs.host.picks.get() {
-            picks.clear_stale_picks(
-                Source::Codex,
-                &self.record.session_id,
-                &StalePicks {
-                    permission: Some(stored.clone()),
-                    ..Default::default()
-                },
-            );
-        }
-        let label = self.runs.host.redact(&stored);
-        tracing::warn!(
-            session = %self.record.session_id,
-            permission = %label,
-            "skipping stored Codex permission because Codex no longer supports it"
-        );
-        self.runs.host.record_notice(
+        self.runs.host.reject_or_clear_stale_live_permission(
             Source::Codex,
             &self.record.session_id,
-            format!("Skipped saved permission mode \"{label}\" because Codex no longer supports it."),
-        );
-        if self.live_permission_mode().as_deref().is_some_and(is_dangerous_permission) {
-            return Err(format!(
-                "Codex is still in dangerous permission mode and no longer supports saved mode \"{label}\"; pick a supported mode before sending again"
-            ));
-        }
-        Ok(())
+            "Codex",
+            &stored,
+            self.live_permission_mode().as_deref(),
+        )?;
+        Ok(None)
     }
 
     /// Write a `turn/start` or `turn/steer` request to Codex, resolving
@@ -362,8 +319,13 @@ impl Driver {
             write(&mut self.link, &request).await
         } else {
             let is_chat = self.record.payload.chat == Some(true);
-            let effective_params =
+            let mut effective_params =
                 effective_turn_params(&message.params, self.state.preserved_settings.as_ref(), is_chat);
+            if let Some(override_perm) = self.inflight_turn_permission.as_ref().filter(|ov| ov.request_id == id) {
+                if let Some(map) = effective_params.as_object_mut() {
+                    map.insert("sandboxPolicy".to_string(), override_perm.sandbox_policy.clone());
+                }
+            }
             let approval_policy =
                 resolve_turn_approval_policy(self.state.granular_supported, &effective_params, &self.state.settings);
             let approvals_reviewer = self.state.granular_supported.then_some("user");

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use droppen_provider::{LivePermission, StalePicks};
+use droppen_provider::{LivePermission, LivePermissionPolicy};
 use droppen_sessions::Source;
 
 use crate::protocol::{category, option_for, ConfigOption};
@@ -62,7 +62,7 @@ impl Driver {
             &self.id,
             message.permission.as_deref(),
             current.as_deref(),
-            false,
+            LivePermissionPolicy::TightenDangerous,
         ) {
             LivePermission::KeepLive => {}
             LivePermission::Explicit(picked) => {
@@ -80,10 +80,7 @@ impl Driver {
     /// Apply a stored permission pick resolved at turn start.
     ///
     /// If the agent still offers `picked`, switches via [`Self::set_permission_mode`].
-    /// If the agent no longer advertises `picked`, clears the stale pick and
-    /// records a notice like cold resume — but refuses the turn if the live
-    /// process is currently running in a dangerous mode so a stale pick can
-    /// never leave a turn running unsafely.
+    /// Otherwise delegates to [`droppen_provider::RunHost::reject_or_clear_stale_live_permission`].
     async fn apply_stored_permission(&mut self, name: &str, picked: &str, current: Option<&str>) -> Result<(), Unset> {
         let offered = if let Some(option) = option_for(&self.state.options, category::MODE) {
             option.accepts(picked)
@@ -95,34 +92,10 @@ impl Driver {
         if offered {
             return self.set_permission_mode(name, picked).await;
         }
-        if let Some(picks) = self.runs.host.picks.get() {
-            picks.clear_stale_picks(
-                Source::Acp,
-                &self.id,
-                &StalePicks {
-                    permission: Some(picked.to_owned()),
-                    ..Default::default()
-                },
-            );
-        }
-        let label = self.redact(picked);
-        tracing::warn!(
-            agent = %self.agent.id,
-            session = %self.id,
-            permission = %label,
-            "skipping stored ACP permission because the agent no longer advertises it"
-        );
-        self.runs.host.record_notice(
-            Source::Acp,
-            &self.id,
-            format!("Skipped saved permission mode \"{label}\" because {name} no longer offers it."),
-        );
-        if let Some(running) = current.filter(|mode| droppen_provider::models::is_dangerous_permission(mode)) {
-            return Err(Unset::Refused(format!(
-                "{name} is still in dangerous permission mode \"{running}\" and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
-            )));
-        }
-        Ok(())
+        self.runs
+            .host
+            .reject_or_clear_stale_live_permission(Source::Acp, &self.id, name, picked, current)
+            .map_err(Unset::Refused)
     }
 
     /// Set the session's effort to `wanted`, where it differs, on the ladder of

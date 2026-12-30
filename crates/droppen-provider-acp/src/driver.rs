@@ -141,20 +141,21 @@ impl Driver {
             if !self.renew_mcp(&mut idle_since).await {
                 return;
             }
-            if !self.state.active {
-                if let Some(message) = self.state.queue.pop_front() {
-                    // Off the queue and not yet a turn: published as starting,
-                    // so the session is not idle while the message's model or
-                    // effort is set, and a Stop is for the turn it starts.
-                    self.state.preparing = true;
-                    self.idle_guard.on_busy();
-                    self.publish();
-                    if let Err(error) = self.submit(message).await {
-                        self.died(&error.to_string()).await;
-                        return;
-                    }
-                    idle_since = Instant::now();
+            while !self.state.active {
+                let Some(message) = self.state.queue.pop_front() else {
+                    break;
+                };
+                // Off the queue and not yet a turn: published as starting,
+                // so the session is not idle while the message's model or
+                // effort is set, and a Stop is for the turn it starts.
+                self.state.preparing = true;
+                self.idle_guard.on_busy();
+                self.publish();
+                if let Err(error) = self.submit(message).await {
+                    self.died(&error.to_string()).await;
+                    return;
                 }
+                idle_since = Instant::now();
             }
             let idle_deadline = self.next_idle_deadline(idle_since);
             let interrupt_deadline = self.interrupt_since.map(|at| at + self.runs.host.interrupt_step);

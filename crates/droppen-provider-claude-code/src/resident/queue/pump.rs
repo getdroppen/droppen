@@ -2,6 +2,16 @@
 
 use super::super::*;
 
+/// Effective settings resolved for a queued [`Pending`] message against the
+/// session's stored permission pick.
+pub(in super::super) struct ResolvedTurn {
+    pub(in super::super) fingerprint: Fingerprint,
+    pub(in super::super) recipe: Option<Recipe>,
+    /// True when a stored safe pick must tighten a live process whose mode is
+    /// unknown (`running_permission().is_none()`), overriding `accepted_by(None)`.
+    pub(in super::super) tighten_unknown: bool,
+}
+
 /// The most recent write anywhere in a directory: its own mtime, and its
 /// entries', whichever is newest. `None` when the directory is not there.
 ///
@@ -101,19 +111,20 @@ impl Driver {
         // reading another session made since may have taken this account to the
         // edge; a move now retargets this message too, and sends it down the
         // respawn path below instead of into the account that is running out.
-        let (initial_fp, _) = self.effective_for(&next);
-        if self.runs.rotate_ahead.is_some() && initial_fp.accepted_by(self.live.as_ref()) {
+        let Some(mut resolved) = self.resolve_or_fail_stale(&next).await else { return };
+        if self.runs.rotate_ahead.is_some() && !resolved.tighten_unknown && resolved.fingerprint.accepted_by(self.live.as_ref()) {
             self.queue.push_front(next);
             self.rotate_ahead().await;
             let Some(again) = self.queue.pop_front() else { return };
             next = again;
+            let Some(again_resolved) = self.resolve_or_fail_stale(&next).await else { return };
+            resolved = again_resolved;
         }
-        let (mut effective_fp, mut wanted) = self.effective_for(&next);
-        if !self.takes(&effective_fp) {
+        if !self.takes_resolved(&resolved) {
             // The permission mode alone, where the process can be switched to
             // it in place: no restart, so no wait behind background work
             // either. The message goes in once the switch is confirmed.
-            if self.switch_for(&effective_fp).await {
+            if self.switch_for(&resolved.fingerprint).await {
                 self.queue.push_front(next);
                 self.set_awaiting(false);
                 self.publish();
@@ -125,42 +136,19 @@ impl Driver {
                 if let Some(recipe) = self.recipe_for_binding(&next).await {
                     next.fingerprint = recipe.fingerprint.clone();
                     next.recipe = Some(recipe);
-                    (effective_fp, wanted) = self.effective_for(&next);
+                    let Some(again_resolved) = self.resolve_or_fail_stale(&next).await else { return };
+                    resolved = again_resolved;
                 }
             }
-            let Some(wanted) = wanted else {
-                // Reachable only where the process has been *replaced* under a
-                // message the journal kept: adoption keeps one because it fitted
-                // what the record said, or because the record said nothing, and
-                // a recovery respawn can then bring back a process neither
-                // description covers. Or where the adopted process' own word
-                // puts its permission mode in doubt ([`Driver::takes`]): the
-                // message fits the record, but not, perhaps, what the process
-                // has become since. Such a message can be neither delivered
-                // nor spawned for, and would park the queue for ever, so it is
-                // failed out loud instead.
-                //
-                // Out loud, and *specific*: the environment this message would
-                // need carries an account token and was never journalled, so
-                // there is nothing to rebuild a process from and nothing the
-                // driver can do about it. What it can do is say which setting
-                // is in the way, so the answer — send it again — is obvious
-                // rather than a mystery about a server restart.
-                let differs = self.differences_from_live(&effective_fp);
-                tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
-                self.receipt(&next, ReceiptStatus::Failed);
-                self.fail_message(&format!(
-                    "this message needs {differs}, which means a new process, and the settings to start one \
-                     did not survive the server restart — send it again"
-                ));
-                self.publish();
+            let Some(wanted) = resolved.recipe else {
+                self.fail_unrebuildable_message(&next, &resolved.fingerprint);
                 Box::pin(self.pump()).await;
                 return;
             };
             // A changed auto-compact window alone is not worth that trade, nor
             // the wait below: the message goes to the process that is running,
             // which keeps the old window until its background work is done.
-            if self.window_waits_for_background(&effective_fp).await {
+            if self.window_waits_for_background(&resolved.fingerprint).await {
                 tracing::info!(
                     session = %self.id,
                     tasks = self.background.len(),
@@ -209,33 +197,77 @@ impl Driver {
     }
 
     /// Resolve `pending`'s effective fingerprint and spawn recipe against the
-    /// session's currently stored permission pick without mutating `pending`,
-    /// so a parked or requeued message always re-reads the latest pick.
-    pub(in super::super) fn effective_for(&self, pending: &Pending) -> (Fingerprint, Option<Recipe>) {
-        let live_mode = self
-            .live
-            .as_ref()
-            .and_then(|live| live.running_permission(self.cli_permission.as_deref()));
-        match self.runs.host.live_permission(
-            Source::Claude,
-            &self.id,
-            pending.fingerprint.permission.as_deref(),
-            live_mode.as_deref(),
-            pending.fingerprint.chat,
-        ) {
-            droppen_provider::LivePermission::Stored(mode) => {
-                let mut fingerprint = pending.fingerprint.clone();
-                fingerprint.permission = Some(mode.clone());
-                let recipe = pending
-                    .recipe
-                    .as_ref()
-                    .map(|recipe| super::spawn::with_permission_mode(recipe, &mode));
-                (fingerprint, recipe)
+    /// session's currently stored permission pick without mutating `pending`.
+    pub(in super::super) fn resolve_turn_permission(&self, pending: &Pending) -> Result<ResolvedTurn, String> {
+        let live_mode = self.running_permission();
+        let policy = if pending.fingerprint.chat {
+            droppen_provider::LivePermissionPolicy::Ignore
+        } else {
+            droppen_provider::LivePermissionPolicy::TightenDangerous
+        };
+        if let droppen_provider::LivePermission::Stored(mode) =
+            self.runs.host.live_permission(Source::Claude, &self.id, pending.fingerprint.permission.as_deref(), live_mode.as_deref(), policy)
+        {
+            if !crate::models::is_known_live_claude_permission(&mode) {
+                self.runs.host.reject_or_clear_stale_live_permission(Source::Claude, &self.id, "Claude Code", &mode, live_mode.as_deref())?;
+                return Ok(ResolvedTurn {
+                    fingerprint: pending.fingerprint.clone(),
+                    recipe: pending.recipe.clone(),
+                    tighten_unknown: false,
+                });
             }
-            droppen_provider::LivePermission::KeepLive | droppen_provider::LivePermission::Explicit(_) => {
-                (pending.fingerprint.clone(), pending.recipe.clone())
+            let mut fingerprint = pending.fingerprint.clone();
+            fingerprint.permission = Some(mode.clone());
+            let recipe = pending.recipe.as_ref().map(|recipe| super::spawn::with_permission_mode(recipe, &mode));
+            return Ok(ResolvedTurn {
+                fingerprint,
+                recipe,
+                tighten_unknown: live_mode.is_none(),
+            });
+        }
+        Ok(ResolvedTurn {
+            fingerprint: pending.fingerprint.clone(),
+            recipe: pending.recipe.clone(),
+            tighten_unknown: false,
+        })
+    }
+
+    /// Whether the live process can run `resolved` without switching or respawning.
+    pub(in super::super) fn takes_resolved(&self, resolved: &ResolvedTurn) -> bool {
+        !resolved.tighten_unknown && self.takes(&resolved.fingerprint)
+    }
+
+    /// Resolve `next` against stored picks; on stale-pick refusal, fail `next`
+    /// and pump the following queued message.
+    async fn resolve_or_fail_stale(&mut self, next: &Pending) -> Option<ResolvedTurn> {
+        match self.resolve_turn_permission(next) {
+            Ok(resolved) => Some(resolved),
+            Err(reason) => {
+                self.fail_stale_permission(next, &reason);
+                Box::pin(self.pump()).await;
+                None
             }
         }
+    }
+
+    /// Fail a dequeued message whose stored permission pick was rejected on a dangerous live process.
+    pub(in super::super) fn fail_stale_permission(&mut self, next: &Pending, reason: &str) {
+        self.receipt(next, ReceiptStatus::Failed);
+        self.fail_message(reason);
+        self.set_awaiting(false);
+        self.publish();
+    }
+
+    /// Fail a journalled message that needs a process replacement but carries no spawn recipe.
+    fn fail_unrebuildable_message(&mut self, next: &Pending, effective_fp: &Fingerprint) {
+        let differs = self.differences_from_live(effective_fp);
+        tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
+        self.receipt(next, ReceiptStatus::Failed);
+        self.fail_message(&format!(
+            "this message needs {differs}, which means a new process, and the settings to start one \
+             did not survive the server restart — send it again"
+        ));
+        self.publish();
     }
 
     /// Take what the message going in says about the process it is going into.

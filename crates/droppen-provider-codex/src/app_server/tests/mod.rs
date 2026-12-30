@@ -211,6 +211,7 @@ impl Harness {
             last_subagent_warn: None,
             mcp: mcp::DriverMcp::new(None, false),
             approvals: approval::DriverApprovals::new(false),
+            inflight_turn_permission: None,
         };
         Self {
             driver,
