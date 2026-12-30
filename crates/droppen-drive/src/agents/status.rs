@@ -432,7 +432,7 @@ impl Default for StatusReceipts {
 }
 
 /// Cached watch index [`tick`] reads between writes and periodic refreshes.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct WatchIndex {
     watching: Arc<Watching>,
     /// All persisted wildcard rows (including archived subscribers), kept so
@@ -784,6 +784,18 @@ impl StatusReceipts {
     /// Who watches what changed on disk: the next look rebuilds the index.
     pub fn invalidate(&self) {
         self.tracker().index = None;
+    }
+
+    /// Populate the cached watch index so tests can assert [`StatusReceipts::invalidate`] clears it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_cached_index_for_test(&self) {
+        self.tracker().index = Some(WatchIndex::default());
+    }
+
+    /// Whether the watch index cache is currently populated.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_cached_index_for_test(&self) -> bool {
+        self.tracker().index.is_some()
     }
 
     fn settings(&self) -> Settings {

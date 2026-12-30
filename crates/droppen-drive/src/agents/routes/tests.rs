@@ -92,6 +92,18 @@ type Settings = (Option<String>, Option<String>, Option<String>);
 /// What a send asked for, and the picks it carried for a start.
 type Delivered = (String, Settings, droppen_provider::Picks);
 
+struct UnarchiveGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+    outcome: MockUnarchiveOutcome,
+}
+
+enum MockUnarchiveOutcome {
+    Ok,
+    Err(String),
+    Panic(&'static str),
+}
+
 #[derive(Default)]
 struct HarnessConfig {
     sessions: HashMap<(Source, String), MockSession>,
@@ -137,6 +149,9 @@ struct HarnessConfig {
     /// mirroring a real detached provider completion that outlives a cancelled
     /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx)`.
     archive_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// Optional synchronization gate per session for `MockProvider::unarchive`,
+    /// pausing inside the provider future while `SpawnGate` is held.
+    unarchive_gates: HashMap<(Source, String), UnarchiveGate>,
     /// A gate per session for `MockProvider::send`, `(entered_tx, release_rx)`:
     /// the send says it began, and hands the message over once released, as a
     /// target whose agent has to start first does — or is refused then, when
@@ -713,9 +728,35 @@ impl Run for MockProvider {
     ) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
         Some(self.archive_inner(id))
     }
-    fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        let mut cfg = self.cfg.lock().unwrap();
+    fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         let key = (self.source, id.to_string());
+        let pause = self.cfg.lock().unwrap().unarchive_gates.remove(&key);
+        if let Some(UnarchiveGate {
+            entered: entered_tx,
+            release: release_rx,
+            outcome,
+        }) = pause
+        {
+            let cfg = self.cfg.clone();
+            return Box::pin(async move {
+                let _permit = gate.permit().await;
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                match outcome {
+                    MockUnarchiveOutcome::Ok => {
+                        let mut guard = cfg.lock().unwrap();
+                        if guard.archived.remove(&key) {
+                            Ok(())
+                        } else {
+                            Err("session is not archived".to_string())
+                        }
+                    }
+                    MockUnarchiveOutcome::Err(msg) => Err(msg),
+                    MockUnarchiveOutcome::Panic(msg) => panic!("{msg}"),
+                }
+            });
+        }
+        let mut cfg = self.cfg.lock().unwrap();
         if cfg.archived.remove(&key) {
             Box::pin(std::future::ready(Ok(())))
         } else {
@@ -4160,6 +4201,218 @@ async fn archive_agent_session_revokes_proxy_tokens_when_caller_disconnects_mid_
         assert_eq!(archived, !busy, "{id}: archived");
         assert_eq!(revoked(id), !busy, "{id}: revoked as and only as it is archived");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unarchive_agent_session_completes_audit_cache_invalidation_and_refresh_after_disconnect() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    for (id, at) in [
+        ("peer-unarchive-ok", "2026-10-10T01:00:00.000Z"),
+        ("peer-unarchive-err", "2026-10-10T01:01:00.000Z"),
+        ("peer-unarchive-connected-err", "2026-10-10T01:02:00.000Z"),
+        ("peer-unarchive-panic", "2026-10-10T01:03:00.000Z"),
+    ] {
+        add_session_full(dir.path(), &cfg, Source::Claude, id, SessionScope::Owned, "/repo", Some(id), SessionStatus::Idle, at);
+        cfg.lock().unwrap().archived.insert((Source::Claude, id.to_string()));
+    }
+
+    let mut refresh_rx = state.global.listen_refresh_requests();
+
+    // 1. Caller disconnects mid-unarchive and provider succeeds -> detached task
+    //    keeps SpawnGate held, finishes unarchive, invalidates agent_status cache,
+    //    writes `unarchive_session` audit entry, and requests a global refresh.
+    let (ok_entered_tx, ok_entered_rx) = tokio::sync::oneshot::channel();
+    let (ok_release_tx, ok_release_rx) = tokio::sync::oneshot::channel();
+    cfg.lock().unwrap().unarchive_gates.insert(
+        (Source::Claude, "peer-unarchive-ok".to_string()),
+        UnarchiveGate {
+            entered: ok_entered_tx,
+            release: ok_release_rx,
+            outcome: MockUnarchiveOutcome::Ok,
+        },
+    );
+    state.drive.agent_status.seed_cached_index_for_test();
+    assert!(state.drive.agent_status.has_cached_index_for_test());
+
+    let ok_done_rx = register_unarchive_task_done_waiter(&state.paths.home, "claude/peer-unarchive-ok");
+    let handler = tokio::spawn({
+        let state = state.clone();
+        async move {
+            unarchive_agent_session(
+                State(state),
+                caller_of("boss"),
+                ApiJson(UnarchiveAgentSessionBody {
+                    target: "claude/peer-unarchive-ok".to_string(),
+                    reason: Some("caller disconnected mid-unarchive".to_string()),
+                }),
+            )
+            .await
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), ok_entered_rx)
+        .await
+        .expect("timed out waiting for provider unarchive to start")
+        .expect("ok_entered_tx dropped");
+
+    handler.abort();
+    let _ = handler.await;
+
+    assert!(
+        state.drive.providers.gate().held(),
+        "detached unarchive must keep SpawnGate held after caller disconnect"
+    );
+
+    let _ = ok_release_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), ok_done_rx)
+        .await
+        .expect("timed out waiting for detached unarchive task to exit")
+        .expect("ok_done_tx dropped");
+
+    assert!(
+        !cfg.lock().unwrap().archived.contains(&(Source::Claude, "peer-unarchive-ok".to_string())),
+        "detached unarchive must restore the session"
+    );
+    assert!(
+        !state.drive.agent_status.has_cached_index_for_test(),
+        "detached unarchive must invalidate agent_status cache"
+    );
+    assert_eq!(
+        refresh_rx.try_recv(),
+        Ok(None),
+        "detached unarchive must request a global refresh"
+    );
+    let audits = store::list_audit(&state.paths, Some("claude/peer-unarchive-ok"), 10);
+    assert!(
+        audits.iter().any(|e| {
+            e.action == "unarchive_session"
+                && e.caller_ref == "claude/boss"
+                && e.reason.as_deref() == Some("caller disconnected mid-unarchive")
+                && e.summary == "unarchived session"
+        }),
+        "detached unarchive must record audit entry: {audits:?}"
+    );
+
+    // 2. Caller disconnects mid-unarchive and provider fails -> session stays
+    //    archived, no cache invalidation, no audit entry, no global refresh.
+    let (err_entered_tx, err_entered_rx) = tokio::sync::oneshot::channel();
+    let (err_release_tx, err_release_rx) = tokio::sync::oneshot::channel();
+    cfg.lock().unwrap().unarchive_gates.insert(
+        (Source::Claude, "peer-unarchive-err".to_string()),
+        UnarchiveGate {
+            entered: err_entered_tx,
+            release: err_release_rx,
+            outcome: MockUnarchiveOutcome::Err("provider refused unarchive".to_string()),
+        },
+    );
+    state.drive.agent_status.seed_cached_index_for_test();
+    let err_done_rx = register_unarchive_task_done_waiter(&state.paths.home, "claude/peer-unarchive-err");
+    let err_handler = tokio::spawn({
+        let state = state.clone();
+        async move {
+            unarchive_agent_session(
+                State(state),
+                caller_of("boss"),
+                ApiJson(UnarchiveAgentSessionBody {
+                    target: "claude/peer-unarchive-err".to_string(),
+                    reason: Some("must not audit failed unarchive".to_string()),
+                }),
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), err_entered_rx)
+        .await
+        .expect("timed out waiting for failing unarchive to start")
+        .expect("err_entered_tx dropped");
+    err_handler.abort();
+    let _ = err_handler.await;
+    let _ = err_release_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), err_done_rx)
+        .await
+        .expect("timed out waiting for detached failing unarchive task to exit")
+        .expect("err_done_tx dropped");
+
+    assert!(cfg.lock().unwrap().archived.contains(&(Source::Claude, "peer-unarchive-err".to_string())));
+    assert!(
+        state.drive.agent_status.has_cached_index_for_test(),
+        "failed unarchive must not invalidate agent_status cache"
+    );
+    assert!(
+        store::list_audit(&state.paths, Some("claude/peer-unarchive-err"), 10).is_empty(),
+        "failed unarchive must not write an audit entry"
+    );
+    assert!(
+        refresh_rx.try_recv().is_err(),
+        "failed unarchive must not request a global refresh"
+    );
+
+    // 3. Connected refusal preserves exact 409 error text without side effects.
+    let (conn_entered_tx, conn_entered_rx) = tokio::sync::oneshot::channel();
+    let (conn_release_tx, conn_release_rx) = tokio::sync::oneshot::channel();
+    cfg.lock().unwrap().unarchive_gates.insert(
+        (Source::Claude, "peer-unarchive-connected-err".to_string()),
+        UnarchiveGate {
+            entered: conn_entered_tx,
+            release: conn_release_rx,
+            outcome: MockUnarchiveOutcome::Err("active copy exists".to_string()),
+        },
+    );
+    let releaser = tokio::spawn(async move {
+        if conn_entered_rx.await.is_ok() {
+            let _ = conn_release_tx.send(());
+        }
+    });
+    let conn_err = unarchive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(UnarchiveAgentSessionBody {
+            target: "claude/peer-unarchive-connected-err".to_string(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("connected failure must propagate error");
+    let _ = releaser.await;
+    assert_eq!(conn_err.status(), StatusCode::CONFLICT);
+    assert_eq!(conn_err.body()["error"], "active copy exists");
+    assert!(state.drive.agent_status.has_cached_index_for_test());
+    assert!(store::list_audit(&state.paths, Some("claude/peer-unarchive-connected-err"), 10).is_empty());
+    assert!(refresh_rx.try_recv().is_err());
+
+    // 4. Inner task panic returns 500 without running post-op side effects.
+    let (panic_entered_tx, panic_entered_rx) = tokio::sync::oneshot::channel();
+    let (panic_release_tx, panic_release_rx) = tokio::sync::oneshot::channel();
+    cfg.lock().unwrap().unarchive_gates.insert(
+        (Source::Claude, "peer-unarchive-panic".to_string()),
+        UnarchiveGate {
+            entered: panic_entered_tx,
+            release: panic_release_rx,
+            outcome: MockUnarchiveOutcome::Panic("simulated unarchive panic"),
+        },
+    );
+    let panic_releaser = tokio::spawn(async move {
+        if panic_entered_rx.await.is_ok() {
+            let _ = panic_release_tx.send(());
+        }
+    });
+    let panic_err = unarchive_agent_session(
+        State(state.clone()),
+        caller_of("boss"),
+        ApiJson(UnarchiveAgentSessionBody {
+            target: "claude/peer-unarchive-panic".to_string(),
+            reason: None,
+        }),
+    )
+    .await
+    .expect_err("panic must return 500");
+    let _ = panic_releaser.await;
+    assert_eq!(panic_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(panic_err.body()["error"], "unarchive session task failed");
+    assert!(state.drive.agent_status.has_cached_index_for_test());
+    assert!(store::list_audit(&state.paths, Some("claude/peer-unarchive-panic"), 10).is_empty());
+    assert!(refresh_rx.try_recv().is_err());
 }
 
 #[tokio::test]

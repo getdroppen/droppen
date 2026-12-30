@@ -332,3 +332,310 @@ async fn a_message_to_a_codex_thread_started_elsewhere_is_refused_with_codex_s_r
         r#"{"error":"external_session","hint":"this codex session was started elsewhere; continue it where it was started"}"#
     );
 }
+
+/// Seed a managed owned Claude session so `AgentsCaller` resolves as an owned
+/// non-chat caller for `unarchive_agent_session` / `archive_agent_session`.
+fn seed_owned_caller_session(paths: &droppen_instance::paths::Paths, home: &std::path::Path, id: &str) {
+    let project = droppen_provider_claude_code::claude_roots::ClaudeRoots::of(paths)
+        .managed_projects()
+        .join("-ws");
+    std::fs::create_dir_all(&project).expect("managed project dir");
+    let cwd = home.join("ws");
+    std::fs::create_dir_all(&cwd).expect("caller cwd");
+    let line = serde_json::json!({
+        "type": "user",
+        "sessionId": id,
+        "cwd": cwd.to_string_lossy(),
+        "uuid": "u-caller",
+        "timestamp": "2026-10-01T10:00:00Z",
+        "message": {"role": "user", "content": "boss"},
+    });
+    std::fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).expect("caller transcript");
+}
+
+struct UnarchiveDisconnectCase<'a> {
+    source: Source,
+    target_id: &'a str,
+    active_file: &'a std::path::Path,
+    archived_file: &'a std::path::Path,
+    entered_rx: tokio::sync::oneshot::Receiver<()>,
+    release_tx: std::sync::mpsc::Sender<()>,
+}
+
+async fn assert_unarchive_disconnect_blocks_rearchive(
+    state: &crate::api::AppState,
+    home: &std::path::Path,
+    case: UnarchiveDisconnectCase<'_>,
+) {
+    let UnarchiveDisconnectCase {
+        source,
+        target_id,
+        active_file,
+        archived_file,
+        entered_rx,
+        release_tx,
+    } = case;
+    use droppen_drive::agents::{
+        archive_agent_session, store as agent_store, unarchive_agent_session, AgentsCaller, ArchiveAgentSessionBody,
+        UnarchiveAgentSessionBody,
+    };
+    use gotcha::axum::extract::FromRef;
+
+    let caller_id = "11111111-1111-4111-8111-111111111111";
+    seed_owned_caller_session(&state.paths, home, caller_id);
+    let caller_ref = format!("claude/{caller_id}");
+    let target_ref = format!("{source}/{target_id}");
+    let original_bytes = std::fs::read(archived_file).expect("read original archived transcript");
+
+    let drive_state = DriveState::from_ref(state);
+    let mut refresh_rx = drive_state.global.listen_refresh_requests();
+    drive_state.drive.agent_status.seed_cached_index_for_test();
+    assert!(drive_state.drive.agent_status.has_cached_index_for_test());
+
+    let unarchive_done_rx = droppen_drive::testing::register_unarchive_task_done_waiter(&state.paths.home, &target_ref);
+    let unarchive_handler = tokio::spawn({
+        let drive_state = drive_state.clone();
+        let target_ref = target_ref.clone();
+        let caller = AgentsCaller::parse(&caller_ref).expect("caller");
+        async move {
+            unarchive_agent_session(
+                State(drive_state),
+                caller,
+                ApiJson(UnarchiveAgentSessionBody {
+                    target: target_ref,
+                    reason: Some("restore before disconnect".to_string()),
+                }),
+            )
+            .await
+        }
+    });
+
+    // Wait deterministically until the blocking hard-link fallback move has
+    // created `active_file` and paused right before unlinking `archived_file`.
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .expect("timed out waiting for hard-link move pause")
+        .expect("entered_tx dropped");
+    assert!(active_file.exists(), "hard link created active transcript");
+    assert!(archived_file.exists(), "archived link still exists before source unlink");
+    assert!(state.drive.providers.gate().held(), "SpawnGate held during unarchive move");
+
+    // Simulate HTTP/MCP caller disconnect mid-move.
+    unarchive_handler.abort();
+    let _ = unarchive_handler.await;
+
+    // The detached unarchive task must keep SpawnGate held while the blocking
+    // hard-link + unlink move is still in flight.
+    assert!(
+        state.drive.providers.gate().held(),
+        "SpawnGate must remain held after unarchive request disconnects"
+    );
+
+    // Immediately trigger archive for the same session. Because `active_file`
+    // already exists (hard-linked), archive resolves the target and must block
+    // on SpawnGate until the detached unarchive completes.
+    let archive_handler = tokio::spawn({
+        let drive_state = drive_state.clone();
+        let target_ref = target_ref.clone();
+        let caller = AgentsCaller::parse(&caller_ref).expect("caller");
+        async move {
+            archive_agent_session(
+                State(drive_state),
+                caller,
+                ApiJson(ArchiveAgentSessionBody {
+                    target: target_ref,
+                    reason: "immediate re-archive".to_string(),
+                    force: false,
+                }),
+            )
+            .await
+        }
+    });
+
+    let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.drive.providers.gate().waiting() == 0 {
+        assert!(
+            !archive_handler.is_finished(),
+            "re-archive must wait on SpawnGate instead of racing with in-flight unarchive unlink"
+        );
+        assert!(
+            tokio::time::Instant::now() < wait_deadline,
+            "timed out waiting for re-archive to queue on SpawnGate"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !archive_handler.is_finished(),
+        "re-archive must stay blocked until unarchive finishes"
+    );
+
+    // Release the paused source unlink so the detached unarchive finishes its
+    // unlink, cache invalidation, audit entry, and refresh, then releases SpawnGate.
+    let _ = release_tx.send(());
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), unarchive_done_rx)
+        .await
+        .expect("timed out waiting for detached unarchive task to exit")
+        .expect("unarchive_done_rx dropped");
+
+    let archive_result = tokio::time::timeout(std::time::Duration::from_secs(5), archive_handler)
+        .await
+        .expect("timed out waiting for re-archive to finish")
+        .expect("re-archive task join");
+    assert!(
+        archive_result.is_ok(),
+        "re-archive after detached unarchive must succeed: {archive_result:?}"
+    );
+
+    // Conversation transcript must remain intact on disk at the archived path
+    // (without detached unarchive, the late source unlink deletes `archived_file`
+    // after re-archive unlinked `active_file`, losing both paths).
+    assert!(
+        archived_file.exists(),
+        "archived transcript must survive disconnect + immediate re-archive"
+    );
+    assert!(
+        !active_file.exists(),
+        "active transcript must be moved back to archive"
+    );
+    assert_eq!(
+        std::fs::read(archived_file).expect("read surviving archived transcript"),
+        original_bytes,
+        "conversation bytes must be preserved byte-for-byte"
+    );
+
+    // Detached unarchive must have invalidated agent_status, written its audit
+    // entry, and requested a global refresh (followed by archive's refresh).
+    assert!(
+        !drive_state.drive.agent_status.has_cached_index_for_test(),
+        "detached unarchive must invalidate agent_status cache"
+    );
+    let audits = agent_store::list_audit(&state.paths, Some(&target_ref), 10);
+    assert!(
+        audits.iter().any(|entry| {
+            entry.action == "unarchive_session"
+                && entry.caller_ref == caller_ref
+                && entry.reason.as_deref() == Some("restore before disconnect")
+                && entry.summary == "unarchived session"
+        }),
+        "detached unarchive must write unarchive_session audit entry: {audits:?}"
+    );
+    assert_eq!(
+        refresh_rx.try_recv(),
+        Ok(None),
+        "detached unarchive must request global refresh"
+    );
+    assert_eq!(
+        refresh_rx.try_recv(),
+        Ok(None),
+        "subsequent archive must also request global refresh"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unarchive_acp_survives_disconnect_during_hard_link_move_and_blocks_rearchive() {
+    let _guard = droppen_sessions::index::exclusive().await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let state = crate::api::test_support::state(home.path()).await;
+
+    let session_id = "22222222-2222-4222-8222-222222222222";
+    let workdir = home.path().join("acp-work");
+    std::fs::create_dir_all(&workdir).expect("workdir");
+    let store = droppen_provider_acp::sessions::store(&state.paths);
+    let agent_dir = store.dir().join("test-acp");
+    let archived_dir = agent_dir.join("archived");
+    std::fs::create_dir_all(&archived_dir).expect("archived dir");
+    let active_file = agent_dir.join(format!("{session_id}.jsonl"));
+    let archived_file = archived_dir.join(format!("{session_id}.jsonl"));
+    let body = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({
+            "type": "session",
+            "id": session_id,
+            "agent": "test-acp",
+            "agentSessionId": "remote-acp-1",
+            "cwd": workdir.to_string_lossy(),
+            "timestamp": "2026-10-01T10:00:00Z",
+        }),
+        serde_json::json!({
+            "type": "user",
+            "text": "acp conversation must survive disconnect",
+            "timestamp": "2026-10-01T10:00:01Z",
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "text": "acp reply",
+            "timestamp": "2026-10-01T10:00:02Z",
+        }),
+    );
+    std::fs::write(&archived_file, body).expect("seed archived acp transcript");
+
+    let acp = state.drive.providers.provider::<droppen_provider_acp::Acp>().expect("acp provider");
+    let pause = droppen_provider_acp::testing::pause_next_unarchive_after_hard_link(acp);
+    assert_unarchive_disconnect_blocks_rearchive(
+        &state,
+        home.path(),
+        UnarchiveDisconnectCase {
+            source: Source::Acp,
+            target_id: session_id,
+            active_file: &active_file,
+            archived_file: &archived_file,
+            entered_rx: pause.entered,
+            release_tx: pause.release,
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unarchive_agy_survives_disconnect_during_hard_link_move_and_blocks_rearchive() {
+    let _guard = droppen_sessions::index::exclusive().await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let state = crate::api::test_support::state(home.path()).await;
+
+    let session_id = "33333333-3333-4333-8333-333333333333";
+    let workdir = home.path().join("agy-work");
+    std::fs::create_dir_all(&workdir).expect("workdir");
+    let store = droppen_provider_agy::sessions::store(&state.paths);
+    let active_file = store.flat_file(session_id).expect("active agy path");
+    let archived_file = store.flat_archived_file(session_id).expect("archived agy path");
+    std::fs::create_dir_all(archived_file.parent().expect("archived parent")).expect("archived dir");
+    let body = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({
+            "type": "session",
+            "id": session_id,
+            "agent": "agy",
+            "agentSessionId": "remote-agy-1",
+            "cwd": workdir.to_string_lossy(),
+            "timestamp": "2026-10-01T10:00:00Z",
+        }),
+        serde_json::json!({
+            "type": "user",
+            "text": "antigravity conversation must survive disconnect",
+            "timestamp": "2026-10-01T10:00:01Z",
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "text": "antigravity reply",
+            "timestamp": "2026-10-01T10:00:02Z",
+        }),
+    );
+    std::fs::write(&archived_file, body).expect("seed archived agy transcript");
+
+    let agy = state.drive.providers.provider::<droppen_provider_agy::Agy>().expect("agy provider");
+    let pause = droppen_provider_agy::testing::pause_next_unarchive_after_hard_link(agy);
+    assert_unarchive_disconnect_blocks_rearchive(
+        &state,
+        home.path(),
+        UnarchiveDisconnectCase {
+            source: Source::Agy,
+            target_id: session_id,
+            active_file: &active_file,
+            archived_file: &archived_file,
+            entered_rx: pause.entered,
+            release_tx: pause.release,
+        },
+    )
+    .await;
+}

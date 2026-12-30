@@ -38,6 +38,12 @@ impl Drive {
     }
 }
 
+/// Register a one-shot waiter that fires when the detached `unarchive_agent_session`
+/// task for `target_ref` under `home` exits.
+pub fn register_unarchive_task_done_waiter(home: &std::path::Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+    crate::agents::routes::register_unarchive_task_done_waiter(home, target_ref)
+}
+
 /// Whether a session may start one of `source` in `permission` while
 /// `[agents] approvals` is off.
 pub fn starts_with_approvals_off(providers: &ProviderRegistry, source: Source, permission: &str) -> bool {
