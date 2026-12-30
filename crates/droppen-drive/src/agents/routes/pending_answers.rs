@@ -23,11 +23,57 @@ use super::super::token::AgentsCaller;
 use super::approvals::{self, Answer, Prompt};
 use super::resolve::{
     is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name, validate_reason, AgentRequestCtx,
+    ResolvedTarget,
 };
 use super::types::{
     AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody, AnswerAgentQuestionResponse, ListPendingQuery,
     ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
 };
+
+/// Lookup entry for a session whose pending prompts may be returned by `list_pending`.
+struct PendingSessionCtx {
+    source: Source,
+    id: String,
+    agent_name: Option<String>,
+    title: String,
+    cwd: Option<String>,
+}
+
+impl PendingSessionCtx {
+    fn from_summary(
+        summary: &SessionSummary,
+        all_meta: &HashMap<String, store::AgentSessionMeta>,
+        all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
+    ) -> Self {
+        let key = key_of(summary.source, &summary.id);
+        let meta = all_meta.get(&key);
+        Self {
+            source: summary.source,
+            id: summary.id.clone(),
+            agent_name: preferred_agent_name(Some(summary), meta, all_names.get(&key)),
+            title: summary.title.clone(),
+            cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
+        }
+    }
+}
+
+/// Include a target resolved as an eligible on-disk `Summary` (for example one
+/// whose transcript landed after `listed()`) in `by_id` when it was absent from
+/// the initial list. Unwritten `FreshResident` targets without `agent-meta`
+/// remain excluded because they cannot yet be distinguished from instant chats.
+fn merge_resolved_summary(
+    by_id: &mut HashMap<String, PendingSessionCtx>,
+    resolved_target: Option<&ResolvedTarget>,
+    all_meta: &HashMap<String, store::AgentSessionMeta>,
+    all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
+) {
+    let Some(ResolvedTarget::Summary(summary)) = resolved_target else {
+        return;
+    };
+    by_id
+        .entry(summary.id.clone())
+        .or_insert_with(|| PendingSessionCtx::from_summary(summary, all_meta, all_names));
+}
 
 /// `GET /api/agents/pending` — list pending permission prompts and questions across owned sessions.
 pub async fn list_pending(
@@ -37,48 +83,28 @@ pub async fn list_pending(
 ) -> Result<Json<ListPendingResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions: owned_sessions, ..
+        scope,
+        sessions: owned_sessions,
+        ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
 
-    let target_filter = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(target) => {
-            let resolved = resolve_target(drive, target, &eligible, &all_meta).await?;
-            Some((resolved.source(), resolved.id().to_string()))
-        }
+    let resolved_target = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(target) => Some(resolve_target(drive, target, scope, &eligible, &all_meta).await?),
         None => None,
     };
+    let target_filter = resolved_target.as_ref().map(|resolved| (resolved.source(), resolved.id().to_string()));
 
     let cwd_prefix = query.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty());
-
-    // Build lookup by session id for all owned non-chat sessions (plus fresh residents in agent-meta).
-    struct SessionCtx {
-        source: Source,
-        id: String,
-        agent_name: Option<String>,
-        title: String,
-        cwd: Option<String>,
-    }
 
     observe_owned_names(drive, &eligible, &all_meta);
     let all_names = droppen_sessions::agent_names::all(&drive.paths);
 
-    let mut by_id: HashMap<String, SessionCtx> = HashMap::new();
+    let mut by_id: HashMap<String, PendingSessionCtx> = HashMap::new();
     for s in &eligible {
-        let k = key_of(s.source, &s.id);
-        let meta = all_meta.get(&k);
-        by_id.insert(
-            s.id.clone(),
-            SessionCtx {
-                source: s.source,
-                id: s.id.clone(),
-                agent_name: preferred_agent_name(Some(s), meta, all_names.get(&k)),
-                title: s.title.clone(),
-                cwd: s.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
-            },
-        );
+        by_id.insert(s.id.clone(), PendingSessionCtx::from_summary(s, &all_meta, &all_names));
     }
     for (k, meta) in &all_meta {
         let Some(parsed) = AgentsCaller::parse(k) else {
@@ -95,7 +121,7 @@ pub async fn list_pending(
         {
             by_id.insert(
                 parsed.id().to_string(),
-                SessionCtx {
+                PendingSessionCtx {
                     source: parsed.source(),
                     id: parsed.id().to_string(),
                     agent_name: preferred_agent_name(None, Some(meta), all_names.get(k)),
@@ -105,8 +131,9 @@ pub async fn list_pending(
             );
         }
     }
+    merge_resolved_summary(&mut by_id, resolved_target.as_ref(), &all_meta, &all_names);
 
-    let matches_filters = |ctx: &SessionCtx| -> bool {
+    let matches_filters = |ctx: &PendingSessionCtx| -> bool {
         if let Some((wanted_src, ref wanted_id)) = target_filter {
             if ctx.source != wanted_src || ctx.id != *wanted_id {
                 return false;
@@ -187,6 +214,7 @@ pub async fn answer_agent_permission(
 ) -> Result<Json<AnswerAgentPermissionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
+        scope,
         sessions: owned_sessions,
         caller_summary,
         ..
@@ -211,7 +239,7 @@ pub async fn answer_agent_permission(
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
@@ -357,6 +385,7 @@ pub async fn answer_agent_question(
 ) -> Result<Json<AnswerAgentQuestionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
+        scope,
         sessions: owned_sessions,
         caller_summary,
         ..
@@ -373,7 +402,7 @@ pub async fn answer_agent_question(
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();

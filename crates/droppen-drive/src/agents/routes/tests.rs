@@ -48,7 +48,8 @@ struct MockSession {
     source: Source,
     id: String,
     scope: SessionScope,
-    cwd: String,
+    cwd: Option<String>,
+    parent_id: Option<String>,
     file: PathBuf,
     agent_name: Option<String>,
     status: SessionStatus,
@@ -197,6 +198,7 @@ impl MockReader {
             "unreadCount": 0,
             "acpAgent": null,
             "agentName": s.agent_name,
+            "parentId": s.parent_id,
         });
         Some(serde_json::from_value(row).expect("summary"))
     }
@@ -216,7 +218,11 @@ impl Transcripts for MockReader {
             .filter(|(src, _)| *src == self.source)
             .map(|(_, id)| id.clone())
             .collect();
-        let out = ids.into_iter().filter_map(|id| self.summary(&id)).collect();
+        let out = ids
+            .into_iter()
+            .filter_map(|id| self.summary(&id))
+            .filter(|summary| summary.parent_id.0.is_none())
+            .collect();
         Box::pin(std::future::ready(out))
     }
     fn list_archived<'a>(&'a self, _: &'a Paths, _: &'a BTreeMap<String, String>) -> BoxFuture<'a, Vec<SessionSummary>> {
@@ -521,7 +527,8 @@ impl Run for MockProvider {
                     source: self.source,
                     id: id.clone(),
                     scope: SessionScope::Owned,
-                    cwd: at.cwd.to_string(),
+                    cwd: Some(at.cwd.to_string()),
+                    parent_id: None,
                     file,
                     agent_name,
                     status: SessionStatus::Running,
@@ -846,7 +853,8 @@ fn add_session_full(
             source,
             id: id.to_string(),
             scope,
-            cwd: cwd.to_string(),
+            cwd: Some(cwd.to_string()),
+            parent_id: None,
             file,
             agent_name: agent_name.map(str::to_owned),
             status,
