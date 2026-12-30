@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
+  SETTINGS_COLUMN_MAX_WIDTH,
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
   SettingsColumn,
   SettingsNote,
@@ -224,7 +226,7 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
         status.localAuth && (
         <SettingsSection title={t("disconnect this device")}>
           <SettingsColumn className="flex flex-col gap-2 p-3 md:p-4">
-            <p className="text-xs text-muted">
+            <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
               {t("Stops its Droppen link and deletes its Droppen keys here. It keeps working locally exactly as before. Remove it on droppen.app too, if it is still listed there.")}
             </p>
             {!status.canManage ? (
@@ -273,7 +275,7 @@ function UnencryptedNote() {
   const { t } = useTranslation();
   if (!unencryptedOverNetwork()) return null;
   return (
-    <p data-testid="droppen-remote-unencrypted" data-signal="warn" className="w-full max-w-3xl font-mono text-xs text-warn-fg">
+    <p data-testid="droppen-remote-unencrypted" data-signal="warn" className={cn("w-full font-mono text-xs text-warn-fg", SETTINGS_COLUMN_MAX_WIDTH)}>
       {t("This page is open over the network without encryption (http://): others on the network can read what it shows, your other devices' sessions included.")}
     </p>
   );
@@ -306,7 +308,7 @@ export function RemoteAccess({
   if (!status.canManage) {
     return (
       <SettingsColumn className="flex flex-col gap-2">
-        <p data-testid="droppen-remote-self" data-remote={status.seesOtherDevices ? "on" : "off"} className="text-xs text-muted">
+        <p data-testid="droppen-remote-self" data-remote={status.seesOtherDevices ? "on" : "off"} className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {status.seesOtherDevices
             ? t("This local account sees your other devices here.")
             : status.owner
@@ -320,7 +322,7 @@ export function RemoteAccess({
   if (status.canClaim) {
     return (
       <SettingsColumn data-testid="droppen-remote-claim" className="flex flex-col gap-2">
-        <p className="text-xs text-muted">
+        <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {t("Nobody sees your other devices here yet: this device joined Droppen without signing in here (or the local account that did is gone). If you added it, say so: then you see them here, and decide who else does.")}
         </p>
         <div>
@@ -336,7 +338,7 @@ export function RemoteAccess({
   const accounts = status.accounts ?? [];
   return (
     <SettingsColumn data-testid="droppen-remote-access" className="flex flex-col gap-2">
-      <p className="text-xs text-muted">
+      <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("Your other devices' sessions show in this device's app only to these local accounts. Anyone using one of them sees what those devices copy here.")}
       </p>
       <UnencryptedNote />
@@ -367,7 +369,7 @@ export function RemoteAccess({
 function NoLocalAccount() {
   const { t } = useTranslation();
   return (
-    <p className="text-xs text-fg" data-testid="droppen-no-local-account">
+    <p className={cn("text-xs text-fg", SETTINGS_PROSE_MAX_WIDTH)} data-testid="droppen-no-local-account">
       {t("Create a local account for this device first, in Settings → Access. Once it is signed in to Droppen, your other devices are reachable through it, so it must not be open to anyone.")}
     </p>
   );
@@ -387,7 +389,7 @@ function SignedOut(props: {
   const { status } = props;
   return (
     <>
-      <p className="text-xs text-fg">
+      <p className={cn("text-xs text-fg", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("Sign in to use this device from your phone on droppen.app, and to see your other devices here too. Everything works without signing in as well.")}
       </p>
       {!status.canManage && status.owner && (

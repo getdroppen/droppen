@@ -32,13 +32,14 @@ const SETTINGS = [
 
 test("the settings skeleton is one shared set of framed-group measurements", () => {
   const page = read("features/settings/settings-page.tsx");
-  assert.match(page, /max-w-3xl/, "one 48rem centered column");
+  assert.match(page, /SETTINGS_COLUMN_MAX_WIDTH/, "one shared 60rem centered column constant");
   assert.match(page, /mx-auto/, "centered in the canvas");
   assert.doesNotMatch(page, /components\/sheet/, "settings no longer uses the drafting Sheet");
   assert.doesNotMatch(page, /RegMark/, "settings draws no registration marks");
 
   const layout = read("features/settings/layout.tsx");
-  assert.match(layout, /max-w-3xl/, "one 48rem content column");
+  assert.match(layout, /SETTINGS_COLUMN_MAX_WIDTH\s*=\s*"max-w-\[60rem\]"/, "one 60rem content column");
+  assert.match(layout, /SETTINGS_PROSE_MAX_WIDTH\s*=\s*"max-w-\[40rem\]"/, "40rem prose measure cap");
   assert.match(layout, /rounded-md/, "6px framed group box");
   assert.match(layout, /border-border/, "1px group border");
   assert.match(layout, /bg-card/, "card group surface");

@@ -1,5 +1,5 @@
 // Shared settings page shell and framed-group skeleton: every settings category
-// and the Updates page render through `SettingsPage` (single 48rem centered
+// and the Updates page render through `SettingsPage` (single 60rem centered
 // column, no drafting Sheet or registration marks), and the removed `Sheet` /
 // `SectionTitle` primitives do not return.
 //
@@ -32,7 +32,7 @@ function listTsFiles(dir: string): string[] {
   return out;
 }
 
-test("SettingsPage renders one centered 48rem column with no drafting Sheet or registration marks", () => {
+test("SettingsPage renders one centered 60rem column with no drafting Sheet or registration marks", () => {
   const html = renderToStaticMarkup(
     <SettingsPage>
       <p>settings body</p>
@@ -41,7 +41,7 @@ test("SettingsPage renders one centered 48rem column with no drafting Sheet or r
   assert.equal(html.match(/data-settings-page=""/g)?.length, 1);
   assert.equal(html.match(/data-settings-column=""/g)?.length, 1);
   assert.match(html, /overflow-y-auto/);
-  assert.match(html, /mx-auto[^"]*max-w-3xl/);
+  assert.match(html, /mx-auto[^"]*max-w-\[60rem\]/);
   assert.match(html, /<p>settings body<\/p>/);
   assert.doesNotMatch(html, /data-sheet/);
   assert.doesNotMatch(html, /data-regmark/);
@@ -84,7 +84,7 @@ test("VoiceProvidersView renders inside SettingsPage without duplicate outer pag
   );
   assert.equal(html.match(/data-settings-page=""/g)?.length, 1);
   assert.doesNotMatch(html, /data-sheet/);
-  assert.match(html, /<div data-voice-section=""><div class="w-full max-w-3xl flex flex-col gap-3">/);
+  assert.match(html, /<div data-voice-section=""><div class="w-full max-w-\[60rem\] flex flex-col gap-3">/);
   assert.match(html, /data-voice-empty="" class="[^"]*rounded-md border border-border bg-card/);
 });
 
