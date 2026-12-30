@@ -79,6 +79,8 @@ pub(crate) struct OfflineTestHooks {
     pause_start: Mutex<Option<PauseGate>>,
     pause_open: Mutex<Option<PauseGate>>,
     pause_append: Mutex<Option<PauseGate>>,
+    pause_send_before_gate: Mutex<Option<PauseGate>>,
+    pause_reopen_before_transcript: Mutex<Option<PauseGate>>,
     archive_wait: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -155,6 +157,21 @@ impl OfflineTestHooks {
         control
     }
 
+    pub(crate) fn pause_next_send_before_gate(&self) -> PauseControl {
+        let (gate, control) = PauseGate::pair();
+        *self.pause_send_before_gate.lock().expect("pause_send_before_gate poisoned") = Some(gate);
+        control
+    }
+
+    pub(crate) fn pause_next_reopen_before_transcript(&self) -> PauseControl {
+        let (gate, control) = PauseGate::pair();
+        *self
+            .pause_reopen_before_transcript
+            .lock()
+            .expect("pause_reopen_before_transcript poisoned") = Some(gate);
+        control
+    }
+
     pub(crate) fn watch_next_archive_wait(&self) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         *self.archive_wait.lock().expect("archive_wait poisoned") = Some(tx);
@@ -179,6 +196,30 @@ impl OfflineTestHooks {
 
     pub(super) async fn wait_append(&self) -> Option<DoneOnDrop> {
         let gate = self.pause_append.lock().expect("pause_append poisoned").take();
+        match gate {
+            Some(gate) => Some(gate.wait().await),
+            None => None,
+        }
+    }
+
+    pub(super) async fn wait_send_before_gate(&self) -> Option<DoneOnDrop> {
+        let gate = self
+            .pause_send_before_gate
+            .lock()
+            .expect("pause_send_before_gate poisoned")
+            .take();
+        match gate {
+            Some(gate) => Some(gate.wait().await),
+            None => None,
+        }
+    }
+
+    pub(super) async fn wait_reopen_before_transcript(&self) -> Option<DoneOnDrop> {
+        let gate = self
+            .pause_reopen_before_transcript
+            .lock()
+            .expect("pause_reopen_before_transcript poisoned")
+            .take();
         match gate {
             Some(gate) => Some(gate.wait().await),
             None => None,

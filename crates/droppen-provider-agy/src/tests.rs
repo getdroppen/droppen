@@ -47,6 +47,8 @@ impl Drop for ChildPathGuard {
     }
 }
 
+/// Concurrent send/cold-open and archive/unarchive clash regressions.
+mod archive_send_clash;
 /// A session reopened for a message, opened outside the spawn gate.
 mod cold_open;
 

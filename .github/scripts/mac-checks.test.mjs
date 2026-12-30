@@ -218,7 +218,7 @@ test("a failure names the check and what it was doing", () => {
     ["install-launchd", { BROKEN: "gui/" }, "looking for this account's launchd session"],
     ["install-launchd", { BROKEN: "--test" }, "installing, using and uninstalling the service"],
     ["fs-guard", { BROKEN: "toolchain" }, "installing Rust 1\\.2\\.3"],
-    ["fs-guard", { BROKEN: "droppen-acp" }, "building and running the ACP file guard's tests"],
+    ["fs-guard", { BROKEN: "droppen-acp" }, "building and running the ACP file guard and transcript move tests"],
     ["fs-guard", { BROKEN: "droppen-base" }, "building and running the process handling's tests"],
     ["fs-guard", { BROKEN: "droppen-drive" }, "building and running the hosted MCP servers' process tests"],
   ];
@@ -242,14 +242,20 @@ test("so is one test that is not there, of all it names", () => {
   const script = readFileSync(join(HERE, "mac-checks.sh"), "utf8");
   const named = [...script.matchAll(/^ {2}((?:\w+::)+tests::\w+)$/gm)].map((m) => m[1]);
   assert.equal(named.filter((t) => t.startsWith("client::fs_guard::")).length, 8);
-  assert.equal(named.length, 11);
+  assert.equal(named.filter((t) => t.startsWith("store::tests::")).length, 8);
+  assert.equal(named.length, 19);
   for (const missing of named) {
     const got = check(ARGS["fs-guard"], { MISSING: missing });
     assert.notEqual(got.code, 0, missing);
     assert.match(got.out, new RegExp(`${missing} of droppen-\\w+ did not run and pass`));
   }
   // Each is a test of that crate: a rename shows here before it does on a Mac.
-  const files = { client: "crates/droppen-acp/src/client/fs_guard", procs: "crates/droppen-base/src/procs", mcp: "crates/droppen-drive/src/mcp/host" };
+  const files = {
+    client: "crates/droppen-acp/src/client/fs_guard",
+    store: "crates/droppen-acp/src/store",
+    procs: "crates/droppen-base/src/procs",
+    mcp: "crates/droppen-drive/src/mcp/host",
+  };
   for (const name of named) {
     const at = join(ROOT, files[name.split("::")[0]]);
     const text = [`${at}.rs`, ...(existsSync(at) ? readdirSync(at, { recursive: true }).filter((f) => f.endsWith(".rs")).map((f) => join(at, f)) : [])].filter(existsSync).map((f) => readFileSync(f, "utf8")).join("\n");
