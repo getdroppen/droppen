@@ -1,13 +1,41 @@
+//! Per-relay connection loop: reconnecting with backoff (including ticket
+//! revocation and clock-skew handling), signing in to a relay, and forwarding
+//! channel frames and ticket updates until the session ends.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use droppen_base::text::{hex, unhex32};
+use droppen_base::time::now_ms_u64;
+use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff};
+use droppen_proto::frame::Frame;
+use droppen_proto::sig::{HubLogin, LoginRole};
+use droppen_proto::wire::connect::PeerToRelay;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+
+use crate::hub::{self, Backoff, Peer, WireText, HEARTBEAT, SILENCE};
+use crate::link::{drop_ended, drop_removed, expire_pending, Pending, Routes, Shared};
+
+use super::{connect, Event, RelayErr, CLOSE_REVOKED};
+#[cfg(doc)]
+use super::{insecure, Manager};
+
 /// Where a relay connection goes: the relay's origin, and whether local
 /// testing allows loopback ([`insecure`]).
-struct Target {
-    origin: String,
-    insecure: bool,
+pub(super) struct Target {
+    pub(super) origin: String,
+    pub(super) insecure: bool,
 }
 
 /// One relay, for as long as it is wanted: sign in, serve channels,
 /// reconnect with jittered backoff.
-async fn run(
+pub(super) async fn run(
     shared: Arc<Shared>,
     id: String,
     generation: u64,
