@@ -66,6 +66,13 @@ pub trait PermissionPicks: Send + Sync {
     /// after unarchiving). Model and effort picks are preserved.
     fn clear_permission(&self, _source: Source, _id: &str) {}
 
+    /// Return the session's currently persisted permission pick when the store
+    /// supports synchronous lookup (`Some(None)` means no permission pick is
+    /// stored; `None` means this store does not implement lookup).
+    fn current_permission(&self, _source: Source, _id: &str) -> Option<Option<String>> {
+        None
+    }
+
     /// Clear the persisted picks a cold resume skipped as stale, so the next
     /// cold resume does not skip them and say so again (N6). Each is cleared
     /// only while it is still the value `stale` names, the one the resume

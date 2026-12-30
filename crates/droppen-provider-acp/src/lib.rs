@@ -250,6 +250,9 @@ pub(crate) struct AcpRuns {
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
+    /// Per-session serialization and invalidation for offline transcript
+    /// operations (`permission_picked`, `archive_acp`, `unarchive_acp`).
+    offline_permissions: lifecycle::OfflinePermissions,
     /// Test-only override for the startup child-block ceiling (N3).
     #[cfg(test)]
     child_block_cap_override: Mutex<Option<Option<Duration>>>,
@@ -257,6 +260,9 @@ pub(crate) struct AcpRuns {
     /// extra MCP servers may take ([`AcpRuns::open_try`]).
     #[cfg(test)]
     open_try_override: Mutex<Option<Duration>>,
+    /// Test-only synchronization hooks for offline permission race tests.
+    #[cfg(test)]
+    offline_test_hooks: lifecycle::OfflineTestHooks,
 }
 
 impl AcpRuns {
@@ -270,10 +276,13 @@ impl AcpRuns {
             acp_options: OptionCache::with_empty_ttl(EMPTY_OFFER_TTL),
             idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
+            offline_permissions: lifecycle::OfflinePermissions::default(),
             #[cfg(test)]
             child_block_cap_override: Mutex::new(None),
             #[cfg(test)]
             open_try_override: Mutex::new(None),
+            #[cfg(test)]
+            offline_test_hooks: lifecycle::OfflineTestHooks::default(),
         })
     }
 
@@ -307,6 +316,21 @@ impl AcpRuns {
     #[cfg(test)]
     pub(crate) fn set_child_block_cap_override(&self, value: Option<Option<Duration>>) {
         *self.child_block_cap_override.lock().expect("child_block_cap_override poisoned") = value;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_start(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_start()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_open(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_next_archive_wait(&self) -> tokio::sync::oneshot::Receiver<()> {
+        self.offline_test_hooks.watch_next_archive_wait()
     }
 
     pub(crate) fn acp_handle(&self, id: &str) -> Option<Handle> {
@@ -474,11 +498,13 @@ impl Run for Acp {
         if self.runs.acp_handle(id).is_some_and(|handle| handle.alive()) {
             return;
         }
+        let ticket = self.runs.offline_permissions.begin(id);
         let runs = self.runs.clone();
-        let id = id.to_string();
         let permission = permission.to_string();
         tokio::spawn(async move {
-            runs.record_offline_permission_change(&id, Some(&permission)).await;
+            #[cfg(test)]
+            let _done = runs.offline_test_hooks.wait_start().await;
+            runs.apply_offline_permission_change(ticket, Some(&permission)).await;
         });
     }
 

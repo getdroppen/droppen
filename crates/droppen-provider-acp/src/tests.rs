@@ -8,6 +8,8 @@ use std::process::Stdio;
 
 /// Sessions reopened for a message, whatever becomes of its request.
 mod cold_reopen;
+/// Offline permission writes racing with archive, unarchive, and newer picks.
+mod offline_permission_race;
 /// The permission mode the row reports.
 mod permission_mode;
 /// The commands a turn waits on, reported as its background tasks.
