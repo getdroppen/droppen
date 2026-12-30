@@ -14,6 +14,7 @@ use droppen_sessions::context::ContextUsage;
 use droppen_sessions::util::TranscriptItem;
 use droppen_sessions::util::{read_head_lines, read_tail_lines, title_line, try_parse, FileCache, ItemKind, Role};
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 mod parse;
@@ -336,7 +337,55 @@ pub async fn recent_handoff_context(file_path: &Path, max_chars: usize) -> Optio
 /// Delete archived `.jsonl` transcripts inside `dir` whose file mtime is at or
 /// before `cutoff_ms`, skipping any session id for which `skip(id)` is true,
 /// and accumulating removed files into `purged`.
-pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), purged: &mut Purged) {
+///
+/// Unexpired files are skipped without calling `acquire_lock`. For each
+/// candidate at or before `cutoff_ms`, `acquire_lock` is called once for that
+/// file alone (holding the returned guard across re-check and removal) and
+/// mtime, `skip`, and active-sibling presence (`dir.parent()/<filename>` via
+/// `symlink_metadata`) are all re-checked under the guard before deleting.
+/// Never deletes an archived transcript while an active sibling exists or if
+/// probing the active path fails with any error other than
+/// [`std::io::ErrorKind::NotFound`].
+pub async fn purge_archived_dir<L, Fut>(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), acquire_lock: L, purged: &mut Purged)
+where
+    L: Fn() -> Fut,
+    Fut: std::future::Future,
+{
+    purge_archived_dir_with(dir, cutoff_ms, skip, acquire_lock, purged, &OsPurgeFs).await;
+}
+
+trait PurgeFs: Sync {
+    fn probe_active<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(async move { tokio::fs::symlink_metadata(path).await.map(|_| ()) })
+    }
+
+    fn remove_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<()>> {
+        Box::pin(tokio::fs::remove_file(path))
+    }
+}
+
+struct OsPurgeFs;
+
+impl PurgeFs for OsPurgeFs {}
+
+async fn purge_archived_dir_with<L, Fut>(
+    dir: &Path,
+    cutoff_ms: i64,
+    skip: &(dyn Fn(&str) -> bool + Sync),
+    acquire_lock: L,
+    purged: &mut Purged,
+    fs: &dyn PurgeFs,
+) where
+    L: Fn() -> Fut,
+    Fut: std::future::Future,
+{
+    let Some(active_dir) = dir.parent() else {
+        tracing::warn!(
+            path = %dir.display(),
+            "skipping archived ACP transcript purge because active directory could not be resolved"
+        );
+        return;
+    };
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
@@ -348,19 +397,77 @@ pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str)
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
             continue;
         };
-        let Ok(metadata) = entry.metadata().await else { continue };
-        if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
-            continue;
-        }
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        let pre_meta = match entry.metadata().await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                tracing::warn!(session = %id, %error, "cannot delete archived ACP transcript");
+                tracing::warn!(session = %id, path = %path.display(), %error, "cannot inspect archived ACP transcript");
                 continue;
             }
+        };
+        if !pre_meta.is_file() || mtime_ms(&pre_meta) as i64 > cutoff_ms {
+            continue;
         }
-        purged.add(&id, metadata.len());
+
+        let _guard = acquire_lock().await;
+        let active_path = active_dir.join(entry.file_name());
+        if let Some(bytes) = purge_candidate_under_lock(&path, &active_path, &id, cutoff_ms, skip, fs).await {
+            purged.add(&id, bytes);
+        }
+    }
+}
+
+/// Re-check one archived transcript under the caller's held lock and delete it
+/// only if it is still a regular file at or before `cutoff_ms`, not skipped,
+/// and has no sibling at `active_path`. Returns the deleted file size in bytes.
+async fn purge_candidate_under_lock(
+    archived_path: &Path,
+    active_path: &Path,
+    id: &str,
+    cutoff_ms: i64,
+    skip: &(dyn Fn(&str) -> bool + Sync),
+    fs: &dyn PurgeFs,
+) -> Option<u64> {
+    let metadata = match tokio::fs::symlink_metadata(archived_path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(session = %id, path = %archived_path.display(), %error, "cannot re-check archived ACP transcript");
+            return None;
+        }
+    };
+    if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(id) {
+        return None;
+    }
+    match fs.probe_active(active_path).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(()) => {
+            tracing::debug!(
+                session = %id,
+                active = %active_path.display(),
+                archived = %archived_path.display(),
+                "skipping archived ACP transcript purge because an active transcript exists"
+            );
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                session = %id,
+                active = %active_path.display(),
+                archived = %archived_path.display(),
+                %error,
+                "skipping archived ACP transcript purge because active transcript presence could not be checked"
+            );
+            return None;
+        }
+    }
+    match fs.remove_file(archived_path).await {
+        Ok(()) => Some(metadata.len()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(session = %id, %error, "cannot delete archived ACP transcript");
+            None
+        }
     }
 }
 
