@@ -1124,4 +1124,69 @@ async fn list_pending_includes_target_whose_transcript_lands_before_recheck() {
     assert_eq!(resp.permissions.len(), 1);
     assert_eq!(resp.permissions[0].request_id, "perm-fresh");
     assert_eq!(resp.permissions[0].session_ref, "claude/pending-fresh");
+
+    // An unwritten live resident with no `agent-meta` (indistinguishable from
+    // an instant chat before its transcript lands) stays excluded (`total == 0`),
+    // while an unwritten resident spawned via `start_session` (`agent-meta`
+    // present) continues to report its pending prompt.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert((Source::Claude, "unwritten-no-meta".to_string()));
+        guard.residents.insert((Source::Claude, "unwritten-with-meta".to_string()));
+    }
+    store::save_meta(
+        &state.paths,
+        Source::Claude,
+        "unwritten-with-meta",
+        &AgentSessionMeta {
+            created_by: "claude/sender".to_string(),
+            report_to: "claude/sender".to_string(),
+            cwd: Some("/repo".to_string()),
+            agent_name: None,
+            account: None,
+            permission: None,
+            permission_source: None,
+            created_at: "2026-10-10T00:00:00.000Z".to_string(),
+        },
+    );
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-no-meta", "unwritten-no-meta", "Bash: id"), 10_000);
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-with-meta", "unwritten-with-meta", "Bash: pwd"), 10_000);
+
+    let without_meta = list_pending(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiQuery(ListPendingQuery {
+            target: Some("claude/unwritten-no-meta".to_string()),
+            cwd: None,
+        }),
+    )
+    .await
+    .expect("list_pending without meta succeeds")
+    .0;
+    assert_eq!(without_meta.total, 0);
+    assert!(without_meta.permissions.is_empty());
+
+    let with_meta = list_pending(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiQuery(ListPendingQuery {
+            target: Some("claude/unwritten-with-meta".to_string()),
+            cwd: None,
+        }),
+    )
+    .await
+    .expect("list_pending with meta succeeds")
+    .0;
+    assert_eq!(with_meta.total, 1);
+    assert_eq!(with_meta.permissions[0].request_id, "perm-with-meta");
 }
