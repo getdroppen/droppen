@@ -7,6 +7,8 @@ use droppen_instance::paths::Paths;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Archived session dangerous permission pick refusals.
+mod archived_permission_picks;
 /// `GET …/inputs`.
 mod inputs;
 

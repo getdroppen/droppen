@@ -331,10 +331,10 @@ impl AcpRuns {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.host.key_of(Source::Acp, id));
         self.mcp_noticed.clear(id);
-        // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
+        // Archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
-        self.clear_offline_dangerous_permission_at(&from).await;
+        Transcript::clear_dangerous_permission(&from).await;
         if let Some(picks) = self.host.picks.get() {
             picks.clear_permission(Source::Acp, id);
         }
@@ -364,23 +364,6 @@ impl AcpRuns {
             }
         })?;
         Ok(())
-    }
-
-    /// Clear a dangerous permission mode (`turbo`, `yolo`, etc.) from an
-    /// archived ACP transcript while preserving safe permission selections.
-    async fn clear_offline_dangerous_permission_at(&self, file: &Path) -> bool {
-        let Some(choice) = crate::sessions::read_cli_choice(file).await else {
-            return false;
-        };
-        if !choice
-            .permission
-            .0
-            .as_deref()
-            .is_some_and(droppen_provider::models::is_dangerous_permission)
-        {
-            return false;
-        }
-        self.record_offline_permission_change_at(file, None).await
     }
 
     /// Apply a queued offline permission change under `ticket`'s per-session

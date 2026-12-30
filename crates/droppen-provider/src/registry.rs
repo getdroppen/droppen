@@ -769,9 +769,19 @@ impl ProviderRegistry {
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing
     /// knows how to restore it.
+    ///
+    /// Clears any dangerous stored permission pick before handing off to the
+    /// provider so a dangerous mode stored while archived or during an archive
+    /// race is never carried back into the active session, while a fresh pick
+    /// made right after unarchive is preserved.
     pub async fn unarchive(&self, source: Source, id: &str) -> Result<(), String> {
         match self.run(source) {
-            Some(run) => run.unarchive(&self.gate, id).await,
+            Some(run) => {
+                if let Some(picks) = self.injections.host.picks.get() {
+                    picks.clear_permission(source, id);
+                }
+                run.unarchive(&self.gate, id).await
+            }
             None => Err(format!("no provider runs {source} sessions")),
         }
     }

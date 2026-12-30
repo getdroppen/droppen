@@ -35,7 +35,7 @@ use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
 use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
-use droppen_acp::store::{archive_file, unarchive_file};
+use droppen_acp::store::{archive_file, is_same_hard_linked_file, unarchive_file};
 use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
@@ -925,6 +925,10 @@ impl Run for Agy {
                 return Err("session not found".to_string());
             };
             let dst = transcripts.flat_archived_file(id).ok_or_else(|| "invalid session id".to_string())?;
+            if tokio::fs::try_exists(&dst).await.unwrap_or(false) && !is_same_hard_linked_file(&src, &dst).await {
+                return Err("cannot archive Antigravity session: an archived transcript for this session already exists".to_string());
+            }
+            Transcript::clear_dangerous_permission(&src).await;
             archive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot archive Antigravity session: {e}"))?;
@@ -941,6 +945,12 @@ impl Run for Agy {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
+            if tokio::fs::try_exists(&dst).await.unwrap_or(false) && !is_same_hard_linked_file(&src, &dst).await {
+                return Err("Antigravity session is already active".to_string());
+            }
+            // Clear any dangerous permission recorded in transcripts archived
+            // by earlier versions so restored sessions start from a safe mode.
+            Transcript::clear_dangerous_permission(&src).await;
             unarchive_file(&src, &dst).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     "Antigravity session is already active".to_string()

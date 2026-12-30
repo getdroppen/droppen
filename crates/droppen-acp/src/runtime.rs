@@ -357,6 +357,37 @@ impl Transcript {
         records.extend(translator.flush());
         self.append(&records).await;
     }
+
+    /// Clear a dangerous permission mode (`turbo`, `yolo`, etc.) from an
+    /// existing ACP-format transcript while preserving its `model`, `effort`,
+    /// and any safe permission selection.
+    ///
+    /// Returns `true` when a clearing `config` record was appended.
+    pub async fn clear_dangerous_permission(path: &Path) -> bool {
+        let Some(choice) = crate::transcript::read_cli_choice(path).await else {
+            return false;
+        };
+        if !choice
+            .permission
+            .0
+            .as_deref()
+            .is_some_and(droppen_provider::models::is_dangerous_permission)
+        {
+            return false;
+        }
+        let Ok(mut transcript) = Self::open_existing(path).await else {
+            return false;
+        };
+        transcript
+            .append(&[crate::transcript::Record::Config {
+                model: choice.model.0.as_deref(),
+                effort: choice.effort.0.as_deref(),
+                permission: None,
+            }
+            .stamped()])
+            .await;
+        true
+    }
 }
 
 #[cfg(test)]

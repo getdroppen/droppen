@@ -432,3 +432,77 @@ async fn safe_offline_permission_pick_waiting_across_archive_and_unarchive_is_re
         "preserved safe permission pick must be recorded after archive+unarchive: {choice:?}"
     );
 }
+
+/// If a concurrent pick raced with archive and left `yolo` in stored picks
+/// after archive completed, `ProviderRegistry::unarchive` must clear it before
+/// restoring the session so stored picks, transcript `cliChoice`, and the next
+/// cold resume all start from a safe mode; picking `yolo` again AFTER unarchive
+/// must still take effect normally.
+#[tokio::test]
+async fn clashed_yolo_pick_is_cleared_on_unarchive_and_post_unarchive_pick_still_works() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (state, id, transcript_file, stored) = idle_acp_session_with_yolo_agent(home.path()).await;
+    let runs = acp_of(&state);
+    let gate = state.providers.gate();
+
+    state.providers.archive(Source::Acp, &id).await.expect("archive");
+
+    // Simulate a dangerous pick that raced past the route pre-check right as
+    // archive ran and persisted `yolo` after archive's clear_permission.
+    stored.put("yolo");
+    assert_eq!(stored.0.lock().unwrap().as_deref(), Some("yolo"));
+
+    state.providers.unarchive(Source::Acp, &id).await.expect("unarchive");
+
+    // 1. Stored pick is cleared.
+    assert_eq!(
+        stored.0.lock().unwrap().as_deref(),
+        None,
+        "unarchive must clear any dangerous stored pick left over from an archive clash"
+    );
+    // 2. Transcript cliChoice is safe.
+    let choice = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after unarchive");
+    assert_ne!(
+        choice.permission.0.as_deref(),
+        Some("yolo"),
+        "unarchived transcript must not report yolo: {choice:?}"
+    );
+    // 3. Cold resume runs in safe mode, not yolo.
+    let cold_opts = SendOptions {
+        picks: droppen_provider::Picks {
+            permission: stored.0.lock().unwrap().clone(),
+            ..droppen_provider::Picks::default()
+        },
+        ..SendOptions::default()
+    };
+    runs.acp_send(gate, &id, "turn after unarchive", &cold_opts)
+        .await
+        .expect("cold send after unarchive");
+    until("cold turn retired idle", || runs.acp_handle(&id).is_none()).await;
+    let after_cold = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after cold turn");
+    assert_ne!(
+        after_cold.permission.0.as_deref(),
+        Some("yolo"),
+        "cold resume after unarchive must run in safe mode: {after_cold:?}"
+    );
+
+    // 4. Picking `yolo` AFTER unarchive works normally.
+    stored.put("yolo");
+    state.providers.permission_picked(Source::Acp, &id, "yolo");
+    until("post-unarchive yolo recorded", || runs.offline_permissions.is_idle()).await;
+    let after_repick = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after repick");
+    assert_eq!(after_repick.permission.0.as_deref(), Some("yolo"));
+    let yolo_opts = SendOptions {
+        picks: droppen_provider::Picks {
+            permission: stored.0.lock().unwrap().clone(),
+            ..droppen_provider::Picks::default()
+        },
+        ..SendOptions::default()
+    };
+    runs.acp_send(gate, &id, "turn after post-unarchive yolo", &yolo_opts)
+        .await
+        .expect("cold send with post-unarchive yolo");
+    until("yolo turn retired idle", || runs.acp_handle(&id).is_none()).await;
+    let after_yolo_turn = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after yolo turn");
+    assert_eq!(after_yolo_turn.permission.0.as_deref(), Some("yolo"));
+}
