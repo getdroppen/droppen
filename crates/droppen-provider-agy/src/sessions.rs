@@ -6,6 +6,7 @@
 
 use droppen_acp::store::{AcpTranscriptSource, Layout, TranscriptStore};
 use droppen_instance::paths::Paths;
+use droppen_provider::SpawnGate;
 use droppen_sessions::{Purged, Source};
 
 const SUBDIR: &str = "agy-sessions";
@@ -29,6 +30,6 @@ pub fn store(paths: &Paths) -> TranscriptStore {
 
 /// Delete archived Antigravity transcripts older than `cutoff_ms`, skipping any
 /// session with work in flight.
-pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
-    store(paths).purge_archived(cutoff_ms, skip).await
+pub async fn purge_archived(gate: &SpawnGate, paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+    store(paths).purge_archived(cutoff_ms, skip, || gate.permit()).await
 }

@@ -337,25 +337,50 @@ pub async fn recent_handoff_context(file_path: &Path, max_chars: usize) -> Optio
 /// before `cutoff_ms`, skipping any session id for which `skip(id)` is true,
 /// and accumulating removed files into `purged`.
 ///
-/// Never deletes an archived transcript while a sibling entry with the same
-/// file name exists in `dir`'s parent (active) directory, or if checking that
-/// active path fails with any error other than [`std::io::ErrorKind::NotFound`].
-pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), purged: &mut Purged) {
-    purge_archived_dir_with(dir, cutoff_ms, skip, purged, |active_path| async move {
-        tokio::fs::symlink_metadata(&active_path).await.map(|_| ())
-    })
-    .await;
+/// Unexpired files are skipped without calling `acquire_lock`. For each
+/// candidate at or before `cutoff_ms`, `acquire_lock` is called once for that
+/// file alone (holding the returned guard across re-check and removal) and
+/// mtime, `skip`, and active-sibling presence (`dir.parent()/<filename>` via
+/// `symlink_metadata`) are all re-checked under the guard before deleting.
+/// Never deletes an archived transcript while an active sibling exists or if
+/// probing the active path fails with any error other than
+/// [`std::io::ErrorKind::NotFound`].
+pub async fn purge_archived_dir<L, LFut, G>(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), acquire_lock: L, purged: &mut Purged)
+where
+    L: Fn() -> LFut,
+    LFut: std::future::Future<Output = G>,
+{
+    let hooks = PurgeHooks {
+        before_lock: || async {},
+        acquire_lock,
+        probe_active: |active_path: PathBuf| async move { tokio::fs::symlink_metadata(&active_path).await.map(|_| ()) },
+        remove_file: |path: PathBuf| async move { tokio::fs::remove_file(&path).await },
+    };
+    purge_archived_dir_with(dir, cutoff_ms, skip, purged, &hooks).await;
 }
 
-async fn purge_archived_dir_with<F, Fut>(
+struct PurgeHooks<B, L, P, R> {
+    before_lock: B,
+    acquire_lock: L,
+    probe_active: P,
+    remove_file: R,
+}
+
+async fn purge_archived_dir_with<B, BFut, L, LFut, G, P, PFut, R, RFut>(
     dir: &Path,
     cutoff_ms: i64,
     skip: &(dyn Fn(&str) -> bool + Sync),
     purged: &mut Purged,
-    probe_active: F,
+    hooks: &PurgeHooks<B, L, P, R>,
 ) where
-    F: Fn(PathBuf) -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<()>>,
+    B: Fn() -> BFut,
+    BFut: std::future::Future<Output = ()>,
+    L: Fn() -> LFut,
+    LFut: std::future::Future<Output = G>,
+    P: Fn(PathBuf) -> PFut,
+    PFut: std::future::Future<Output = std::io::Result<()>>,
+    R: Fn(PathBuf) -> RFut,
+    RFut: std::future::Future<Output = std::io::Result<()>>,
 {
     let Some(active_dir) = dir.parent() else {
         tracing::warn!(
@@ -375,7 +400,7 @@ async fn purge_archived_dir_with<F, Fut>(
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
             continue;
         };
-        let metadata = match entry.metadata().await {
+        let pre_meta = match entry.metadata().await {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -383,14 +408,29 @@ async fn purge_archived_dir_with<F, Fut>(
                 continue;
             }
         };
+        if !pre_meta.is_file() || mtime_ms(&pre_meta) as i64 > cutoff_ms {
+            continue;
+        }
+
+        (hooks.before_lock)().await;
+        let _guard = (hooks.acquire_lock)().await;
+
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(session = %id, path = %path.display(), %error, "cannot re-check archived ACP transcript");
+                continue;
+            }
+        };
         if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
             continue;
         }
         let active_path = active_dir.join(entry.file_name());
-        match probe_active(active_path.clone()).await {
+        match (hooks.probe_active)(active_path.clone()).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Ok(()) => {
-                tracing::warn!(
+                tracing::info!(
                     session = %id,
                     active = %active_path.display(),
                     archived = %path.display(),
@@ -409,7 +449,7 @@ async fn purge_archived_dir_with<F, Fut>(
                 continue;
             }
         }
-        match tokio::fs::remove_file(&path).await {
+        match (hooks.remove_file)(path.clone()).await {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {

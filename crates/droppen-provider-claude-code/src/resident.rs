@@ -616,7 +616,12 @@ impl Provider for ClaudeCode {
         ))
     }
 
-    fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {
+    fn purge_archived<'a>(
+        &'a self,
+        _gate: &'a SpawnGate,
+        paths: &'a droppen_instance::paths::Paths,
+        cutoff_ms: i64,
+    ) -> BoxFuture<'a, droppen_sessions::Purged> {
         Box::pin(async move {
             let live = crate::sessions::claude::live_claude_sessions(paths).await;
             let skip = |id: &str| {

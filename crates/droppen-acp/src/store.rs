@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
@@ -242,16 +242,27 @@ impl TranscriptStore {
         }
     }
 
-    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`.
-    pub async fn purge_archived(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`,
+    /// calling `acquire_lock` once per candidate file before re-checking and
+    /// deleting.
+    pub async fn purge_archived<L, LFut, G>(
+        &self,
+        cutoff_ms: i64,
+        skip: &(dyn Fn(&str) -> bool + Sync),
+        acquire_lock: L,
+    ) -> Purged
+    where
+        L: Fn() -> LFut,
+        LFut: std::future::Future<Output = G>,
+    {
         let mut purged = Purged::default();
         match self.layout {
             Layout::Flat => {
-                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &mut purged).await;
+                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
             }
             Layout::PerAgent => {
                 for agent in self.agent_dirs().await {
-                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &mut purged).await;
+                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
                 }
             }
         }
@@ -312,22 +323,30 @@ impl TranscriptStore {
 const ARCHIVE_EXISTS_MSG: &str = "an archived transcript for this session already exists";
 const UNARCHIVE_EXISTS_MSG: &str = "an active transcript for this session already exists";
 
+/// Maximum tolerated difference between requested and read-back mtime after
+/// stamping a transcript (accommodates FAT's 2-second timestamp granularity).
+const MTIME_VERIFY_TOLERANCE: Duration = Duration::from_secs(3);
+
 /// Move `from` into `to` without overwriting an existing destination
 /// (creating `to`'s parent directory) and stamp `from`'s mtime to
-/// `SystemTime::now()` **before** moving so `to` never appears in `archived/`
-/// with a stale mtime (including across a crash or a failed fallback unlink).
+/// `SystemTime::now()` **before** moving so `to` does not enter `archived/`
+/// with a stale mtime.
 ///
-/// Fails closed if stamping `from`'s mtime fails: `from` is left untouched in
-/// the active directory rather than moving a stale file into `archived/` where
-/// a retention pass could delete it immediately. If the move itself fails
-/// before `to` is linked to `from`'s inode, `from`'s original mtime is restored
-/// so a failed archive does not bump the active session to the top of the list.
+/// Fails closed if stamping or verifying `from`'s mtime fails: attempts to
+/// restore `from`'s original mtime and leaves `from` in the active directory
+/// with an explanatory error rather than moving a stale file into `archived/`.
+/// If the move returns an error whose on-disk outcome is uncertain, checks
+/// `(dev, ino)` of both paths against the opened file: restores `from`'s
+/// original mtime only when `from` is confirmed still the opened file and `to`
+/// is confirmed not it; treats `from` missing + `to` matching as success;
+/// otherwise preserves the fresh mtime and returns the error.
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
-/// refers to a different file, leaving both files untouched on disk. If `from`
-/// and `to` are hard links to the same underlying file (`dev`, `ino` equal with
-/// `ino != 0`, `nlink >= 2`, and matching size and mtime), unlinks `from` and
-/// succeeds.
+/// refers to a different file, leaving both files untouched on disk. Whether
+/// `from` and `to` are hard links to the same underlying file (`dev`, `ino`
+/// equal with `ino != 0`, `nlink >= 2`, and matching size and mtime) is decided
+/// once before stamping mtime so per-path attribute caches never reject the
+/// subsequent source unlink.
 pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -339,12 +358,14 @@ pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(format!("archive task failed: {error}")))?
 }
 
-/// Failure of a non-overwriting move, distinguishing whether `to` already
-/// shares `from`'s inode on disk.
+/// Failure of a non-overwriting move, distinguishing whether `to` is known to
+/// share `from`'s inode or whether the on-disk outcome is uncertain.
 enum MoveFailure {
-    /// Failed before `to` was linked to `from`'s inode; restoring `from`'s
-    /// original mtime cannot affect any file in `archived/`.
-    Unmoved(std::io::Error),
+    /// The move call failed without proving whether `from` remained in place or
+    /// landed at `to` (for example, a lost network filesystem reply after
+    /// `renameat2`). Callers must verify on-disk identity before restoring
+    /// `from`'s mtime.
+    Uncertain(std::io::Error),
     /// `to` already points to `from`'s inode (freshly hard-linked or previously
     /// hard-linked) and only unlinking `from` failed. Keep the fresh mtime so
     /// `to` cannot be prematurely purged if `from` is already gone.
@@ -352,55 +373,192 @@ enum MoveFailure {
 }
 
 impl MoveFailure {
-    fn into_io_error(self) -> std::io::Error {
-        match self {
-            Self::Unmoved(err) | Self::Linked(err) => err,
+    fn uncertain(kind: std::io::ErrorKind, message: &'static str) -> Self {
+        Self::Uncertain(std::io::Error::new(kind, message))
+    }
+}
+
+impl From<MoveFailure> for std::io::Error {
+    fn from(failure: MoveFailure) -> Self {
+        match failure {
+            MoveFailure::Uncertain(err) | MoveFailure::Linked(err) => err,
         }
     }
 }
 
-fn archive_file_sync(from: &Path, to: &Path) -> std::io::Result<()> {
-    archive_file_sync_with(
-        from,
-        to,
-        |file, time| file.set_modified(time),
-        |src, dst| rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG),
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InodeId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InodeId;
+
+impl InodeId {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ino = meta.ino();
+            (ino != 0).then_some(Self { dev: meta.dev(), ino })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathInodeState {
+    SameFile,
+    Missing,
+    DifferentFile,
+    Unknown,
+}
+
+fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PathInodeState::Missing,
+        Err(_) => PathInodeState::Unknown,
+        Ok(meta) => match (expected, InodeId::from_metadata(&meta)) {
+            (Some(want), Some(got)) if want == got => PathInodeState::SameFile,
+            (Some(_), Some(_)) => PathInodeState::DifferentFile,
+            _ => PathInodeState::Unknown,
+        },
+    }
+}
+
+fn mtime_matches(actual: SystemTime, target: SystemTime) -> bool {
+    let diff = actual
+        .duration_since(target)
+        .or_else(|_| target.duration_since(actual))
+        .unwrap_or(Duration::MAX);
+    diff <= MTIME_VERIFY_TOLERANCE
+}
+
+fn mtime_update_error(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        err.kind(),
+        format!("could not update transcript timestamp, so the session was not archived: {err}"),
     )
 }
 
-fn archive_file_sync_with(
-    from: &Path,
-    to: &Path,
-    mut set_mtime: impl FnMut(&std::fs::File, SystemTime) -> std::io::Result<()>,
-    move_file: impl FnOnce(&Path, &Path) -> Result<(), MoveFailure>,
-) -> std::io::Result<()> {
-    let file = std::fs::OpenOptions::new().write(true).open(from)?;
-    let original_mtime = file.metadata()?.modified()?;
+struct ArchiveOps<S, R, M, U, I> {
+    set_mtime: S,
+    read_mtime: R,
+    move_file: M,
+    remove_source: U,
+    inspect_inode: I,
+}
 
-    match std::fs::symlink_metadata(to) {
-        Ok(_) if !same_hard_linked_file(from, to) => {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+fn archive_file_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut ops = ArchiveOps {
+        set_mtime: |file: &std::fs::File, time: SystemTime| file.set_modified(time),
+        read_mtime: |file: &std::fs::File| file.metadata()?.modified(),
+        move_file: |src: &Path, dst: &Path| rename_no_replace_outcome(src, dst, ARCHIVE_EXISTS_MSG),
+        remove_source: |path: &Path| std::fs::remove_file(path),
+        inspect_inode: inspect_path_inode,
+    };
+    archive_file_sync_with(from, to, &mut ops)
+}
+
+fn stamp_and_verify_mtime<S, R>(
+    file: &std::fs::File,
+    target_mtime: SystemTime,
+    original_mtime: SystemTime,
+    set_mtime: &mut S,
+    read_mtime: &mut R,
+) -> std::io::Result<()>
+where
+    S: FnMut(&std::fs::File, SystemTime) -> std::io::Result<()>,
+    R: FnMut(&std::fs::File) -> std::io::Result<SystemTime>,
+{
+    if let Err(err) = set_mtime(file, target_mtime) {
+        let _ = set_mtime(file, original_mtime);
+        return Err(mtime_update_error(err));
     }
-
-    set_mtime(&file, SystemTime::now())?;
-
-    match move_file(from, to) {
-        Ok(()) => Ok(()),
-        Err(MoveFailure::Unmoved(err)) => {
-            if let Err(restore_err) = set_mtime(&file, original_mtime) {
-                tracing::warn!(
-                    path = %from.display(),
-                    error = %restore_err,
-                    "failed to restore original mtime after failed archive move"
-                );
-            }
-            Err(err)
+    match read_mtime(file) {
+        Ok(actual) if mtime_matches(actual, target_mtime) => Ok(()),
+        Ok(_) => {
+            let _ = set_mtime(file, original_mtime);
+            Err(std::io::Error::other(
+                "could not update transcript timestamp, so the session was not archived: file modification time did not update",
+            ))
         }
+        Err(err) => {
+            let _ = set_mtime(file, original_mtime);
+            Err(mtime_update_error(err))
+        }
+    }
+}
+
+fn archive_file_sync_with<S, R, M, U, I>(from: &Path, to: &Path, ops: &mut ArchiveOps<S, R, M, U, I>) -> std::io::Result<()>
+where
+    S: FnMut(&std::fs::File, SystemTime) -> std::io::Result<()>,
+    R: FnMut(&std::fs::File) -> std::io::Result<SystemTime>,
+    M: FnMut(&Path, &Path) -> Result<(), MoveFailure>,
+    U: FnMut(&Path) -> std::io::Result<()>,
+    I: FnMut(&Path, Option<InodeId>) -> PathInodeState,
+{
+    let file = match std::fs::OpenOptions::new().write(true).open(from) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
+        Err(err) => return Err(mtime_update_error(err)),
+    };
+    let open_meta = file.metadata().map_err(mtime_update_error)?;
+    let original_mtime = open_meta.modified().map_err(mtime_update_error)?;
+    let open_inode = InodeId::from_metadata(&open_meta);
+
+    // Decide once before stamping mtime whether `from` and `to` already name
+    // the same hard-linked file, so per-path attribute caches never reject the
+    // follow-up unlink after `from`'s mtime advances.
+    let already_hard_linked = match std::fs::symlink_metadata(to) {
+        Ok(to_meta) => {
+            if same_hard_linked_with_to_meta(from, &to_meta) {
+                true
+            } else {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err),
+    };
+
+    let target_mtime = SystemTime::now();
+    stamp_and_verify_mtime(&file, target_mtime, original_mtime, &mut ops.set_mtime, &mut ops.read_mtime)?;
+
+    let move_result = if already_hard_linked {
+        unlink_source_after_link(from, &mut ops.remove_source).map_err(MoveFailure::Linked)
+    } else {
+        (ops.move_file)(from, to)
+    };
+
+    match move_result {
+        Ok(()) => Ok(()),
         Err(MoveFailure::Linked(err)) => Err(err),
+        Err(MoveFailure::Uncertain(err)) => {
+            let from_state = (ops.inspect_inode)(from, open_inode);
+            let to_state = (ops.inspect_inode)(to, open_inode);
+            match (from_state, to_state) {
+                (PathInodeState::SameFile, PathInodeState::Missing | PathInodeState::DifferentFile) => {
+                    if let Err(restore_err) = (ops.set_mtime)(&file, original_mtime) {
+                        tracing::warn!(
+                            path = %from.display(),
+                            error = %restore_err,
+                            "failed to restore original mtime after failed archive move"
+                        );
+                    }
+                    Err(err)
+                }
+                (PathInodeState::Missing, PathInodeState::SameFile) => Ok(()),
+                _ => Err(err),
+            }
+        }
     }
 }
 
@@ -433,49 +591,45 @@ pub async fn is_same_hard_linked_file(from: &Path, to: &Path) -> bool {
 async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
     let from = from.to_path_buf();
     let to = to.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        rename_no_replace_outcome(&from, &to, exists_message).map_err(MoveFailure::into_io_error)
-    })
-    .await
-    .map_err(|error| std::io::Error::other(format!("rename task failed: {error}")))?
+    tokio::task::spawn_blocking(move || rename_no_replace_outcome(&from, &to, exists_message).map_err(std::io::Error::from))
+        .await
+        .map_err(|error| std::io::Error::other(format!("rename task failed: {error}")))?
 }
 
 fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static str) -> Result<(), MoveFailure> {
+    rename_no_replace_outcome_with(from, to, exists_message, |path| std::fs::remove_file(path))
+}
+
+fn rename_no_replace_outcome_with(
+    from: &Path,
+    to: &Path,
+    exists_message: &'static str,
+    remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), MoveFailure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
-        let src = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
-            MoveFailure::Unmoved(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "source path contains interior NUL",
-            ))
-        })?;
-        let dst = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
-            MoveFailure::Unmoved(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "destination path contains interior NUL",
-            ))
-        })?;
+        let src = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| MoveFailure::uncertain(std::io::ErrorKind::InvalidInput, "source path contains interior NUL"))?;
+        let dst = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| MoveFailure::uncertain(std::io::ErrorKind::InvalidInput, "destination path contains interior NUL"))?;
         if rename_noreplace_raw(&src, &dst) == 0 {
             return Ok(());
         }
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::AlreadyExists {
             if same_hard_linked_file(from, to) {
-                return unlink_source_after_link(from, |path| std::fs::remove_file(path)).map_err(MoveFailure::Linked);
+                return unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked);
             }
-            return Err(MoveFailure::Unmoved(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                exists_message,
-            )));
+            return Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, exists_message));
         }
         if !is_noreplace_unsupported(&err) {
-            return Err(MoveFailure::Unmoved(err));
+            return Err(MoveFailure::Uncertain(err));
         }
     }
-    link_and_unlink_no_replace_outcome(from, to, exists_message, |path| std::fs::remove_file(path))
+    link_and_unlink_no_replace_outcome(from, to, exists_message, remove_source)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -533,34 +687,30 @@ impl FileIdentity {
 }
 
 #[cfg(unix)]
-fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
-    let (Ok(from_meta), Ok(to_meta)) = (std::fs::symlink_metadata(from), std::fs::symlink_metadata(to)) else {
-        return false;
-    };
-    let (Some(from_id), Some(to_id)) = (FileIdentity::from_metadata(&from_meta), FileIdentity::from_metadata(&to_meta)) else {
+fn same_hard_linked_metadata(from_meta: &std::fs::Metadata, to_meta: &std::fs::Metadata) -> bool {
+    let (Some(from_id), Some(to_id)) = (FileIdentity::from_metadata(from_meta), FileIdentity::from_metadata(to_meta)) else {
         return false;
     };
     from_id.same_hard_linked(to_id)
 }
 
 #[cfg(not(unix))]
-fn same_hard_linked_file(_from: &Path, _to: &Path) -> bool {
+fn same_hard_linked_metadata(_from_meta: &std::fs::Metadata, _to_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-#[cfg(test)]
-fn link_and_unlink_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
-    link_and_unlink_no_replace_with(from, to, exists_message, |path| std::fs::remove_file(path))
+fn same_hard_linked_with_to_meta(from: &Path, to_meta: &std::fs::Metadata) -> bool {
+    let Ok(from_meta) = std::fs::symlink_metadata(from) else {
+        return false;
+    };
+    same_hard_linked_metadata(&from_meta, to_meta)
 }
 
-#[cfg(test)]
-fn link_and_unlink_no_replace_with(
-    from: &Path,
-    to: &Path,
-    exists_message: &'static str,
-    remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    link_and_unlink_no_replace_outcome(from, to, exists_message, remove_source).map_err(MoveFailure::into_io_error)
+fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
+    let Ok(to_meta) = std::fs::symlink_metadata(to) else {
+        return false;
+    };
+    same_hard_linked_with_to_meta(from, &to_meta)
 }
 
 /// Fallback non-overwriting move via `hard_link` + source unlink.
@@ -582,12 +732,9 @@ fn link_and_unlink_no_replace_outcome(
             if same_hard_linked_file(from, to) {
                 return unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked);
             }
-            return Err(MoveFailure::Unmoved(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                exists_message,
-            )));
+            return Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, exists_message));
         }
-        return Err(MoveFailure::Unmoved(err));
+        return Err(MoveFailure::Uncertain(err));
     }
     unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked)
 }

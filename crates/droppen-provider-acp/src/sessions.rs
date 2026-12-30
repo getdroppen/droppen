@@ -59,6 +59,7 @@ use droppen_acp::transcript::cli_choice_through;
 #[cfg(test)]
 use droppen_base::time::iso8601;
 use droppen_instance::paths::Paths;
+use droppen_provider::SpawnGate;
 #[cfg(test)]
 use droppen_sessions::util::{ItemKind, McpNotice, McpNoticeReason, Role, TranscriptItem, TurboChange};
 #[cfg(test)]
@@ -77,8 +78,8 @@ pub fn store(paths: &Paths) -> TranscriptStore {
 }
 
 /// Delete archived ACP transcripts whose file mtime is at or before `cutoff_ms`.
-pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
-    store(paths).purge_archived(cutoff_ms, skip).await
+pub async fn purge_archived(gate: &SpawnGate, paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+    store(paths).purge_archived(cutoff_ms, skip, || gate.permit()).await
 }
 
 /// Every archived ACP session still on disk across all agent directories.
