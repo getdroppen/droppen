@@ -206,15 +206,12 @@ impl Driver {
                     }
                     let busy = self.state.active.is_some();
                     if busy
-                        && ["model", "effort", "sandboxPolicy"].iter().any(|key| {
-                            self.state.queue[index].params.get(*key).is_some_and(|wanted| {
-                                if *key == "sandboxPolicy" {
-                                    self.state.settings[*key]["type"] != wanted["type"]
-                                } else {
-                                    self.state.settings.get(*key) != Some(wanted)
-                                }
-                            })
-                        })
+                        && (["model", "effort"].iter().any(|key| {
+                            self.state.queue[index]
+                                .params
+                                .get(*key)
+                                .is_some_and(|wanted| self.state.settings.get(*key) != Some(wanted))
+                        }) || self.steer_permission_mismatch(&self.state.queue[index]))
                     {
                         let _ = reply.send(QueueOutcome::Refused {
                             reason: "Codex steer keeps the active turn's model, effort and permissions; wait for the next turn to change them".into(),

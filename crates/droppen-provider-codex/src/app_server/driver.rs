@@ -104,6 +104,22 @@ impl Driver {
         }
         let id = format!("{}:{}", if steer { "steer" } else { "start" }, self.state.queue[index].id);
         if !steer {
+            if let Err(reason) = self.prepare_turn_permission(index) {
+                let qid = self.state.queue[index].id.clone();
+                self.runs.host.note_receipt(
+                    Source::Codex,
+                    &self.record.session_id,
+                    &qid,
+                    droppen_sessions::delivery::ReceiptStatus::Failed,
+                );
+                self.state.paused = true;
+                self.finish(Some(reason.clone()), false);
+                if let Some(reply) = self.replies.remove(&qid) {
+                    let _ = reply.send(QueueOutcome::Refused { reason });
+                }
+                self.checkpoint();
+                return Ok(());
+            }
             self.running();
             // A Stop kept for a message is for that message's start: taken
             // when it starts, and left for it when another starts first.

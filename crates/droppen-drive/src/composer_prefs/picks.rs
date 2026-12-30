@@ -291,6 +291,10 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
             == Some(permission)
     }
 
+    fn stored_permission(&self, source: Source, id: &str) -> Option<String> {
+        self.session(source, id).and_then(|choice| choice.permission.0)
+    }
+
     fn clear_stale_picks(&self, source: Source, id: &str, stale: &droppen_provider::StalePicks) {
         self.clear_stale_picks_sync(source, id, stale);
     }

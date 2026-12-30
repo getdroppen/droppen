@@ -302,6 +302,29 @@ impl InjectionRegistry {
     }
 }
 
+/// Effective permission mode resolved for a message about to run on, or steer
+/// into, a live resident process ([`RunHost::live_permission`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LivePermission {
+    /// Keep the running process's current permission mode.
+    KeepLive,
+    /// Permission explicitly specified on the message itself.
+    Explicit(String),
+    /// Permission adopted from the session's stored composer pick at dequeue or
+    /// steer time.
+    Stored(String),
+}
+
+impl LivePermission {
+    /// The permission mode to apply, if any.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::KeepLive => None,
+            Self::Explicit(mode) | Self::Stored(mode) => Some(mode.as_str()),
+        }
+    }
+}
+
 impl RunHost {
     /// The host of a registry's runs, the watchdog timed as the environment
     /// asks ([`InjectionRegistry::new`]).
@@ -376,6 +399,52 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Resolve the effective permission mode for a message about to start a
+    /// turn on, or steer into, a live resident process.
+    ///
+    /// Rules:
+    /// 1. If the message itself specifies a permission mode (`explicit`), use
+    ///    it unchanged.
+    /// 2. If the message omits permission and the session has a stored pick,
+    ///    use the stored pick at the moment of dequeue or steer check.
+    /// 3. Never widen a live process: if the stored pick is a dangerous mode
+    ///    ([`crate::models::is_dangerous_permission`]) while the live process
+    ///    is safe (or its running mode is unknown), keep the running process's
+    ///    current mode instead.
+    /// 4. Instant chats (`chat == true`) and sessions with no stored pick keep
+    ///    the running process's current mode unchanged.
+    /// 5. Cold starts are unaffected and continue to apply stored picks as
+    ///    before.
+    pub fn live_permission(
+        &self,
+        source: Source,
+        id: &str,
+        explicit: Option<&str>,
+        live_mode: Option<&str>,
+        chat: bool,
+    ) -> LivePermission {
+        if chat {
+            return LivePermission::KeepLive;
+        }
+        if let Some(explicit) = explicit.map(str::trim).filter(|mode| !mode.is_empty()) {
+            return LivePermission::Explicit(explicit.to_owned());
+        }
+        let Some(stored) = self
+            .picks
+            .get()
+            .and_then(|picks| picks.stored_permission(source, id))
+            .map(|mode| mode.trim().to_owned())
+            .filter(|mode| !mode.is_empty())
+        else {
+            return LivePermission::KeepLive;
+        };
+        let live_is_dangerous = live_mode.is_some_and(crate::models::is_dangerous_permission);
+        if crate::models::is_dangerous_permission(&stored) && !live_is_dangerous {
+            return LivePermission::KeepLive;
+        }
+        LivePermission::Stored(stored)
     }
 
     /// Give [`RunHost::redact`] an additional exact-value secret source

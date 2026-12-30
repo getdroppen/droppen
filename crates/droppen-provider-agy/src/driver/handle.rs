@@ -23,6 +23,9 @@ pub(crate) struct Message {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) permission: Option<String>,
+    /// Whether `permission` was explicitly specified by the sender rather than
+    /// filled from the session's stored picks.
+    pub(crate) explicit_permission: bool,
     pub(crate) account: Option<String>,
     /// The message runs on `account` even when that is `None`, the machine's
     /// own login, rather than on whatever the session is bound to by the

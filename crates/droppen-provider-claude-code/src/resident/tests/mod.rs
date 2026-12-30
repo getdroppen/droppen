@@ -2,6 +2,7 @@
 
 mod apply_tests;
 mod background_and_recovery;
+mod live_permission_pick_tests;
 mod mcp_tests;
 mod permission_status_tests;
 mod permission_switch_drift_tests;

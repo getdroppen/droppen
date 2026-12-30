@@ -41,7 +41,7 @@ pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_R
 pub use common::{AnswerOutcome, ApplyOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
+pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, LivePermission, ProviderRuns, RunEntry, RunHost, RunState};
 pub use operations::{first_ahead_push, Sent};
 pub use options::{
     attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
@@ -201,6 +201,76 @@ mod tests {
         assert_eq!(
             redacted,
             "401 for [redacted] (bare: [redacted]) and env [redacted] plus sk-ant-\u{2026}[redacted]"
+        );
+    }
+
+    #[test]
+    fn live_permission_enforces_stored_picks_without_widening_safe_processes() {
+        struct MemPicks(std::sync::Mutex<Option<String>>);
+        impl PermissionPicks for MemPicks {
+            fn fell_back(&self, _source: Source, _id: &str, permission: &str) {
+                *self.0.lock().unwrap() = Some(permission.to_owned());
+            }
+            fn stored_permission(&self, _source: Source, _id: &str) -> Option<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let registry = testing::injection_registry(home.path());
+        let picks = Arc::new(MemPicks(std::sync::Mutex::new(None)));
+        registry.host.attach_picks(picks.clone());
+
+        // No stored pick -> keep live.
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
+            LivePermission::KeepLive
+        );
+
+        // Explicit permission always wins (even widening safe -> dangerous).
+        *picks.0.lock().unwrap() = Some("plan".into());
+        assert_eq!(
+            registry
+                .host
+                .live_permission(Source::Claude, "s1", Some("bypassPermissions"), Some("auto"), false),
+            LivePermission::Explicit("bypassPermissions".into())
+        );
+
+        // Chat always keeps live.
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", Some("plan"), Some("auto"), true),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), true),
+            LivePermission::KeepLive
+        );
+
+        // Stored safe tightens dangerous live process (and switches safe -> safe).
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
+            LivePermission::Stored("plan".into())
+        );
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), false),
+            LivePermission::Stored("plan".into())
+        );
+
+        // Stored dangerous NEVER widens a safe or unknown live process.
+        *picks.0.lock().unwrap() = Some("bypassPermissions".into());
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), false),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, None, false),
+            LivePermission::KeepLive
+        );
+
+        // Stored dangerous while already dangerous stays allowed (no widening).
+        assert_eq!(
+            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), false),
+            LivePermission::Stored("bypassPermissions".into())
         );
     }
 }

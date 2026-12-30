@@ -24,8 +24,8 @@ use droppen_acp::protocol::{category, option_for};
 use droppen_acp::runtime::{build_prompt_blocks, Transcript};
 use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
-use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::{InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent};
+use droppen_provider::models::{is_dangerous_permission, TURBO_PERMISSION};
+use droppen_provider::{InjectError, LivePermission, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent, StalePicks};
 use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
@@ -465,7 +465,7 @@ impl Driver {
         if self.fatal.is_some() || self.turn.in_flight.is_some() || self.rotation.hold.is_some() {
             return;
         }
-        let (next, turn_id) = {
+        let (mut next, turn_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(msg) = guard.queue.pop_front() else {
                 return;
@@ -474,6 +474,7 @@ impl Driver {
             guard.turns += 1;
             (msg, guard.turns)
         };
+        let permission_from_store = self.resolve_queued_permission(&mut next);
         self.host.poke_feed(Source::Agy, &self.session_id);
 
         // Check if session account binding, Turbo flag, or extra MCP servers
@@ -514,7 +515,7 @@ impl Driver {
         self.idle.guard.on_busy();
 
         // Apply model, effort, and permission mode if requested.
-        if let Err(error) = self.configure_turn(&next).await {
+        if let Err(error) = self.configure_turn(&next, permission_from_store).await {
             self.finish_failed(&next, &error.to_string()).await;
             return;
         }
@@ -587,7 +588,41 @@ impl Driver {
         Ok(true)
     }
 
-    async fn configure_turn(&mut self, msg: &Message) -> Result<(), InjectError> {
+    /// Re-check the session's stored permission pick at dequeue time for a
+    /// message that did not carry an explicit permission.
+    ///
+    /// Preserves Antigravity's existing safe→turbo behavior for new messages
+    /// whose enqueue-time pick still matches the store, while tightening
+    /// already-queued messages when the user changed the session's permission
+    /// after enqueue (and never widening an already-queued message to dangerous).
+    fn resolve_queued_permission(&self, next: &mut Message) -> bool {
+        if next.explicit_permission {
+            return false;
+        }
+        let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
+        match self.host.live_permission(Source::Agy, &self.session_id, None, live_mode.as_deref(), false) {
+            LivePermission::Stored(stored) => {
+                next.permission = Some(stored);
+                true
+            }
+            LivePermission::KeepLive => {
+                if let Some(enqueued) = next.permission.as_deref() {
+                    let still_matches = self
+                        .host
+                        .picks
+                        .get()
+                        .is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued));
+                    if !still_matches {
+                        next.permission = None;
+                    }
+                }
+                false
+            }
+            LivePermission::Explicit(_) => false,
+        }
+    }
+
+    async fn configure_turn(&mut self, msg: &Message, permission_from_store: bool) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
             changed |= self.set_category_option(category::MODEL, "model", model).await?;
@@ -596,8 +631,46 @@ impl Driver {
             changed |= self.set_category_option(category::THOUGHT_LEVEL, "effort", effort).await?;
         }
         if let Some(permission) = msg.permission.as_deref().filter(|p| *p != TURBO_PERMISSION) {
-            let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
-            if has_mode_option {
+            let (has_mode_option, offered, live_mode) = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mode_option = option_for(&guard.options, category::MODE);
+                let offered = if let Some(option) = mode_option {
+                    option.accepts(permission)
+                } else if let Some(modes) = &guard.modes {
+                    modes.accepts(permission)
+                } else {
+                    false
+                };
+                (mode_option.is_some(), offered, guard.current_permission())
+            };
+            if permission_from_store && !offered {
+                if let Some(picks) = self.host.picks.get() {
+                    picks.clear_stale_picks(
+                        Source::Agy,
+                        &self.session_id,
+                        &StalePicks {
+                            permission: Some(permission.to_owned()),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let label = self.host.redact(permission);
+                tracing::warn!(
+                    session = %self.session_id,
+                    permission = %label,
+                    "skipping stored Antigravity permission because the agent no longer advertises it"
+                );
+                self.host.record_notice(
+                    Source::Agy,
+                    &self.session_id,
+                    format!("Skipped saved permission mode \"{label}\" because Antigravity no longer offers it."),
+                );
+                if self.turbo || live_mode.as_deref().is_some_and(is_dangerous_permission) {
+                    return Err(InjectError::message(format!(
+                        "Antigravity is still in a dangerous permission mode and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
+                    )));
+                }
+            } else if has_mode_option {
                 changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
             } else {
                 changed |= self.set_legacy_mode(permission).await;

@@ -101,17 +101,19 @@ impl Driver {
         // reading another session made since may have taken this account to the
         // edge; a move now retargets this message too, and sends it down the
         // respawn path below instead of into the account that is running out.
-        if self.runs.rotate_ahead.is_some() && next.fingerprint.accepted_by(self.live.as_ref()) {
+        let (initial_fp, _) = self.effective_for(&next);
+        if self.runs.rotate_ahead.is_some() && initial_fp.accepted_by(self.live.as_ref()) {
             self.queue.push_front(next);
             self.rotate_ahead().await;
             let Some(again) = self.queue.pop_front() else { return };
             next = again;
         }
-        if !self.takes(&next.fingerprint) {
+        let (mut effective_fp, mut wanted) = self.effective_for(&next);
+        if !self.takes(&effective_fp) {
             // The permission mode alone, where the process can be switched to
             // it in place: no restart, so no wait behind background work
             // either. The message goes in once the switch is confirmed.
-            if self.switch_for(&next.fingerprint).await {
+            if self.switch_for(&effective_fp).await {
                 self.queue.push_front(next);
                 self.set_awaiting(false);
                 self.publish();
@@ -123,9 +125,10 @@ impl Driver {
                 if let Some(recipe) = self.recipe_for_binding(&next).await {
                     next.fingerprint = recipe.fingerprint.clone();
                     next.recipe = Some(recipe);
+                    (effective_fp, wanted) = self.effective_for(&next);
                 }
             }
-            let Some(wanted) = next.recipe.clone() else {
+            let Some(wanted) = wanted else {
                 // Reachable only where the process has been *replaced* under a
                 // message the journal kept: adoption keeps one because it fitted
                 // what the record said, or because the record said nothing, and
@@ -143,7 +146,7 @@ impl Driver {
                 // driver can do about it. What it can do is say which setting
                 // is in the way, so the answer — send it again — is obvious
                 // rather than a mystery about a server restart.
-                let differs = self.differences_from_live(&next.fingerprint);
+                let differs = self.differences_from_live(&effective_fp);
                 tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
                 self.receipt(&next, ReceiptStatus::Failed);
                 self.fail_message(&format!(
@@ -157,7 +160,7 @@ impl Driver {
             // A changed auto-compact window alone is not worth that trade, nor
             // the wait below: the message goes to the process that is running,
             // which keeps the old window until its background work is done.
-            if self.window_waits_for_background(&next.fingerprint).await {
+            if self.window_waits_for_background(&effective_fp).await {
                 tracing::info!(
                     session = %self.id,
                     tasks = self.background.len(),
@@ -203,6 +206,36 @@ impl Driver {
         self.set_awaiting(false);
         self.publish();
         self.start_turn(next).await;
+    }
+
+    /// Resolve `pending`'s effective fingerprint and spawn recipe against the
+    /// session's currently stored permission pick without mutating `pending`,
+    /// so a parked or requeued message always re-reads the latest pick.
+    pub(in super::super) fn effective_for(&self, pending: &Pending) -> (Fingerprint, Option<Recipe>) {
+        let live_mode = self
+            .live
+            .as_ref()
+            .and_then(|live| live.running_permission(self.cli_permission.as_deref()));
+        match self.runs.host.live_permission(
+            Source::Claude,
+            &self.id,
+            pending.fingerprint.permission.as_deref(),
+            live_mode.as_deref(),
+            pending.fingerprint.chat,
+        ) {
+            droppen_provider::LivePermission::Stored(mode) => {
+                let mut fingerprint = pending.fingerprint.clone();
+                fingerprint.permission = Some(mode.clone());
+                let recipe = pending
+                    .recipe
+                    .as_ref()
+                    .map(|recipe| super::spawn::with_permission_mode(recipe, &mode));
+                (fingerprint, recipe)
+            }
+            droppen_provider::LivePermission::KeepLive | droppen_provider::LivePermission::Explicit(_) => {
+                (pending.fingerprint.clone(), pending.recipe.clone())
+            }
+        }
     }
 
     /// Take what the message going in says about the process it is going into.
