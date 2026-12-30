@@ -22,11 +22,14 @@ test("splitPathSegments keeps leading separators with the first component and sp
   assert.deepEqual(splitPathSegments(""), []);
 });
 
-test("BreakablePath inserts <wbr> after separators and preserves exact text with no invisible characters", () => {
+test("BreakablePath keeps outer inline-block, inline segments for browser Find, <wbr> after separators, and exact text", () => {
   const path = "/Users/alex/.local/share/remote-hand/instances/droppen-app/claude/projects";
   const html = renderToStaticMarkup(<BreakablePath path={path} className="font-mono text-2xs text-muted" />);
-  assert.match(html, /data-breakable-path=""/);
-  assert.match(html, /inline-block max-w-full/);
+  assert.match(html, /^<span data-breakable-path="" class="inline-block max-w-full align-baseline \[overflow-wrap:anywhere\]/);
+  assert.equal(html.match(/data-path-segment=""/g)?.length, 9);
+  // Inner segments must stay inline (not inline-block) so Chromium Cmd+F / window.find matches across `/`.
+  assert.equal(html.match(/\binline-block\b/g)?.length, 1, "only the outer wrapper uses inline-block");
+  assert.equal(html.match(/class="whitespace-nowrap"/g)?.length, 9);
   assert.equal(html.match(/<wbr\/>/g)?.length, 8);
   const plainText = html.replace(/<[^>]+>/g, "");
   assert.equal(plainText, path);

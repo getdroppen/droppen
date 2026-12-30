@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import {
   SETTINGS_GROUP_BOX_CLASS,
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingRow,
   SettingsHeading,
   SettingsSection,
@@ -207,7 +208,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                         {t("Droppen {{version}} is ready", { version: ready.version })}
                       </p>
                       <p className="mt-0.5 text-xs leading-[18px] text-muted">{t("Downloaded and verified.")}</p>
-                      <p className="mt-1.5 text-2xs text-faint">
+                      <p className={cn("mt-1.5 text-2xs text-faint", SETTINGS_PROSE_MAX_WIDTH)}>
                         {t("It installs the next time you quit Droppen.")} {t("Sessions keep running while Droppen restarts.")}
                       </p>
                     </>
@@ -253,12 +254,12 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                   )}
 
                   {cannot && (
-                    <p data-testid="updates-place" className="mt-2 text-xs leading-[18px] text-muted">
+                    <p data-testid="updates-place" className={cn("mt-2 text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
                       {t(cannot)}
                     </p>
                   )}
                   {status.problem && (
-                    <p data-signal="failed" data-testid="updates-problem" className="mt-2 font-mono text-2xs break-words text-danger">
+                    <p data-signal="failed" data-testid="updates-problem" className={cn("mt-2 font-mono text-2xs break-words text-danger", SETTINGS_PROSE_MAX_WIDTH)}>
                       {t(problemLine(status.problem))}
                     </p>
                   )}

@@ -174,7 +174,7 @@ function DefaultProviderRow({
           className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
         >
           <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
-          <p className="min-w-0 flex-1">
+          <p className={cn("min-w-0 flex-1", SETTINGS_PROSE_MAX_WIDTH)}>
             <LocalLoginHint provider={provider} onAddEnv={onAddEnv} />
           </p>
         </div>

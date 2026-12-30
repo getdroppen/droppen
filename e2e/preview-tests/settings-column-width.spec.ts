@@ -111,6 +111,17 @@ async function inspectManagedPath(page: Page) {
   });
 }
 
+async function windowFindText(page: Page, query: string): Promise<boolean> {
+  return page.evaluate((needle) => {
+    window.getSelection()?.removeAllRanges();
+    const fn = (window as unknown as { find?: (q: string) => boolean }).find;
+    if (typeof fn !== "function") return false;
+    const found = fn.call(window, needle);
+    window.getSelection()?.removeAllRanges();
+    return found;
+  }, query);
+}
+
 test.describe("Settings 60rem content column and path wrapping", () => {
   test("all settings categories share a 60rem (960px) column with consistent edges and zero overflow across widths", async ({
     browser,
@@ -165,6 +176,24 @@ test.describe("Settings 60rem content column and path wrapping", () => {
         expect(Math.max(...rights) - Math.min(...rights), `right edge spread at ${width}px`).toBeLessThanOrEqual(1.5);
       }
 
+      // Visible explanatory prose stays capped at 40rem (640px) inside the 60rem (960px) column.
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      for (const check of [
+        { name: "accounts-managed-note", url: `${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=en&chrome=0`, selector: "[data-managed-dir-note] p:first-child" },
+        { name: "acp-lead-hint", url: `${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=en&chrome=0`, selector: '[data-provider-panel="acp"] p' },
+        { name: "mcp-lead-hint", url: `${baseURL}/settings?section=mcp&scenario=settings-mcp&theme=light&lang=en&chrome=0`, selector: "[data-mcp-section] p" },
+        { name: "voice-lead-hint", url: `${baseURL}/settings?section=voice&scenario=settings-voice&theme=light&lang=en&chrome=0`, selector: "[data-voice-section] p" },
+        { name: "access-remote-hint", url: `${baseURL}/settings?section=access&scenario=settings-access&theme=light&lang=en&chrome=0`, selector: '[data-testid="droppen-remote-access"] p' },
+        { name: "schedules-clock-hint", url: `${baseURL}/settings?section=scheduled%20tasks&scenario=settings-schedules&theme=light&lang=en&chrome=0`, selector: "[data-schedule-clock]" },
+      ]) {
+        await page.goto(check.url, { waitUntil: "networkidle" });
+        await page.evaluate(() => document.fonts.ready);
+        const loc = page.locator(check.selector).first();
+        await expect(loc).toBeVisible();
+        const box = await loc.boundingBox();
+        expect(box?.width ?? 0, `${check.name} prose width <= 40rem (640px)`).toBeLessThanOrEqual(641);
+      }
+
       // Updates page and schedule editor share the same 60rem cap with zero overflow.
       for (const extra of [
         { name: "updates", url: `${baseURL}/updates?scenario=desktop-updates&theme=light&lang=en&chrome=0`, wait: '[data-testid="updates-state"]' },
@@ -193,8 +222,9 @@ test.describe("Settings 60rem content column and path wrapping", () => {
   });
 
   // Runs on BOTH desktop-chromium and mobile-webkit to cover Chrome and Safari/iOS WebKit.
-  test("managed config dir stays on its own line, moves intact before breaking after slashes, and copies verbatim across 4 locales", async ({
+  test("managed config dir stays on its own line, moves intact before breaking after slashes, matches browser Find, and copies verbatim across 4 locales", async ({
     browser,
+    browserName,
     baseURL,
   }) => {
     for (const { lang, locale } of LOCALES) {
@@ -214,6 +244,10 @@ test.describe("Settings 60rem content column and path wrapping", () => {
         expect(wide.lines.length, `${lang} @ 1920px long path fits on one line`).toBe(1);
         expect(wide.selected, `${lang} @ 1920px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
         expect(wide.overflow, `${lang} @ 1920px no horizontal overflow`).toBeLessThanOrEqual(1);
+        if (browserName === "chromium") {
+          expect(await windowFindText(page, EXPECTED_LONG_MANAGED_DIR), `${lang} @ 1920px Chromium window.find(full path)`).toBe(true);
+          expect(await windowFindText(page, "share/remote-hand"), `${lang} @ 1920px Chromium window.find(cross-segment)`).toBe(true);
+        }
 
         // Constrain the managed dir line to 540px so `label + path` overflows one line while
         // the path itself (~488px) fits on one line: the whole path must wrap onto the next line intact.
@@ -258,9 +292,118 @@ test.describe("Settings 60rem content column and path wrapping", () => {
             `${lang} @ 390px line ${i} must break only after '/': ${JSON.stringify(mobile.lines)}`,
           ).toBe(true);
         }
+        if (browserName === "chromium") {
+          expect(await windowFindText(page, EXPECTED_LONG_MANAGED_DIR), `${lang} @ 390px Chromium window.find(full path)`).toBe(true);
+          expect(await windowFindText(page, "share/remote-hand"), `${lang} @ 390px Chromium window.find(cross-segment)`).toBe(true);
+        }
       } finally {
         await mobileContext.close();
       }
+    }
+  });
+
+  // Runs on BOTH desktop-chromium and mobile-webkit: a single segment wider than the container
+  // falls back cleanly without causing horizontal overflow, both inline and inside SettingsTableRow.
+  test("BreakablePath wraps an oversized single segment cleanly without overflow and keeps browser Find working", async ({
+    browser,
+    browserName,
+    baseURL,
+  }) => {
+    const oversizedSegments = [
+      "a-very-long-directory-name-that-exceeds-a-narrow-mobile-viewport/",
+      `${UNBROKEN_72_CHAR_TOKEN}/`,
+    ];
+
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const page = await context.newPage();
+    try {
+      // 1) Inline managed config dir on Accounts.
+      await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=en&chrome=0`, {
+        waitUntil: "networkidle",
+      });
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
+
+      for (const oversized of oversizedSegments) {
+        await page.evaluate((segText) => {
+          const segs = document.querySelectorAll<HTMLElement>("[data-managed-dir-path] [data-path-segment]");
+          if (segs.length < 5) throw new Error("Missing path segments");
+          segs[4]!.textContent = segText;
+        }, oversized);
+
+        for (const width of [390, 320] as const) {
+          // Change width so ResizeObserver re-runs BreakablePath's overflow fallback.
+          await page.setViewportSize({ width: width + 1, height: 844 });
+          await page.setViewportSize({ width, height: 844 });
+          await page.waitForTimeout(80);
+
+          const measured = await page.evaluate(() => {
+            const pageEl = document.querySelector("[data-settings-page]") as HTMLElement;
+            const pathEl = document.querySelector("[data-managed-dir-path]") as HTMLElement;
+            return {
+              fullText: pathEl.textContent ?? "",
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
+              pathRight: Math.round(pathEl.getBoundingClientRect().right),
+              winW: window.innerWidth,
+            };
+          });
+          expect(measured.docOverflow, `accounts oversized @ ${width}px docOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pageOverflow, `accounts oversized @ ${width}px pageOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pathRight, `accounts oversized @ ${width}px stays inside viewport`).toBeLessThanOrEqual(measured.winW + 1);
+          if (browserName === "chromium") {
+            expect(await windowFindText(page, measured.fullText), `accounts oversized @ ${width}px window.find(full)`).toBe(true);
+            expect(await windowFindText(page, `share/${oversized.slice(0, 12)}`), `accounts oversized @ ${width}px window.find(cross)`).toBe(true);
+          }
+        }
+      }
+
+      // 2) SettingsTableRow directory paths on General -> Server Info.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${baseURL}/settings?section=general&scenario=settings-general&theme=light&lang=en&chrome=0`, {
+        waitUntil: "networkidle",
+      });
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator("table [data-breakable-path]").first()).toBeVisible();
+
+      if (browserName === "chromium") {
+        const tablePath = await page.locator("table [data-breakable-path]").first().textContent();
+        expect(tablePath).toBeTruthy();
+        expect(await windowFindText(page, tablePath!), "General table BreakablePath Chromium window.find(full)").toBe(true);
+      }
+
+      for (const oversized of oversizedSegments) {
+        await page.evaluate((segText) => {
+          const seg = document.querySelector<HTMLElement>("table [data-breakable-path] [data-path-segment]");
+          if (!seg) throw new Error("Missing table path segment");
+          seg.textContent = segText;
+        }, oversized);
+
+        for (const width of [390, 320] as const) {
+          await page.setViewportSize({ width: width + 1, height: 844 });
+          await page.setViewportSize({ width, height: 844 });
+          await page.waitForTimeout(80);
+
+          const measured = await page.evaluate(() => {
+            const pageEl = document.querySelector("[data-settings-page]") as HTMLElement;
+            const table = document.querySelector("table") as HTMLElement;
+            const pathEl = document.querySelector("table [data-breakable-path]") as HTMLElement;
+            return {
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
+              tableOverflow: table.scrollWidth - table.clientWidth,
+              pathRight: Math.round(pathEl.getBoundingClientRect().right),
+              winW: window.innerWidth,
+            };
+          });
+          expect(measured.docOverflow, `general table oversized @ ${width}px docOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pageOverflow, `general table oversized @ ${width}px pageOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.tableOverflow, `general table oversized @ ${width}px tableOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pathRight, `general table oversized @ ${width}px stays inside viewport`).toBeLessThanOrEqual(measured.winW + 1);
+        }
+      }
+    } finally {
+      await context.close();
     }
   });
 

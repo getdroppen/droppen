@@ -13,7 +13,10 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { List, ListRow } from "../src/components/ui/list.js";
+import { BrowserSignInWaiting } from "../src/features/link/browser-sign-in.js";
+import { SaveNotices } from "../src/features/schedule/editor/save-notices.js";
 import { SettingRow, SettingsHeader, SettingsHeading, SettingsSection } from "../src/features/settings/layout.js";
+import { McpServersView } from "../src/features/settings/mcp/mcp-servers-section.js";
 import { SettingsPage } from "../src/features/settings/settings-page.js";
 import { VoiceProvidersView } from "../src/features/settings/voice/voice-section.js";
 import { makeI18n } from "./render.js";
@@ -232,4 +235,85 @@ test("ListRow hideStatusOnMobile hides status explicitly on mobile while preserv
   const listSource = read("components/ui/list.tsx");
   assert.doesNotMatch(listSource, /has-\[/, "ListRow uses explicit hideStatusOnMobile rather than :has() heuristics");
   assert.match(listSource, /data-list-prepend="" className="[^"]*\bmr-3\b/, "prepend keeps 12px gap before leading column");
+});
+
+test("long explanatory states across MCP, Voice, BrowserSignIn, and SaveNotices cap measure at 40rem", () => {
+  const mcpUnsupported = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <McpServersView
+        state={{ kind: "unsupported" }}
+        availableAgents={[]}
+        onAdd={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        onToggle={() => undefined}
+        onCheck={() => undefined}
+        onLoadDetail={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(mcpUnsupported, /data-mcp-unsupported=""[^>]*><p[^>]*max-w-\[40rem\]/);
+
+  const mcpEmpty = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <McpServersView
+        state={{ kind: "ready", servers: [] }}
+        availableAgents={[]}
+        onAdd={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        onToggle={() => undefined}
+        onCheck={() => undefined}
+        onLoadDetail={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(mcpEmpty, /data-mcp-empty="" class="[^"]*max-w-\[40rem\]/);
+
+  const voiceUnsupported = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <VoiceProvidersView
+        state={{ kind: "unsupported" }}
+        onAdd={() => undefined}
+        onEdit={() => undefined}
+        onDelete={() => undefined}
+        onSetDefault={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(voiceUnsupported, /data-voice-unsupported=""><p[^>]*max-w-\[40rem\]/);
+
+  const browserWaiting = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <BrowserSignInWaiting
+        attempt={{
+          id: "att-1",
+          handoffUrl: "https://droppen.app/handoff/abc",
+          expiresMs: Date.UTC(2026, 11, 31, 1, 0),
+          machine: { hostname: "laptop", fingerprint: "aa bb cc" },
+        }}
+        now={Date.UTC(2026, 11, 31, 0, 55)}
+        onReopen={() => undefined}
+        onCancel={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(browserWaiting, /<ol class="[^"]*max-w-\[40rem\]/);
+  assert.match(browserWaiting, /class="[^"]*max-w-\[40rem\][^"]*" data-testid="droppen-link-private"/);
+
+  const conflictHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <SaveNotices
+        trouble={{ kind: "conflict", mergeable: true, changes: [], loses: true }}
+        saving={false}
+        onReload={() => undefined}
+        onMine={() => undefined}
+        onSaveAsNew={() => undefined}
+        onRetryRetire={() => undefined}
+        onLeave={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(conflictHtml, /<p class="[^"]*max-w-\[40rem\][^"]*">This task was changed somewhere else/);
+  assert.match(conflictHtml, /data-save-loses="" class="[^"]*max-w-\[40rem\]/);
 });

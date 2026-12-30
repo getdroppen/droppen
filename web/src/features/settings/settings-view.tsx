@@ -636,7 +636,7 @@ function PhoneNotificationsDisclosure() {
           )}
         </div>
         {armed && !config?.enabled && (
-          <SettingsNote tone="warn">{t("Turned off — sessions are not offered the notification skill.")}</SettingsNote>
+          <SettingsNote tone="warn" className={SETTINGS_PROSE_MAX_WIDTH}>{t("Turned off — sessions are not offered the notification skill.")}</SettingsNote>
         )}
         {sent && <SettingsNote tone="ok">{t("test notification sent")}</SettingsNote>}
         {save.isError && <SettingsNote tone="danger">{save.error.message}</SettingsNote>}
@@ -669,7 +669,7 @@ function InstallSection() {
         hint={t("Opens full-screen with its own icon, and can badge it when a session needs you.")}
         labelExtra={
           state === "ios-hint" ? (
-            <SettingsNote tone="muted" mono={false} className="mt-0.5 block text-xs">
+            <SettingsNote tone="muted" mono={false} className={cn("mt-0.5 block text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
               {t("On iOS: tap the Share button in Safari, then “Add to Home Screen”.")}
             </SettingsNote>
           ) : undefined

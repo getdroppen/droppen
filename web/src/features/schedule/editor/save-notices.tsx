@@ -6,6 +6,8 @@
 import { useTranslation } from "react-i18next";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { SETTINGS_PROSE_MAX_WIDTH } from "@/features/settings/layout";
+import { cn } from "@/lib/cn";
 import type { ScheduleTrigger, TranslateFn } from "../approval-model";
 import { UntrustedText } from "../approval-parts";
 import { whenText } from "../schedule-words";
@@ -73,7 +75,7 @@ export function Panel({ tone, title, children, actions }: { tone: "warn" | "fail
       data-signal={tone}
       className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 text-xs leading-[18px] text-fg"
     >
-      <p className={tone === "warn" ? "font-medium text-warn-fg" : "font-medium text-danger"}>{title}</p>
+      <p className={cn(tone === "warn" ? "font-medium text-warn-fg" : "font-medium text-danger", SETTINGS_PROSE_MAX_WIDTH)}>{title}</p>
       {children}
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
@@ -184,9 +186,9 @@ export function SaveNotices({
               </li>
             ))}
           </ul>
-          <p className="text-muted">{t("Saving yours changes only what you changed here; the rest stays as it is now.")}</p>
+          <p className={cn("text-muted", SETTINGS_PROSE_MAX_WIDTH)}>{t("Saving yours changes only what you changed here; the rest stays as it is now.")}</p>
           {trouble.loses && (
-            <p data-save-loses="" className="text-fg">
+            <p data-save-loses="" className={cn("text-fg", SETTINGS_PROSE_MAX_WIDTH)}>
               {message
                 ? t("It runs once now, so what you set for a repeating task (end, limit) is left out.")
                 : t("It runs once now, so what you set for a repeating task (overlap, end, limit) is left out.")}

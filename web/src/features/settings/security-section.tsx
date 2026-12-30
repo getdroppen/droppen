@@ -18,7 +18,6 @@ import { cn } from "@/lib/cn";
 import { disablePushOnSignOut } from "@/lib/push";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
-  SETTINGS_COLUMN_MAX_WIDTH,
   SETTINGS_GROUP_BOX_CLASS,
   SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
@@ -341,7 +340,7 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
     return (
       <SettingsSection title={t("login")} data-testid="security-status-failed">
         <div className="p-3 md:p-4">
-          <SettingsNote as="p" tone="danger" className={SETTINGS_COLUMN_MAX_WIDTH}>
+          <SettingsNote as="p" tone="danger" className={SETTINGS_PROSE_MAX_WIDTH}>
             {t("Could not ask this device's server about its login.")} {error ? refusal(error, "") : null}
           </SettingsNote>
         </div>

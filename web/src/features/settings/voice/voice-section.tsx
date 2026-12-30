@@ -152,7 +152,7 @@ export function VoiceProvidersView({
 
           {state.kind === "unsupported" && (
             <div data-voice-unsupported="">
-              <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="faint" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t("This device’s Droppen version does not support voice input yet. Update Droppen on the device to set it up.")}
               </SettingsNote>
             </div>
@@ -160,7 +160,7 @@ export function VoiceProvidersView({
 
           {state.kind === "forbidden" && (
             <div data-voice-forbidden="">
-              <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="warn" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {state.message || t("Voice input settings need a primary account login on a full device.")}
               </SettingsNote>
             </div>

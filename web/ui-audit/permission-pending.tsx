@@ -22,7 +22,9 @@ import type { components } from "@/api/schema";
 import { ConfirmHost } from "@/components/confirm-dialog";
 import { permissionApplyTiming, resetPermissionApplyStore } from "@/features/sessions/permission-pending-bar";
 import { SessionDetailInner } from "@/features/sessions/session-detail";
+import { SETTINGS_COLUMN_MAX_WIDTH } from "@/features/settings/layout";
 import { ScheduleSection } from "@/features/settings/schedule-section";
+import { cn } from "@/lib/cn";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { LOCAL } from "@/lib/machines/key";
 import { openMachine, setShell } from "@/lib/machines/registry";
@@ -495,7 +497,7 @@ export async function mountPermissionPending(query: URLSearchParams): Promise<vo
     component: () => (
       <div data-fixture-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-bg">
         {scenario === "claude-schedule-form" ? (
-          <div className="@container/settings mx-auto w-full max-w-3xl p-4">
+          <div className={cn("@container/settings mx-auto w-full p-4", SETTINGS_COLUMN_MAX_WIDTH)}>
             <ScheduleSection />
           </div>
         ) : (
