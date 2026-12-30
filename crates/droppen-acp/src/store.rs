@@ -332,16 +332,22 @@ const MTIME_VERIFY_TOLERANCE: Duration = Duration::from_secs(3);
 /// with an explanatory error rather than moving a stale file into `archived/`.
 /// If the move returns an error whose on-disk outcome is uncertain, checks
 /// `(dev, ino)` of both paths against the opened file: restores `from`'s
-/// original mtime only when `from` is confirmed still the opened file and `to`
-/// is confirmed not it; treats `from` missing + `to` matching as success;
-/// otherwise preserves the fresh mtime and returns the error.
+/// original mtime only when the error code itself proves the move was rejected
+/// (such as `AlreadyExists`, `PermissionDenied`, `ReadOnlyFilesystem`,
+/// `StorageFull`/`EDQUOT`, `CrossesDevices`, `ENAMETOOLONG`, or `InvalidInput`)
+/// **and** `from` is still the opened file while `to` is missing or a different
+/// file; treats `from` missing + `to` matching as success; otherwise (including
+/// `EIO`, `ETIMEDOUT`, `ESTALE`, `ENOENT`, `EINTR`) preserves the fresh mtime
+/// and returns the error.
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
 /// refers to a different file, leaving both files untouched on disk. Whether
 /// `from` and `to` are hard links to the same underlying file (`dev`, `ino`
 /// equal with `ino != 0`, `nlink >= 2`, and matching size and mtime) is decided
 /// once before stamping mtime so per-path attribute caches never reject the
-/// subsequent source unlink.
+/// subsequent source unlink; before unlinking `from`, `to`'s `(dev, ino)` is
+/// re-checked alone so a concurrent removal or replacement of `to` during the
+/// timestamp update cannot delete `from`.
 pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -426,6 +432,52 @@ fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState 
             _ => PathInodeState::Unknown,
         },
     }
+}
+
+/// Whether a failed move error itself proves the filesystem rejected the
+/// operation without moving `from` to `to`.
+///
+/// Only errors in this set allow restoring `from`'s original mtime (after also
+/// confirming `(dev, ino)` on disk). Transport and ambiguous errors (`EIO`,
+/// `ETIMEDOUT`, `ESTALE`, `ENOENT`, `EINTR`, etc.) can be returned after a
+/// network server already committed the rename while the client's lookup or
+/// attribute cache still answers the post-error `stat` with `from` present and
+/// `to` absent; keeping the fresh mtime prevents early purge of the moved file.
+fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::StorageFull
+            | std::io::ErrorKind::CrossesDevices
+            | std::io::ErrorKind::InvalidInput
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        return matches!(
+            code,
+            libc::EEXIST
+                | libc::EACCES
+                | libc::EPERM
+                | libc::EROFS
+                | libc::ENOSPC
+                | libc::EDQUOT
+                | libc::EXDEV
+                | libc::ENAMETOOLONG
+                | libc::EINVAL
+                | libc::EISDIR
+                | libc::ENOTDIR
+                | libc::ELOOP
+                | libc::EMLINK
+                | libc::ENOTEMPTY
+        );
+    }
+    false
 }
 
 fn mtime_matches(actual: SystemTime, target: SystemTime) -> bool {
@@ -527,7 +579,21 @@ fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std
     stamp_and_verify_mtime(&file, target_mtime, original_mtime, fs)?;
 
     let move_result = if already_hard_linked {
-        unlink_source_after_link(from, |path| fs.remove_source(path)).map_err(MoveFailure::Linked)
+        // Re-confirm `to` still names the same file by `(dev, ino)` alone
+        // (without comparing mtime, which we just updated) before unlinking
+        // `from`, so a concurrent removal or replacement of `to` during the
+        // timestamp update cannot delete the only remaining copy.
+        match fs.inspect_inode(to, open_inode) {
+            PathInodeState::SameFile => unlink_source_after_link(from, |path| fs.remove_source(path)).map_err(MoveFailure::Linked),
+            PathInodeState::DifferentFile => {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG));
+            }
+            PathInodeState::Missing | PathInodeState::Unknown => {
+                return Err(std::io::Error::other(
+                    "archived transcript could not be confirmed before removing active copy",
+                ));
+            }
+        }
     } else {
         fs.move_file(from, to)
     };
@@ -539,7 +605,9 @@ fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std
             let from_state = fs.inspect_inode(from, open_inode);
             let to_state = fs.inspect_inode(to, open_inode);
             match (from_state, to_state) {
-                (PathInodeState::SameFile, PathInodeState::Missing | PathInodeState::DifferentFile) => {
+                (PathInodeState::SameFile, PathInodeState::Missing | PathInodeState::DifferentFile)
+                    if move_error_proves_unmoved(&err) =>
+                {
                     if let Err(restore_err) = fs.set_mtime(&file, original_mtime) {
                         tracing::warn!(
                             path = %from.display(),

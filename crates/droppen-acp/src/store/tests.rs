@@ -568,10 +568,10 @@ fn mtime_matches_allows_fat_two_second_granularity() {
 
 #[test]
 fn archive_file_restores_original_mtime_when_move_fails_before_linking() {
-    struct FailMoveEio;
-    impl ArchiveFs for FailMoveEio {
+    struct FailMoveExdev;
+    impl ArchiveFs for FailMoveExdev {
         fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
-            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EIO)))
+            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(libc::EXDEV)))
         }
     }
 
@@ -583,16 +583,309 @@ fn archive_file_restores_original_mtime_when_move_fails_before_linking() {
     std::fs::write(&active, bytes).expect("active");
     let original_mtime = backdate(&active);
 
-    let err = archive_file_sync_with(&active, &archived, &mut FailMoveEio).expect_err("move failure must propagate");
+    let err = archive_file_sync_with(&active, &archived, &mut FailMoveExdev).expect_err("move failure must propagate");
 
-    assert_eq!(err.raw_os_error(), Some(libc::EIO));
+    assert_eq!(err.raw_os_error(), Some(libc::EXDEV));
     assert!(!archived.exists());
     assert_eq!(std::fs::read(&active).expect("active intact"), bytes);
     assert_eq!(
         std::fs::metadata(&active).expect("stat").modified().expect("mtime"),
         original_mtime,
-        "failed move confirmed unmoved must restore original active mtime"
+        "rejection error confirmed unmoved must restore original active mtime"
     );
+}
+
+#[test]
+fn move_error_proves_unmoved_classifies_rejection_vs_ambiguous_errors() {
+    let cases = [
+        (std::io::Error::from(std::io::ErrorKind::AlreadyExists), true, "AlreadyExists"),
+        (std::io::Error::from(std::io::ErrorKind::PermissionDenied), true, "PermissionDenied"),
+        (std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem), true, "ReadOnlyFilesystem"),
+        (std::io::Error::from(std::io::ErrorKind::StorageFull), true, "StorageFull"),
+        (std::io::Error::from(std::io::ErrorKind::CrossesDevices), true, "CrossesDevices"),
+        (std::io::Error::from(std::io::ErrorKind::InvalidInput), true, "InvalidInput"),
+        (std::io::Error::from(std::io::ErrorKind::IsADirectory), true, "IsADirectory"),
+        (std::io::Error::from(std::io::ErrorKind::NotADirectory), true, "NotADirectory"),
+        (std::io::Error::from(std::io::ErrorKind::TimedOut), false, "TimedOut"),
+        (std::io::Error::from(std::io::ErrorKind::Interrupted), false, "Interrupted"),
+        (std::io::Error::from(std::io::ErrorKind::NotFound), false, "NotFound"),
+        (std::io::Error::other("network reply lost"), false, "Other"),
+    ];
+    for (err, expected, label) in cases {
+        assert_eq!(move_error_proves_unmoved(&err), expected, "ErrorKind case {label}");
+    }
+
+    #[cfg(unix)]
+    {
+        let unix_cases = [
+            (libc::EEXIST, true, "EEXIST"),
+            (libc::EACCES, true, "EACCES"),
+            (libc::EPERM, true, "EPERM"),
+            (libc::EROFS, true, "EROFS"),
+            (libc::ENOSPC, true, "ENOSPC"),
+            (libc::EDQUOT, true, "EDQUOT"),
+            (libc::EXDEV, true, "EXDEV"),
+            (libc::ENAMETOOLONG, true, "ENAMETOOLONG"),
+            (libc::EINVAL, true, "EINVAL"),
+            (libc::EISDIR, true, "EISDIR"),
+            (libc::ENOTDIR, true, "ENOTDIR"),
+            (libc::ELOOP, true, "ELOOP"),
+            (libc::EMLINK, true, "EMLINK"),
+            (libc::ENOTEMPTY, true, "ENOTEMPTY"),
+            (libc::EIO, false, "EIO"),
+            (libc::ETIMEDOUT, false, "ETIMEDOUT"),
+            (libc::ESTALE, false, "ESTALE"),
+            (libc::ENOENT, false, "ENOENT"),
+            (libc::EINTR, false, "EINTR"),
+            (libc::EAGAIN, false, "EAGAIN"),
+        ];
+        for (code, expected, label) in unix_cases {
+            let err = std::io::Error::from_raw_os_error(code);
+            assert_eq!(move_error_proves_unmoved(&err), expected, "Unix errno case {label}");
+        }
+    }
+}
+
+#[test]
+fn archive_file_uncertain_move_outcome_matrix() {
+    use PathInodeState::{DifferentFile, Missing, SameFile, Unknown};
+
+    struct StubMoveOutcome {
+        from: PathBuf,
+        to: PathBuf,
+        errno: i32,
+        from_state: PathInodeState,
+        to_state: PathInodeState,
+    }
+    impl ArchiveFs for StubMoveOutcome {
+        fn move_file(&mut self, _from: &Path, _to: &Path) -> Result<(), MoveFailure> {
+            Err(MoveFailure::Uncertain(std::io::Error::from_raw_os_error(self.errno)))
+        }
+
+        fn inspect_inode(&mut self, path: &Path, _expected: Option<InodeId>) -> PathInodeState {
+            if path == self.from {
+                self.from_state
+            } else if path == self.to {
+                self.to_state
+            } else {
+                panic!("unexpected inspect_inode path: {}", path.display());
+            }
+        }
+    }
+
+    // All 16 (from_state, to_state) combinations under a rejection error (EACCES):
+    // - (SameFile, Missing | DifferentFile) -> Err, restores original_mtime
+    // - (Missing, SameFile) -> Ok(()), keeps fresh mtime
+    // - Every other combination (including from_state != SameFile with to_state != SameFile)
+    //   -> Err, keeps fresh mtime.
+    let states = [SameFile, Missing, DifferentFile, Unknown];
+    for from_state in states {
+        for to_state in states {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let active = dir.path().join("sess.jsonl");
+            let archived = dir.path().join("archived").join("sess.jsonl");
+            std::fs::create_dir_all(archived.parent().unwrap()).expect("archived dir");
+            std::fs::write(&active, b"matrix\n").expect("active");
+            let original_mtime = backdate(&active);
+            let before_ms = now_ms();
+
+            let mut fs = StubMoveOutcome {
+                from: active.clone(),
+                to: archived.clone(),
+                errno: libc::EACCES,
+                from_state,
+                to_state,
+            };
+            let result = archive_file_sync_with(&active, &archived, &mut fs);
+            let after_mtime = std::fs::metadata(&active).expect("stat").modified().expect("mtime");
+
+            match (from_state, to_state) {
+                (SameFile, Missing | DifferentFile) => {
+                    assert!(result.is_err(), "({from_state:?}, {to_state:?}) must return Err");
+                    assert_eq!(
+                        after_mtime, original_mtime,
+                        "({from_state:?}, {to_state:?}) with EACCES must restore original mtime"
+                    );
+                }
+                (Missing, SameFile) => {
+                    assert!(result.is_ok(), "({from_state:?}, {to_state:?}) must succeed");
+                    let after_ms = mtime_ms(&std::fs::metadata(&active).expect("stat")) as i64;
+                    assert!(
+                        after_ms >= before_ms - 3_000,
+                        "({from_state:?}, {to_state:?}) must keep fresh mtime"
+                    );
+                }
+                _ => {
+                    assert!(result.is_err(), "({from_state:?}, {to_state:?}) must return Err");
+                    let after_ms = mtime_ms(&std::fs::metadata(&active).expect("stat")) as i64;
+                    assert!(
+                        after_ms >= before_ms - 3_000,
+                        "({from_state:?}, {to_state:?}) must NOT roll back mtime (got {after_ms}, before {before_ms})"
+                    );
+                }
+            }
+        }
+    }
+
+    // Ambiguous / transport errors must NEVER roll back mtime, even when
+    // client lookup caches still report (SameFile, Missing) or (SameFile, DifferentFile).
+    for errno in [libc::EIO, libc::ETIMEDOUT, libc::ESTALE, libc::ENOENT, libc::EINTR] {
+        for to_state in [Missing, DifferentFile] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let active = dir.path().join("sess.jsonl");
+            let archived = dir.path().join("archived").join("sess.jsonl");
+            std::fs::create_dir_all(archived.parent().unwrap()).expect("archived dir");
+            std::fs::write(&active, b"ambiguous\n").expect("active");
+            backdate(&active);
+            let before_ms = now_ms();
+
+            let mut fs = StubMoveOutcome {
+                from: active.clone(),
+                to: archived.clone(),
+                errno,
+                from_state: SameFile,
+                to_state,
+            };
+            let err = archive_file_sync_with(&active, &archived, &mut fs)
+                .expect_err("ambiguous move error must propagate");
+            assert_eq!(err.raw_os_error(), Some(errno));
+            let after_ms = mtime_ms(&std::fs::metadata(&active).expect("stat")) as i64;
+            assert!(
+                after_ms >= before_ms - 3_000,
+                "errno {errno} with (SameFile, {to_state:?}) must keep fresh mtime (got {after_ms}, before {before_ms})"
+            );
+        }
+    }
+}
+
+#[test]
+fn archive_file_refuses_to_unlink_hard_linked_source_if_destination_changes_during_stamp() {
+    #[derive(Clone, Copy)]
+    enum DestChange {
+        Removed,
+        Replaced,
+        UnknownStat,
+    }
+    struct MutateDestDuringStamp {
+        to: PathBuf,
+        change: DestChange,
+        remove_called: bool,
+    }
+    impl ArchiveFs for MutateDestDuringStamp {
+        fn set_mtime(&mut self, file: &std::fs::File, time: SystemTime) -> std::io::Result<()> {
+            file.set_modified(time)?;
+            match self.change {
+                DestChange::Removed => std::fs::remove_file(&self.to)?,
+                DestChange::Replaced => {
+                    std::fs::remove_file(&self.to)?;
+                    std::fs::write(&self.to, b"different-archived-copy\n")?;
+                }
+                DestChange::UnknownStat => {}
+            }
+            Ok(())
+        }
+
+        fn remove_source(&mut self, path: &Path) -> std::io::Result<()> {
+            self.remove_called = true;
+            std::fs::remove_file(path)
+        }
+
+        fn inspect_inode(&mut self, path: &Path, expected: Option<InodeId>) -> PathInodeState {
+            if matches!(self.change, DestChange::UnknownStat) && path == self.to {
+                return PathInodeState::Unknown;
+            }
+            inspect_path_inode(path, expected)
+        }
+    }
+
+    for (label, change, expect_kind) in [
+        ("removed", DestChange::Removed, std::io::ErrorKind::Other),
+        ("replaced", DestChange::Replaced, std::io::ErrorKind::AlreadyExists),
+        ("unknown", DestChange::UnknownStat, std::io::ErrorKind::Other),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let active = dir.path().join("sess.jsonl");
+        let archived = dir.path().join("archived").join("sess.jsonl");
+        std::fs::create_dir_all(archived.parent().unwrap()).expect("archived dir");
+        let bytes = b"{\"type\":\"session\",\"text\":\"keep-active\"}\n";
+        std::fs::write(&active, bytes).expect("active");
+        std::fs::hard_link(&active, &archived).expect("hard link");
+        backdate(&active);
+
+        let before_ms = now_ms();
+        let mut fs = MutateDestDuringStamp {
+            to: archived.clone(),
+            change,
+            remove_called: false,
+        };
+        let err = archive_file_sync_with(&active, &archived, &mut fs)
+            .expect_err("must refuse unlinking source when archived destination changed during stamp");
+
+        assert_eq!(err.kind(), expect_kind, "{label}: unexpected error {err}");
+        assert!(!fs.remove_called, "{label}: source unlink must not be called");
+        assert_eq!(std::fs::read(&active).expect("active intact"), bytes, "{label}: active bytes");
+        let after_ms = mtime_ms(&std::fs::metadata(&active).expect("stat active")) as i64;
+        assert!(
+            after_ms >= before_ms - 3_000,
+            "{label}: fresh mtime must be preserved (got {after_ms}, before {before_ms})"
+        );
+        if matches!(change, DestChange::Replaced) {
+            assert_eq!(std::fs::read(&archived).expect("replacement intact"), b"different-archived-copy\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn archive_file_reports_timestamp_error_for_readonly_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let archived = dir.path().join("archived").join("sess.jsonl");
+
+    // Non-NotFound open error (directory at source path fails O_WRONLY with
+    // EISDIR even when tests run as root) must carry the explanatory message.
+    let dir_as_src = dir.path().join("is-a-dir.jsonl");
+    std::fs::create_dir_all(&dir_as_src).expect("dir as src");
+    let dir_err = archive_file(&dir_as_src, &archived)
+        .await
+        .expect_err("unwritable source must fail archive");
+    assert!(
+        dir_err
+            .to_string()
+            .contains("could not update transcript timestamp, so the session was not archived:"),
+        "open-for-write error must explain timestamp failure: {dir_err}"
+    );
+    assert!(!archived.exists());
+
+    // Real read-only file (0o444): fails open-for-write with PermissionDenied
+    // and explanatory message under any non-root user.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: `geteuid` has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            let active = dir.path().join("readonly.jsonl");
+            let bytes = b"{\"type\":\"session\",\"text\":\"readonly\"}\n";
+            std::fs::write(&active, bytes).expect("active");
+            let original_mtime = backdate(&active);
+            std::fs::set_permissions(&active, std::fs::Permissions::from_mode(0o444)).expect("chmod 0444");
+
+            let err = archive_file(&active, &archived)
+                .await
+                .expect_err("read-only transcript must refuse archive");
+            // Restore write permission so tempdir cleanup is always tidy.
+            let _ = std::fs::set_permissions(&active, std::fs::Permissions::from_mode(0o644));
+
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "unexpected kind: {err}");
+            assert!(
+                err.to_string()
+                    .contains("could not update transcript timestamp, so the session was not archived:"),
+                "read-only error must explain timestamp failure: {err}"
+            );
+            assert!(!archived.exists(), "read-only file must not be moved");
+            assert_eq!(std::fs::read(&active).expect("active intact"), bytes);
+            assert_eq!(std::fs::metadata(&active).expect("stat").modified().expect("mtime"), original_mtime);
+        }
+    }
 }
 
 #[tokio::test]

@@ -386,3 +386,48 @@ async fn purge_archived_dir_does_not_delete_when_unarchive_and_rearchive_race_be
     assert_eq!(purged.sessions, 0, "purge must re-stat under gate and keep re-archived file");
     assert_eq!(std::fs::read(&archived).expect("archived survives"), b"rearchived-conversation\n");
 }
+
+#[tokio::test]
+async fn purge_archived_dir_holds_gate_until_after_file_is_removed() {
+    struct AssertGateHeld {
+        gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+        probed_while_held: std::sync::atomic::AtomicBool,
+        removed_while_held: std::sync::atomic::AtomicBool,
+    }
+    impl super::PurgeFs for AssertGateHeld {
+        fn probe_active<'a>(&'a self, path: &'a std::path::Path) -> futures_util::future::BoxFuture<'a, std::io::Result<()>> {
+            assert!(self.gate.try_lock().is_err(), "gate must still be held while probing active sibling");
+            self.probed_while_held.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { tokio::fs::symlink_metadata(path).await.map(|_| ()) })
+        }
+
+        fn remove_file<'a>(&'a self, path: &'a std::path::Path) -> futures_util::future::BoxFuture<'a, std::io::Result<()>> {
+            assert!(self.gate.try_lock().is_err(), "gate must still be held until file removal finishes");
+            self.removed_while_held.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(tokio::fs::remove_file(path))
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let archived_dir = dir.path().join("archived");
+    std::fs::create_dir_all(&archived_dir).expect("archived dir");
+    let expired = archived_dir.join("expired.jsonl");
+    std::fs::write(&expired, b"to-delete\n").expect("expired");
+    backdate(&expired);
+
+    let fs = AssertGateHeld {
+        gate: gate.clone(),
+        probed_while_held: std::sync::atomic::AtomicBool::new(false),
+        removed_while_held: std::sync::atomic::AtomicBool::new(false),
+    };
+    let cutoff = droppen_base::time::now_ms() - 60_000;
+    let mut purged = droppen_sessions::Purged::default();
+    super::purge_archived_dir_with(&archived_dir, cutoff, &|_| false, || gate.lock(), &mut purged, &fs).await;
+
+    assert!(fs.probed_while_held.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(fs.removed_while_held.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(gate.try_lock().is_ok(), "gate must be released after purge finishes");
+    assert_eq!(purged.sessions, 1);
+    assert!(!expired.exists());
+}
