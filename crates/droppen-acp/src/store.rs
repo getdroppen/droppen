@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
@@ -242,16 +242,22 @@ impl TranscriptStore {
         }
     }
 
-    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`.
-    pub async fn purge_archived(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`,
+    /// calling `acquire_lock` once per candidate file before re-checking and
+    /// deleting.
+    pub async fn purge_archived<L, Fut>(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), acquire_lock: L) -> Purged
+    where
+        L: Fn() -> Fut,
+        Fut: std::future::Future,
+    {
         let mut purged = Purged::default();
         match self.layout {
             Layout::Flat => {
-                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &mut purged).await;
+                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
             }
             Layout::PerAgent => {
                 for agent in self.agent_dirs().await {
-                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &mut purged).await;
+                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
                 }
             }
         }
@@ -312,29 +318,318 @@ impl TranscriptStore {
 const ARCHIVE_EXISTS_MSG: &str = "an archived transcript for this session already exists";
 const UNARCHIVE_EXISTS_MSG: &str = "an active transcript for this session already exists";
 
+/// Maximum tolerated difference between requested and read-back mtime after
+/// stamping a transcript (accommodates FAT's 2-second timestamp granularity).
+const MTIME_VERIFY_TOLERANCE: Duration = Duration::from_secs(3);
+
 /// Move `from` into `to` without overwriting an existing destination
-/// (creating `to`'s parent directory) and stamp `to`'s mtime to
-/// `SystemTime::now()` so `purge_archived` measures age from the archive
-/// instant rather than the session's last edit.
+/// (creating `to`'s parent directory) and stamp `from`'s mtime to
+/// `SystemTime::now()` **before** moving so `to` does not enter `archived/`
+/// with a stale mtime.
+///
+/// Fails closed if stamping or verifying `from`'s mtime fails: attempts to
+/// restore `from`'s original mtime and leaves `from` in the active directory
+/// with an explanatory error rather than moving a stale file into `archived/`.
+/// If the move returns an error whose on-disk outcome is uncertain, checks
+/// `(dev, ino)` of both paths against the opened file: restores `from`'s
+/// original mtime only when the error code itself proves the move was rejected
+/// (such as `AlreadyExists`, `PermissionDenied`, `ReadOnlyFilesystem`,
+/// `StorageFull`/`EDQUOT`, `CrossesDevices`, `ResourceBusy`/`EBUSY`,
+/// `Unsupported`/`EOPNOTSUPP`/`ENOTSUP`/`ENOSYS`, `ENAMETOOLONG`, or
+/// `InvalidInput`) **and** `from` is still the opened file while `to` is
+/// missing or a different file; treats `from` missing + `to` matching as
+/// success; otherwise (including `EIO`, `ETIMEDOUT`, `ESTALE`, `ENOENT`,
+/// `EINTR`) preserves the fresh mtime and returns the error.
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
-/// refers to a different file, leaving both files untouched on disk. If `from`
-/// and `to` are hard links to the same underlying file (`dev`, `ino` equal with
-/// `ino != 0`, `nlink >= 2`, and matching size and mtime), unlinks `from` and
-/// succeeds.
+/// refers to a different file, leaving both files untouched on disk. Whether
+/// `from` and `to` are hard links to the same underlying file (`dev`, `ino`
+/// equal with `ino != 0`, `nlink >= 2`, and matching size and mtime) is decided
+/// once before stamping mtime so per-path attribute caches never reject the
+/// subsequent source unlink; before unlinking `from`, `to`'s `(dev, ino)` is
+/// re-checked alone so a concurrent removal or replacement of `to` during the
+/// timestamp update cannot delete `from`.
 pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    rename_no_replace(from, to, ARCHIVE_EXISTS_MSG).await?;
-    let path = to.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
+    let from = from.to_path_buf();
+    let to = to.to_path_buf();
+    tokio::task::spawn_blocking(move || archive_file_sync(&from, &to))
+        .await
+        .map_err(|error| std::io::Error::other(format!("archive task failed: {error}")))?
+}
+
+/// Failure of a non-overwriting move, distinguishing whether `to` is known to
+/// share `from`'s inode or whether the on-disk outcome is uncertain.
+enum MoveFailure {
+    /// The move call failed without proving whether `from` remained in place or
+    /// landed at `to` (for example, a lost network filesystem reply after
+    /// `renameat2`). Callers must verify on-disk identity before restoring
+    /// `from`'s mtime.
+    Uncertain(std::io::Error),
+    /// `to` already points to `from`'s inode (freshly hard-linked or previously
+    /// hard-linked) and only unlinking `from` failed. Keep the fresh mtime so
+    /// `to` cannot be prematurely purged if `from` is already gone.
+    Linked(std::io::Error),
+}
+
+impl MoveFailure {
+    fn uncertain(kind: std::io::ErrorKind, message: &'static str) -> Self {
+        Self::Uncertain(std::io::Error::new(kind, message))
+    }
+}
+
+impl From<MoveFailure> for std::io::Error {
+    fn from(failure: MoveFailure) -> Self {
+        match failure {
+            MoveFailure::Uncertain(err) | MoveFailure::Linked(err) => err,
         }
-    })
-    .await;
-    Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InodeId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(not(unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InodeId;
+
+impl InodeId {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ino = meta.ino();
+            (ino != 0).then_some(Self { dev: meta.dev(), ino })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathInodeState {
+    SameFile,
+    Missing,
+    DifferentFile,
+    Unknown,
+}
+
+fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PathInodeState::Missing,
+        Err(_) => PathInodeState::Unknown,
+        Ok(meta) => match (expected, InodeId::from_metadata(&meta)) {
+            (Some(want), Some(got)) if want == got => PathInodeState::SameFile,
+            (Some(_), Some(_)) => PathInodeState::DifferentFile,
+            _ => PathInodeState::Unknown,
+        },
+    }
+}
+
+/// Whether a failed move error itself proves the filesystem rejected the
+/// operation without moving `from` to `to`.
+///
+/// Only errors in this set allow restoring `from`'s original mtime (after also
+/// confirming `(dev, ino)` on disk). Transport and ambiguous errors (`EIO`,
+/// `ETIMEDOUT`, `ESTALE`, `ENOENT`, `EINTR`, etc.) can be returned after a
+/// network server already committed the rename while the client's lookup or
+/// attribute cache still answers the post-error `stat` with `from` present and
+/// `to` absent; keeping the fresh mtime prevents early purge of the moved file.
+fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::StorageFull
+            | std::io::ErrorKind::CrossesDevices
+            | std::io::ErrorKind::ResourceBusy
+            | std::io::ErrorKind::Unsupported
+            | std::io::ErrorKind::InvalidInput
+            | std::io::ErrorKind::IsADirectory
+            | std::io::ErrorKind::NotADirectory
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        // Check `ENOTSUP` outside `matches!` because it aliases `EOPNOTSUPP` on Linux.
+        return code == libc::ENOTSUP
+            || matches!(
+                code,
+                libc::EEXIST
+                    | libc::EACCES
+                    | libc::EPERM
+                    | libc::EROFS
+                    | libc::ENOSPC
+                    | libc::EDQUOT
+                    | libc::EXDEV
+                    | libc::EBUSY
+                    | libc::EOPNOTSUPP
+                    | libc::ENOSYS
+                    | libc::ENAMETOOLONG
+                    | libc::EINVAL
+                    | libc::EISDIR
+                    | libc::ENOTDIR
+                    | libc::ELOOP
+                    | libc::EMLINK
+                    | libc::ENOTEMPTY
+            );
+    }
+    false
+}
+
+fn mtime_matches(actual: SystemTime, target: SystemTime) -> bool {
+    let diff = actual
+        .duration_since(target)
+        .or_else(|_| target.duration_since(actual))
+        .unwrap_or(Duration::MAX);
+    diff <= MTIME_VERIFY_TOLERANCE
+}
+
+fn mtime_update_error(err: std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        err.kind(),
+        format!("could not update transcript timestamp, so the session was not archived: {err}"),
+    )
+}
+
+trait ArchiveFs {
+    fn set_mtime(&mut self, file: &std::fs::File, time: SystemTime) -> std::io::Result<()> {
+        file.set_modified(time)
+    }
+
+    fn read_mtime(&mut self, file: &std::fs::File) -> std::io::Result<SystemTime> {
+        file.metadata()?.modified()
+    }
+
+    fn move_file(&mut self, from: &Path, to: &Path) -> Result<(), MoveFailure> {
+        rename_no_replace_outcome(from, to, ARCHIVE_EXISTS_MSG)
+    }
+
+    fn remove_source(&mut self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn inspect_inode(&mut self, path: &Path, expected: Option<InodeId>) -> PathInodeState {
+        inspect_path_inode(path, expected)
+    }
+}
+
+struct OsArchiveFs;
+
+impl ArchiveFs for OsArchiveFs {}
+
+fn archive_file_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+    archive_file_sync_with(from, to, &mut OsArchiveFs)
+}
+
+fn stamp_and_verify_mtime(
+    file: &std::fs::File,
+    target_mtime: SystemTime,
+    original_mtime: SystemTime,
+    fs: &mut dyn ArchiveFs,
+) -> std::io::Result<()> {
+    if let Err(err) = fs.set_mtime(file, target_mtime) {
+        let _ = fs.set_mtime(file, original_mtime);
+        return Err(mtime_update_error(err));
+    }
+    match fs.read_mtime(file) {
+        Ok(actual) if mtime_matches(actual, target_mtime) => Ok(()),
+        Ok(_) => {
+            let _ = fs.set_mtime(file, original_mtime);
+            Err(std::io::Error::other(
+                "could not update transcript timestamp, so the session was not archived: file modification time did not update",
+            ))
+        }
+        Err(err) => {
+            let _ = fs.set_mtime(file, original_mtime);
+            Err(mtime_update_error(err))
+        }
+    }
+}
+
+fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std::io::Result<()> {
+    let file = match std::fs::OpenOptions::new().write(true).open(from) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
+        Err(err) => return Err(mtime_update_error(err)),
+    };
+    let open_meta = file.metadata().map_err(mtime_update_error)?;
+    let original_mtime = open_meta.modified().map_err(mtime_update_error)?;
+    let open_inode = InodeId::from_metadata(&open_meta);
+
+    // Decide once before stamping mtime whether `from` and `to` already name
+    // the same hard-linked file, so per-path attribute caches never reject the
+    // follow-up unlink after `from`'s mtime advances.
+    let already_hard_linked = match std::fs::symlink_metadata(to) {
+        Ok(to_meta) => {
+            if same_hard_linked_with_to_meta(from, &to_meta) {
+                true
+            } else {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err),
+    };
+
+    let target_mtime = SystemTime::now();
+    stamp_and_verify_mtime(&file, target_mtime, original_mtime, fs)?;
+
+    let move_result = if already_hard_linked {
+        // Re-confirm `to` still names the same file by `(dev, ino)` alone
+        // (without comparing mtime, which we just updated) before unlinking
+        // `from`, so a concurrent removal or replacement of `to` during the
+        // timestamp update cannot delete the only remaining copy.
+        match fs.inspect_inode(to, open_inode) {
+            PathInodeState::SameFile => unlink_source_after_link(from, |path| fs.remove_source(path)).map_err(MoveFailure::Linked),
+            PathInodeState::DifferentFile => {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, ARCHIVE_EXISTS_MSG));
+            }
+            PathInodeState::Missing | PathInodeState::Unknown => {
+                return Err(std::io::Error::other(
+                    "archived transcript could not be confirmed before removing active copy",
+                ));
+            }
+        }
+    } else {
+        fs.move_file(from, to)
+    };
+
+    match move_result {
+        Ok(()) => Ok(()),
+        Err(MoveFailure::Linked(err)) => Err(err),
+        Err(MoveFailure::Uncertain(err)) => {
+            let from_state = fs.inspect_inode(from, open_inode);
+            let to_state = fs.inspect_inode(to, open_inode);
+            match (from_state, to_state) {
+                (PathInodeState::SameFile, PathInodeState::Missing | PathInodeState::DifferentFile)
+                    if move_error_proves_unmoved(&err) =>
+                {
+                    if let Err(restore_err) = fs.set_mtime(&file, original_mtime) {
+                        tracing::warn!(
+                            path = %from.display(),
+                            error = %restore_err,
+                            "failed to restore original mtime after failed archive move"
+                        );
+                    }
+                    Err(err)
+                }
+                (PathInodeState::Missing, PathInodeState::SameFile) => Ok(()),
+                _ => Err(err),
+            }
+        }
+    }
 }
 
 /// Move an archived transcript back to its active path without overwriting an
@@ -366,36 +661,45 @@ pub async fn is_same_hard_linked_file(from: &Path, to: &Path) -> bool {
 async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
     let from = from.to_path_buf();
     let to = to.to_path_buf();
-    tokio::task::spawn_blocking(move || rename_no_replace_sync(&from, &to, exists_message))
+    tokio::task::spawn_blocking(move || rename_no_replace_outcome(&from, &to, exists_message).map_err(std::io::Error::from))
         .await
         .map_err(|error| std::io::Error::other(format!("rename task failed: {error}")))?
 }
 
-fn rename_no_replace_sync(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
+fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static str) -> Result<(), MoveFailure> {
+    rename_no_replace_outcome_with(from, to, exists_message, |path| std::fs::remove_file(path))
+}
+
+fn rename_no_replace_outcome_with(
+    from: &Path,
+    to: &Path,
+    exists_message: &'static str,
+    remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), MoveFailure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
         let src = CString::new(from.as_os_str().as_bytes())
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "source path contains interior NUL"))?;
+            .map_err(|_| MoveFailure::uncertain(std::io::ErrorKind::InvalidInput, "source path contains interior NUL"))?;
         let dst = CString::new(to.as_os_str().as_bytes())
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination path contains interior NUL"))?;
+            .map_err(|_| MoveFailure::uncertain(std::io::ErrorKind::InvalidInput, "destination path contains interior NUL"))?;
         if rename_noreplace_raw(&src, &dst) == 0 {
             return Ok(());
         }
         let err = std::io::Error::last_os_error();
         if err.kind() == std::io::ErrorKind::AlreadyExists {
             if same_hard_linked_file(from, to) {
-                return unlink_source_after_link(from, |path| std::fs::remove_file(path));
+                return unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked);
             }
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, exists_message));
+            return Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, exists_message));
         }
         if !is_noreplace_unsupported(&err) {
-            return Err(err);
+            return Err(MoveFailure::Uncertain(err));
         }
     }
-    link_and_unlink_no_replace(from, to, exists_message)
+    link_and_unlink_no_replace_outcome(from, to, exists_message, remove_source)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -453,23 +757,30 @@ impl FileIdentity {
 }
 
 #[cfg(unix)]
-fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
-    let (Ok(from_meta), Ok(to_meta)) = (std::fs::symlink_metadata(from), std::fs::symlink_metadata(to)) else {
-        return false;
-    };
-    let (Some(from_id), Some(to_id)) = (FileIdentity::from_metadata(&from_meta), FileIdentity::from_metadata(&to_meta)) else {
+fn same_hard_linked_metadata(from_meta: &std::fs::Metadata, to_meta: &std::fs::Metadata) -> bool {
+    let (Some(from_id), Some(to_id)) = (FileIdentity::from_metadata(from_meta), FileIdentity::from_metadata(to_meta)) else {
         return false;
     };
     from_id.same_hard_linked(to_id)
 }
 
 #[cfg(not(unix))]
-fn same_hard_linked_file(_from: &Path, _to: &Path) -> bool {
+fn same_hard_linked_metadata(_from_meta: &std::fs::Metadata, _to_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn link_and_unlink_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
-    link_and_unlink_no_replace_with(from, to, exists_message, |path| std::fs::remove_file(path))
+fn same_hard_linked_with_to_meta(from: &Path, to_meta: &std::fs::Metadata) -> bool {
+    let Ok(from_meta) = std::fs::symlink_metadata(from) else {
+        return false;
+    };
+    same_hard_linked_metadata(&from_meta, to_meta)
+}
+
+fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
+    let Ok(to_meta) = std::fs::symlink_metadata(to) else {
+        return false;
+    };
+    same_hard_linked_with_to_meta(from, &to_meta)
 }
 
 /// Fallback non-overwriting move via `hard_link` + source unlink.
@@ -480,22 +791,22 @@ fn link_and_unlink_no_replace(from: &Path, to: &Path, exists_message: &'static s
 /// When `from` is already gone (`NotFound`), the move succeeded; on any other
 /// error both paths are left intact so a retry can finish by recognizing the
 /// shared hard-linked inode.
-fn link_and_unlink_no_replace_with(
+fn link_and_unlink_no_replace_outcome(
     from: &Path,
     to: &Path,
     exists_message: &'static str,
     remove_source: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> Result<(), MoveFailure> {
     if let Err(err) = std::fs::hard_link(from, to) {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
             if same_hard_linked_file(from, to) {
-                return unlink_source_after_link(from, remove_source);
+                return unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked);
             }
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, exists_message));
+            return Err(MoveFailure::uncertain(std::io::ErrorKind::AlreadyExists, exists_message));
         }
-        return Err(err);
+        return Err(MoveFailure::Uncertain(err));
     }
-    unlink_source_after_link(from, remove_source)
+    unlink_source_after_link(from, remove_source).map_err(MoveFailure::Linked)
 }
 
 fn unlink_source_after_link(from: &Path, remove_source: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
@@ -669,317 +980,4 @@ impl Transcripts for AcpTranscriptSource {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_transcript(id: &str, agent: &str) -> String {
-        format!(
-            "{{\"type\":\"session\",\"id\":\"{id}\",\"agent\":\"{agent}\",\"agentSessionId\":\"a-1\",\"cwd\":\"/tmp\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n\
-             {{\"type\":\"user\",\"text\":\"hello world\",\"images\":[],\"files\":[],\"timestamp\":\"2026-01-01T00:00:01Z\"}}\n\
-             {{\"type\":\"assistant\",\"text\":\"hi back\",\"timestamp\":\"2026-01-01T00:00:02Z\"}}\n"
-        )
-    }
-
-    #[test]
-    fn valid_agent_id_enforces_slug_rules() {
-        assert!(valid_agent_id("my-agent-1"));
-        assert!(valid_agent_id("0a"));
-        assert!(!valid_agent_id(""));
-        assert!(!valid_agent_id("-leading"));
-        assert!(!valid_agent_id("Upper"));
-        assert!(!valid_agent_id("has_under"));
-        assert!(!valid_agent_id(&"a".repeat(MAX_AGENT_ID + 1)));
-    }
-
-    #[tokio::test]
-    async fn flat_store_locate_archive_unarchive_and_purge() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(home.path().to_path_buf());
-        let store = TranscriptStore::of(&paths, "agy-transcripts", Layout::Flat);
-        let id = "11111111-2222-3333-4444-555555555555";
-        let path = store.flat_file(id).expect("valid flat path");
-        tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
-        tokio::fs::write(&path, sample_transcript(id, "agy")).await.unwrap();
-
-        assert_eq!(store.locate_flat(id).await, Some(path.clone()));
-        assert!(store.has_any_active().await);
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-        assert_eq!(store.disk_presence("../escape").await, DiskPresence::Missing);
-        assert!(store.find_session(&paths, Source::Agy, id).await.is_some());
-        assert_eq!(store.list_sessions(&paths, Source::Agy, false, None).await.len(), 1);
-
-        // Archive moves file under archived/ and preserves disk presence.
-        let archived = store.flat_archived_file(id).expect("archived path");
-        archive_file(&path, &archived).await.expect("archive");
-        assert!(store.locate_flat(id).await.is_none());
-        assert!(!store.has_any_active().await);
-        assert_eq!(store.locate_flat_archived(id).await, Some(archived.clone()));
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-        assert_eq!(store.list_sessions(&paths, Source::Agy, true, None).await.len(), 1);
-
-        // Purge with skip=true keeps it; skip=false deletes it when cutoff is in the future.
-        let future_ms = i64::MAX / 2;
-        let skipped = store.purge_archived(future_ms, &|_| true).await;
-        assert_eq!(skipped.sessions, 0);
-        assert!(store.locate_flat_archived(id).await.is_some());
-
-        // Unarchive restores active path.
-        unarchive_file(&archived, &path).await.expect("unarchive");
-        assert!(store.locate_flat(id).await.is_some());
-        assert!(store.locate_flat_archived(id).await.is_none());
-
-        archive_file(&path, &archived).await.expect("re-archive");
-        let purged = store.purge_archived(future_ms, &|_| false).await;
-        assert_eq!(purged.sessions, 1);
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Missing);
-    }
-
-    #[tokio::test]
-    async fn per_agent_store_discovers_and_archives_across_agents() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(home.path().to_path_buf());
-        let store = TranscriptStore::of(&paths, "acp-transcripts", Layout::PerAgent);
-        let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let agent_dir = store.agent_dir("alpha").expect("valid agent");
-        tokio::fs::create_dir_all(&agent_dir).await.unwrap();
-        let file = agent_dir.join(format!("{id}.jsonl"));
-        tokio::fs::write(&file, sample_transcript(id, "alpha")).await.unwrap();
-
-        assert_eq!(store.agent_dirs().await, vec!["alpha"]);
-        assert_eq!(store.locate_agent(id).await, Some(("alpha".to_string(), file.clone())));
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-
-        let archived = agent_dir.join("archived").join(format!("{id}.jsonl"));
-        archive_file(&file, &archived).await.expect("archive");
-        assert!(store.locate_agent(id).await.is_none());
-        assert_eq!(store.locate_agent_archived(id).await.map(|(a, _)| a), Some("alpha".to_string()));
-    }
-
-    #[tokio::test]
-    async fn archive_file_refuses_to_overwrite_existing_archived_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join("sess.jsonl");
-        let archived = dir.path().join("archived").join("sess.jsonl");
-        tokio::fs::create_dir_all(archived.parent().unwrap()).await.unwrap();
-        let active_bytes = b"{\"type\":\"session\",\"text\":\"active\"}\n";
-        let archived_bytes = b"{\"type\":\"session\",\"text\":\"original-archived\"}\n";
-        tokio::fs::write(&active, active_bytes).await.unwrap();
-        tokio::fs::write(&archived, archived_bytes).await.unwrap();
-
-        let err = archive_file(&active, &archived)
-            .await
-            .expect_err("archive_file must refuse to overwrite an existing archived transcript");
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "unexpected error: {err}");
-        assert!(
-            err.to_string().contains("archived"),
-            "error should explain that an archived copy already exists: {err}"
-        );
-        assert_eq!(tokio::fs::read(&active).await.unwrap(), active_bytes);
-        assert_eq!(tokio::fs::read(&archived).await.unwrap(), archived_bytes);
-    }
-
-    #[tokio::test]
-    async fn unarchive_file_refuses_to_overwrite_existing_active_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join("sess.jsonl");
-        let archived = dir.path().join("archived").join("sess.jsonl");
-        tokio::fs::create_dir_all(archived.parent().unwrap()).await.unwrap();
-        let active_bytes = b"{\"type\":\"session\",\"text\":\"active\"}\n";
-        let archived_bytes = b"{\"type\":\"session\",\"text\":\"original-archived\"}\n";
-        tokio::fs::write(&active, active_bytes).await.unwrap();
-        tokio::fs::write(&archived, archived_bytes).await.unwrap();
-
-        let err = unarchive_file(&archived, &active)
-            .await
-            .expect_err("unarchive_file must refuse to overwrite an existing active transcript");
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "unexpected error: {err}");
-        assert_eq!(tokio::fs::read(&active).await.unwrap(), active_bytes);
-        assert_eq!(tokio::fs::read(&archived).await.unwrap(), archived_bytes);
-    }
-
-    #[tokio::test]
-    async fn archive_and_unarchive_complete_when_destination_is_same_hard_linked_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join("sess.jsonl");
-        let archived = dir.path().join("archived").join("sess.jsonl");
-        tokio::fs::create_dir_all(archived.parent().unwrap()).await.unwrap();
-        let bytes = b"{\"type\":\"session\",\"text\":\"shared-inode\"}\n";
-        tokio::fs::write(&active, bytes).await.unwrap();
-
-        // Archive direction: active and archived are hard links to the same file.
-        std::fs::hard_link(&active, &archived).unwrap();
-        archive_file(&active, &archived)
-            .await
-            .expect("archive_file must finish moving when destination is same hard-linked file");
-        assert!(!active.exists(), "source link must be removed");
-        assert_eq!(tokio::fs::read(&archived).await.unwrap(), bytes);
-
-        // Unarchive direction: archived and active are hard links to the same file.
-        std::fs::hard_link(&archived, &active).unwrap();
-        unarchive_file(&archived, &active)
-            .await
-            .expect("unarchive_file must finish moving when destination is same hard-linked file");
-        assert!(!archived.exists(), "archived link must be removed");
-        assert_eq!(tokio::fs::read(&active).await.unwrap(), bytes);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn same_hard_linked_identity_requires_nonzero_inode_links_size_and_mtime() {
-        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let base = FileIdentity {
-            dev: 7,
-            ino: 42,
-            nlink: 2,
-            size: 128,
-            modified: now,
-        };
-        assert!(base.same_hard_linked(base));
-        assert!(!FileIdentity { ino: 0, ..base }.same_hard_linked(FileIdentity { ino: 0, ..base }));
-        assert!(!base.same_hard_linked(FileIdentity { dev: 8, ..base }));
-        assert!(!base.same_hard_linked(FileIdentity { ino: 43, ..base }));
-        assert!(!FileIdentity { nlink: 1, ..base }.same_hard_linked(base));
-        assert!(!base.same_hard_linked(FileIdentity { nlink: 1, ..base }));
-        assert!(!base.same_hard_linked(FileIdentity { size: 129, ..base }));
-        assert!(!base.same_hard_linked(FileIdentity {
-            modified: now + std::time::Duration::from_secs(1),
-            ..base
-        }));
-        let dir = tempfile::tempdir().expect("tempdir");
-        let existing = dir.path().join("exists.jsonl");
-        std::fs::write(&existing, b"ok\n").unwrap();
-        assert!(!same_hard_linked_file(&existing, &dir.path().join("missing.jsonl")));
-    }
-
-    #[test]
-    fn fallback_move_refuses_different_existing_destination_in_both_directions() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join("sess.jsonl");
-        let archived = dir.path().join("archived").join("sess.jsonl");
-        std::fs::create_dir_all(archived.parent().unwrap()).unwrap();
-        let active_bytes = b"{\"type\":\"session\",\"text\":\"active\"}\n";
-        let archived_bytes = b"{\"type\":\"session\",\"text\":\"archived\"}\n";
-        std::fs::write(&active, active_bytes).unwrap();
-        std::fs::write(&archived, archived_bytes).unwrap();
-
-        let arch_err = link_and_unlink_no_replace(&active, &archived, ARCHIVE_EXISTS_MSG)
-            .expect_err("fallback archive must refuse overwriting distinct file");
-        assert_eq!(arch_err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(arch_err.to_string().contains("archived"), "unexpected error: {arch_err}");
-        assert_eq!(std::fs::read(&active).unwrap(), active_bytes);
-        assert_eq!(std::fs::read(&archived).unwrap(), archived_bytes);
-
-        let unarch_err = link_and_unlink_no_replace(&archived, &active, UNARCHIVE_EXISTS_MSG)
-            .expect_err("fallback unarchive must refuse overwriting distinct file");
-        assert_eq!(unarch_err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(unarch_err.to_string().contains("active"), "unexpected error: {unarch_err}");
-        assert_eq!(std::fs::read(&active).unwrap(), active_bytes);
-        assert_eq!(std::fs::read(&archived).unwrap(), archived_bytes);
-    }
-
-    #[test]
-    fn fallback_move_completes_when_destination_is_same_hard_linked_file_in_both_directions() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let active = dir.path().join("sess.jsonl");
-        let archived = dir.path().join("archived").join("sess.jsonl");
-        std::fs::create_dir_all(archived.parent().unwrap()).unwrap();
-        let bytes = b"{\"type\":\"session\",\"text\":\"half-moved\"}\n";
-        std::fs::write(&active, bytes).unwrap();
-
-        // Single link (same path) must be refused and kept intact.
-        let same_path_err = link_and_unlink_no_replace(&active, &active, ARCHIVE_EXISTS_MSG)
-            .expect_err("fallback move must refuse same path with nlink == 1");
-        assert_eq!(same_path_err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&active).unwrap(), bytes);
-
-        // Archive direction.
-        std::fs::hard_link(&active, &archived).unwrap();
-        link_and_unlink_no_replace(&active, &archived, ARCHIVE_EXISTS_MSG).expect("fallback archive completes");
-        assert!(!active.exists());
-        assert_eq!(std::fs::read(&archived).unwrap(), bytes);
-
-        // Unarchive direction.
-        std::fs::hard_link(&archived, &active).unwrap();
-        link_and_unlink_no_replace(&archived, &active, UNARCHIVE_EXISTS_MSG).expect("fallback unarchive completes");
-        assert!(!archived.exists());
-        assert_eq!(std::fs::read(&active).unwrap(), bytes);
-    }
-
-    #[test]
-    fn fallback_move_keeps_both_files_when_source_unlink_fails_and_source_remains() {
-        for (msg, direction) in [(ARCHIVE_EXISTS_MSG, "archive"), (UNARCHIVE_EXISTS_MSG, "unarchive")] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let from = dir.path().join("from.jsonl");
-            let to = dir.path().join("to.jsonl");
-            let bytes = format!("{{\"direction\":\"{direction}\"}}\n").into_bytes();
-            std::fs::write(&from, &bytes).unwrap();
-
-            let err = link_and_unlink_no_replace_with(&from, &to, msg, |_| {
-                Err(std::io::Error::from_raw_os_error(libc::EIO))
-            })
-            .expect_err("non-NotFound unlink error must propagate");
-            assert_eq!(err.raw_os_error(), Some(libc::EIO), "{direction}: unexpected error {err}");
-            assert_eq!(std::fs::read(&from).unwrap(), bytes, "{direction}: source must remain intact");
-            assert_eq!(std::fs::read(&to).unwrap(), bytes, "{direction}: destination must never be deleted");
-
-            // A subsequent retry finishes cleanly because both links share the same inode.
-            link_and_unlink_no_replace(&from, &to, msg).expect("retry after unlink failure must recover");
-            assert!(!from.exists(), "{direction}: retry must unlink source");
-            assert_eq!(std::fs::read(&to).unwrap(), bytes, "{direction}: destination intact after retry");
-        }
-    }
-
-    #[test]
-    fn fallback_move_handles_unlink_not_found_and_unlink_error_after_removal() {
-        for (msg, direction) in [(ARCHIVE_EXISTS_MSG, "archive"), (UNARCHIVE_EXISTS_MSG, "unarchive")] {
-            // Case 1: source was already removed and unlink reports ENOENT -> treat as success.
-            let dir = tempfile::tempdir().expect("tempdir");
-            let from = dir.path().join("from.jsonl");
-            let to = dir.path().join("to.jsonl");
-            let bytes = format!("{{\"case\":\"not-found\",\"direction\":\"{direction}\"}}\n").into_bytes();
-            std::fs::write(&from, &bytes).unwrap();
-
-            link_and_unlink_no_replace_with(&from, &to, msg, |path| {
-                std::fs::remove_file(path)?;
-                Err(std::io::Error::from_raw_os_error(libc::ENOENT))
-            })
-            .expect("NotFound after hard_link means source is already gone and move succeeded");
-            assert!(!from.exists(), "{direction}: source is gone");
-            assert_eq!(std::fs::read(&to).unwrap(), bytes, "{direction}: destination must remain intact");
-
-            // Case 2: source was removed on disk but unlink reports EIO (e.g. lost NFS reply)
-            // -> propagate error, NEVER delete destination!
-            let dir2 = tempfile::tempdir().expect("tempdir");
-            let from2 = dir2.path().join("from.jsonl");
-            let to2 = dir2.path().join("to.jsonl");
-            let bytes2 = format!("{{\"case\":\"eio-after-unlink\",\"direction\":\"{direction}\"}}\n").into_bytes();
-            std::fs::write(&from2, &bytes2).unwrap();
-
-            let err = link_and_unlink_no_replace_with(&from2, &to2, msg, |path| {
-                std::fs::remove_file(path)?;
-                Err(std::io::Error::from_raw_os_error(libc::EIO))
-            })
-            .expect_err("EIO must propagate");
-            assert_eq!(err.raw_os_error(), Some(libc::EIO), "{direction}: unexpected error {err}");
-            assert!(!from2.exists(), "{direction}: source was already removed");
-            assert_eq!(
-                std::fs::read(&to2).unwrap(),
-                bytes2,
-                "{direction}: destination must survive unlink error even after source disappeared"
-            );
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn noreplace_unsupported_classifies_all_four_os_errors() {
-        for code in [libc::ENOSYS, libc::EOPNOTSUPP, libc::ENOTSUP, libc::EINVAL] {
-            let err = std::io::Error::from_raw_os_error(code);
-            assert!(is_noreplace_unsupported(&err), "errno {code} must trigger fallback");
-        }
-        for code in [libc::EEXIST, libc::ENOENT, libc::EACCES, libc::EIO] {
-            let err = std::io::Error::from_raw_os_error(code);
-            assert!(!is_noreplace_unsupported(&err), "errno {code} must not trigger fallback");
-        }
-    }
-}
+mod tests;
