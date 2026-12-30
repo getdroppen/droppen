@@ -265,3 +265,54 @@ async fn an_inbox_hears_its_leader_once_after_the_last_round_of_a_three_level_ch
     assert_eq!(settled_prompts(&inbox_dir).await.len(), 2, "once, after the last round");
     probe.stop().await;
 }
+
+#[tokio::test]
+async fn subscribe_status_http_accepts_and_validates_waiting_after_seconds() {
+    let probe = Probe::start().await;
+    let workspace = probe.workspace();
+    let inbox_dir = own_dir(&probe, "inbox");
+    probe.seed_session(&probe.managed_root(), WATCHED_ID, &workspace);
+    probe.seed_session(&probe.managed_root(), INBOX_ID, &inbox_dir);
+
+    // Wildcard with explicit waitingAfterSeconds echoes effective seconds.
+    let (status, wc) = probe
+        .send_as_agent(
+            INBOX_ID,
+            "POST",
+            "/api/agents/status/subscribe",
+            json!({ "target": "*", "events": ["waiting"], "waitingAfterSeconds": 60 }),
+        )
+        .await;
+    assert_eq!(status, 200, "{wc}");
+    assert_eq!(wc["waitingAfterSeconds"], 60);
+
+    // Single-session omitting waitingAfterSeconds inherits wildcard's 60s.
+    let (status, inherited) = subscribe(&probe, INBOX_ID, &format!("claude/{WATCHED_ID}"), json!(["waiting"])).await;
+    assert_eq!(status, 200, "{inherited}");
+    assert_eq!(inherited["waitingAfterSeconds"], 60);
+
+    // Single-session explicit waitingAfterSeconds overrides wildcard.
+    let (status, explicit) = probe
+        .send_as_agent(
+            INBOX_ID,
+            "POST",
+            "/api/agents/status/subscribe",
+            json!({ "target": format!("claude/{WATCHED_ID}"), "events": ["waiting"], "waitingAfterSeconds": 20 }),
+        )
+        .await;
+    assert_eq!(status, 200, "{explicit}");
+    assert_eq!(explicit["waitingAfterSeconds"], 20);
+
+    // Validation failures return 400.
+    for body in [
+        json!({ "target": format!("claude/{WATCHED_ID}"), "events": ["waiting"], "waitingAfterSeconds": 9 }),
+        json!({ "target": format!("claude/{WATCHED_ID}"), "events": ["waiting"], "waitingAfterSeconds": 86401 }),
+        json!({ "target": format!("claude/{WATCHED_ID}"), "events": ["waiting"], "waitingAfterSeconds": 12.5 }),
+        json!({ "target": format!("claude/{WATCHED_ID}"), "events": ["error"], "waitingAfterSeconds": 30 }),
+    ] {
+        let (status, rejected) = probe.send_as_agent(INBOX_ID, "POST", "/api/agents/status/subscribe", body).await;
+        assert_eq!(status, 400, "{rejected}");
+    }
+
+    probe.stop().await;
+}
