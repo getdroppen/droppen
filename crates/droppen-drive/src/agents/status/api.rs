@@ -375,11 +375,11 @@ pub async fn subscribe_agent_status(
     let caller_ref = caller.key();
     let watch_store = WatchStore(&drive.paths);
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
-    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
+    let AgentRequestCtx { scope, sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     // Readable, but never driven here: no event of an external session's
     // reaches Droppen, and a subscription that can never fire is a promise
     // that cannot be kept.
