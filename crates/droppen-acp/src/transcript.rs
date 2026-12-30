@@ -336,7 +336,34 @@ pub async fn recent_handoff_context(file_path: &Path, max_chars: usize) -> Optio
 /// Delete archived `.jsonl` transcripts inside `dir` whose file mtime is at or
 /// before `cutoff_ms`, skipping any session id for which `skip(id)` is true,
 /// and accumulating removed files into `purged`.
+///
+/// Never deletes an archived transcript while a sibling entry with the same
+/// file name exists in `dir`'s parent (active) directory, or if checking that
+/// active path fails with any error other than [`std::io::ErrorKind::NotFound`].
 pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), purged: &mut Purged) {
+    purge_archived_dir_with(dir, cutoff_ms, skip, purged, |active_path| async move {
+        tokio::fs::symlink_metadata(&active_path).await.map(|_| ())
+    })
+    .await;
+}
+
+async fn purge_archived_dir_with<F, Fut>(
+    dir: &Path,
+    cutoff_ms: i64,
+    skip: &(dyn Fn(&str) -> bool + Sync),
+    purged: &mut Purged,
+    probe_active: F,
+) where
+    F: Fn(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<()>>,
+{
+    let Some(active_dir) = dir.parent() else {
+        tracing::warn!(
+            path = %dir.display(),
+            "skipping archived ACP transcript purge because active directory could not be resolved"
+        );
+        return;
+    };
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
@@ -348,13 +375,43 @@ pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str)
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
             continue;
         };
-        let Ok(metadata) = entry.metadata().await else { continue };
+        let metadata = match entry.metadata().await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(session = %id, path = %path.display(), %error, "cannot inspect archived ACP transcript");
+                continue;
+            }
+        };
         if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
             continue;
         }
+        let active_path = active_dir.join(entry.file_name());
+        match probe_active(active_path.clone()).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(()) => {
+                tracing::warn!(
+                    session = %id,
+                    active = %active_path.display(),
+                    archived = %path.display(),
+                    "skipping archived ACP transcript purge because an active transcript exists"
+                );
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    session = %id,
+                    active = %active_path.display(),
+                    archived = %path.display(),
+                    %error,
+                    "skipping archived ACP transcript purge because active transcript presence could not be checked"
+                );
+                continue;
+            }
+        }
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 tracing::warn!(session = %id, %error, "cannot delete archived ACP transcript");
                 continue;
