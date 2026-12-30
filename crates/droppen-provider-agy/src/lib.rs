@@ -415,7 +415,7 @@ impl AgyRuns {
             // own login included: one sent meanwhile may bind the session to
             // another, which it then switches to for that one.
             // Verify under the spawn gate that the transcript is still active
-            // before mutating account bindings or inserting a placeholder.
+            // before lazily binding a resume account or inserting a placeholder.
             let transcript_path = self.locate_active_agy(id).await?;
             let account_id = match explicit_account.clone() {
                 Some(account) => Some(account),
