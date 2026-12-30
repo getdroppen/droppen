@@ -1738,6 +1738,7 @@ dependencies = [
  "brotli-decompressor",
  "clap",
  "droppen-accounts",
+ "droppen-acp",
  "droppen-agent",
  "droppen-auth",
  "droppen-base",

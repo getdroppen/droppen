@@ -32,39 +32,65 @@ const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 2;
 const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(5);
 
 #[cfg(test)]
-type ArchiveTaskDoneWaiters = std::sync::Mutex<HashMap<(std::path::PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
+type TaskDoneWaiters = std::sync::Mutex<HashMap<(std::path::PathBuf, &'static str, String), tokio::sync::oneshot::Sender<()>>>;
 
 #[cfg(test)]
-static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
+static TASK_DONE_WAITERS: std::sync::OnceLock<TaskDoneWaiters> = std::sync::OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn register_archive_task_done_waiter(home: &std::path::Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+fn register_task_done_waiter(home: &std::path::Path, action: &'static str, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    ARCHIVE_TASK_DONE_WAITERS
+    TASK_DONE_WAITERS
         .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
         .lock()
-        .expect("archive task done waiters poisoned")
-        .insert((home.to_path_buf(), target_ref.to_string()), tx);
+        .expect("task done waiters poisoned")
+        .insert((home.to_path_buf(), action, target_ref.to_string()), tx);
     rx
 }
 
 #[cfg(test)]
-struct ArchiveTaskDoneGuard {
+pub(super) fn register_archive_task_done_waiter(home: &std::path::Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+    register_task_done_waiter(home, "archive", target_ref)
+}
+
+#[cfg(test)]
+pub(super) fn register_unarchive_task_done_waiter(home: &std::path::Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+    register_task_done_waiter(home, "unarchive", target_ref)
+}
+
+#[cfg(test)]
+struct TaskDoneGuard {
     home: std::path::PathBuf,
+    action: &'static str,
     target_ref: String,
 }
 
 #[cfg(test)]
-impl Drop for ArchiveTaskDoneGuard {
+impl Drop for TaskDoneGuard {
     fn drop(&mut self) {
-        if let Some(map) = ARCHIVE_TASK_DONE_WAITERS.get() {
+        if let Some(map) = TASK_DONE_WAITERS.get() {
             if let Ok(mut guard) = map.lock() {
-                if let Some(tx) = guard.remove(&(self.home.clone(), self.target_ref.clone())) {
+                if let Some(tx) = guard.remove(&(self.home.clone(), self.action, self.target_ref.clone())) {
                     let _ = tx.send(());
                 }
             }
         }
     }
+}
+
+/// Run a session lifecycle mutation inside a detached task so a disconnecting
+/// HTTP/MCP caller never drops the provider future mid-flight (releasing
+/// `SpawnGate` before blocking file moves finish) or skips post-op audit,
+/// status-cache invalidation, and list refresh.
+async fn run_detached<T, F>(target_ref: &str, failure_message: &'static str, work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
+{
+    tokio::spawn(work).await.map_err(|error| {
+        tracing::error!(target = %target_ref, %error, "{failure_message}");
+        ApiError::internal(failure_message)
+    })?
 }
 
 /// `POST /api/agents/sessions/archive` — archive any owned non-chat session.
@@ -288,10 +314,12 @@ pub(crate) async fn archive_resolved(
     // logging so an HTTP/MCP caller disconnecting mid-retirement never leaves
     // an archived session without its `agent_audit_log` entry (while refused
     // archives still write no audit entry).
-    let task = tokio::spawn(async move {
+    let log_target = target_ref.clone();
+    run_detached(&log_target, "archive session task failed", async move {
         #[cfg(test)]
-        let _done_guard = ArchiveTaskDoneGuard {
+        let _done_guard = TaskDoneGuard {
             home: drive.paths.home.clone(),
+            action: "archive",
             target_ref: target_ref.clone(),
         };
         let drive = &drive;
@@ -341,9 +369,8 @@ pub(crate) async fn archive_resolved(
             force_killed: cleanup.force_killed,
             schedules_targeting_session: Vec::new(),
         })
-    });
-
-    task.await.map_err(|_| ApiError::internal("archive session task failed"))?
+    })
+    .await
 }
 
 /// Why a schedule's session is not archived yet.
@@ -604,27 +631,49 @@ pub async fn unarchive_agent_session(
     let target_ref = key_of(target_source, &target_id);
     let caller_ref = caller.key();
 
-    drive.providers.unarchive(target_source, &target_id).await.map_err(ApiError::conflict)?;
-    drive.agent_status.invalidate();
+    // Detach unarchive execution + status-cache invalidation + audit logging +
+    // list refresh so an HTTP/MCP caller disconnecting mid-restore never drops
+    // `SpawnGate` while a blocking move is still in flight or skips audit and
+    // refresh (while refused unarchives still perform none of those side effects).
+    let log_target = target_ref.clone();
+    let drive = state.drive.clone();
+    let global = state.global.clone();
+    let unarchived = run_detached(&log_target, "unarchive session task failed", async move {
+        #[cfg(test)]
+        let _done_guard = TaskDoneGuard {
+            home: drive.paths.home.clone(),
+            action: "unarchive",
+            target_ref: target_ref.clone(),
+        };
+        drive
+            .providers
+            .unarchive(target_source, &target_id)
+            .await
+            .map_err(ApiError::conflict)?;
+        drive.agent_status.invalidate();
 
-    let audit_payload = format!("target={target_ref}\nreason={}", reason.as_deref().unwrap_or(""));
-    store::record_audit(
-        &drive.paths,
-        &AuditAction {
-            caller_ref: &caller_ref,
-            action: "unarchive_session",
-            target_ref: Some(&target_ref),
-            request_id: None,
-            summary: "unarchived session",
-            reason: reason.as_deref(),
-            content: &audit_payload,
-        },
-    );
-    state.global.request_refresh(None);
-    tracing::info!(caller = %caller_ref, target = %target_ref, "agents: unarchived session");
+        let audit_payload = format!("target={target_ref}\nreason={}", reason.as_deref().unwrap_or(""));
+        store::record_audit(
+            &drive.paths,
+            &AuditAction {
+                caller_ref: &caller_ref,
+                action: "unarchive_session",
+                target_ref: Some(&target_ref),
+                request_id: None,
+                summary: "unarchived session",
+                reason: reason.as_deref(),
+                content: &audit_payload,
+            },
+        );
+        global.request_refresh(None);
+        tracing::info!(caller = %caller_ref, target = %target_ref, "agents: unarchived session");
 
-    Ok(Json(UnarchiveAgentSessionResponse {
-        unarchived: true,
-        target: target_ref,
-    }))
+        Ok(UnarchiveAgentSessionResponse {
+            unarchived: true,
+            target: target_ref,
+        })
+    })
+    .await?;
+
+    Ok(Json(unarchived))
 }
