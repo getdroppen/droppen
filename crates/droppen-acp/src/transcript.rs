@@ -442,7 +442,7 @@ async fn purge_candidate_under_lock(
     match fs.probe_active(active_path).await {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Ok(()) => {
-            tracing::info!(
+            tracing::debug!(
                 session = %id,
                 active = %active_path.display(),
                 archived = %archived_path.display(),
