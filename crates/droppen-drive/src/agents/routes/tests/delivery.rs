@@ -758,3 +758,207 @@ async fn what_a_send_answers_wraps_and_records_word_for_word() {
         "and none for what was refused"
     );
 }
+
+/// A freshly started owned session whose transcript hits disk after `listed()`
+/// ran and before `resolve_target`'s `find_summary` recheck is still admitted
+/// under the list's rules rather than rejected as 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_resident_whose_transcript_lands_before_recheck_is_delivered() {
+    use crate::agents::status::{subscribe_agent_status, SubscribeStatusBody};
+
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "target".to_string()));
+
+    let (entered, release) = gate_find(&cfg, "target");
+    let handler = sending(&state, "sender", to_target("arrived mid-resolve", SendDeliveryMode::Queue, None));
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("recheck reached find_summary")
+        .expect("entered");
+    add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo");
+    let _ = release.send(());
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), handler)
+        .await
+        .expect("send finished in time")
+        .expect("joined")
+        .expect("owned transcript landing before recheck must not 404")
+        .0;
+    assert!(sent.accepted);
+    assert_eq!(sent.target, "claude/target");
+    assert_eq!(delivered(&cfg, "target", "arrived mid-resolve"), 1);
+
+    // The `ScopeFilter::All` callers (`read_session` and `subscribe_status`)
+    // admit an owned resident landing in the same window too.
+    for id in ["read-fresh", "watch-fresh"] {
+        cfg.lock().unwrap().residents.insert((Source::Claude, id.to_string()));
+    }
+
+    let (entered, release) = gate_find(&cfg, "read-fresh");
+    let read_handle = tokio::spawn(read_agent_transcript_by_target(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiQuery(ReadAgentTranscriptByTargetQuery {
+            target: "claude/read-fresh".to_string(),
+            limit: None,
+            include_tools: None,
+        }),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("read reached find_summary")
+        .expect("entered");
+    add_session(dir.path(), &cfg, "read-fresh", SessionScope::Owned, "/repo");
+    let _ = release.send(());
+    let read_resp = tokio::time::timeout(Duration::from_secs(5), read_handle)
+        .await
+        .expect("read finished")
+        .expect("joined")
+        .expect("owned transcript landing before recheck must be readable")
+        .0;
+    assert_eq!(read_resp.target, "claude/read-fresh");
+
+    let (entered, release) = gate_find(&cfg, "watch-fresh");
+    let sub_handle = tokio::spawn(subscribe_agent_status(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(SubscribeStatusBody {
+            target: "claude/watch-fresh".to_string(),
+            events: vec!["waiting".to_string()],
+            waiting_after_seconds: None,
+        }),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("subscribe reached find_summary")
+        .expect("entered");
+    add_session(dir.path(), &cfg, "watch-fresh", SessionScope::Owned, "/repo");
+    let _ = release.send(());
+    let sub_resp = tokio::time::timeout(Duration::from_secs(5), sub_handle)
+        .await
+        .expect("subscribe finished")
+        .expect("joined")
+        .expect("owned transcript landing before recheck must be subscribable")
+        .0;
+    assert_eq!(sub_resp.target, "claude/watch-fresh");
+}
+
+/// An instant chat (direct or symlinked path) whose transcript lands between
+/// `listed()` and `resolve_target`'s `find_summary` recheck is still rejected
+/// with 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn instant_chat_whose_transcript_lands_before_recheck_still_returns_404() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+
+    let chats = chats_cwd(&state.paths);
+    std::fs::create_dir_all(&chats).expect("chats dir");
+    let linked = dir.path().join("chat-link");
+    std::os::unix::fs::symlink(&chats, &linked).expect("chat symlink");
+
+    for (id, cwd) in [
+        ("chat-fresh", chats.to_string_lossy().into_owned()),
+        ("chat-link-fresh", linked.to_string_lossy().into_owned()),
+    ] {
+        cfg.lock().unwrap().residents.insert((Source::Claude, id.to_string()));
+        let (entered, release) = gate_find(&cfg, id);
+        let body = SendAgentMessageBody {
+            target: format!("claude/{id}"),
+            message: "must not reach instant chat".to_string(),
+            delivery: SendDeliveryMode::Queue,
+            queue_position: None,
+            reason: None,
+            idempotency_key: None,
+        };
+        let handler = sending(&state, "sender", body);
+        tokio::time::timeout(Duration::from_secs(5), entered)
+            .await
+            .expect("recheck reached find_summary")
+            .expect("entered");
+        add_session(dir.path(), &cfg, id, SessionScope::Owned, &cwd);
+        let _ = release.send(());
+
+        let err = tokio::time::timeout(Duration::from_secs(5), handler)
+            .await
+            .expect("send finished")
+            .expect("joined")
+            .expect_err("instant chat must stay 404");
+        assert_eq!(err.status(), StatusCode::NOT_FOUND, "{id}: {}", err.body());
+        assert_eq!(
+            err.body()["error"].as_str(),
+            Some(format!("target session not found: claude/{id}").as_str())
+        );
+        assert_eq!(delivered(&cfg, id, "must not reach instant chat"), 0);
+    }
+}
+
+/// An external session whose transcript lands between `listed()` and
+/// `resolve_target`'s `find_summary` recheck is still rejected with 404 on
+/// owned-only routes, and rejected as external on status subscriptions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_session_whose_transcript_lands_before_recheck_still_returns_404() {
+    use crate::agents::status::{subscribe_agent_status, SubscribeStatusBody};
+
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "ext-fresh".to_string()));
+
+    let (entered, release) = gate_find(&cfg, "ext-fresh");
+    let body = SendAgentMessageBody {
+        target: "claude/ext-fresh".to_string(),
+        message: "must not reach external".to_string(),
+        delivery: SendDeliveryMode::Queue,
+        queue_position: None,
+        reason: None,
+        idempotency_key: None,
+    };
+    let handler = sending(&state, "sender", body);
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("recheck reached find_summary")
+        .expect("entered");
+    add_session(dir.path(), &cfg, "ext-fresh", SessionScope::External, "/repo");
+    let _ = release.send(());
+
+    let err = tokio::time::timeout(Duration::from_secs(5), handler)
+        .await
+        .expect("send finished")
+        .expect("joined")
+        .expect_err("external session must stay 404 on send");
+    assert_eq!(err.status(), StatusCode::NOT_FOUND, "{}", err.body());
+    assert_eq!(err.body()["error"].as_str(), Some("target session not found: claude/ext-fresh"));
+    assert_eq!(delivered(&cfg, "ext-fresh", "must not reach external"), 0);
+
+    // On `ScopeFilter::All` (`subscribe_status`), an external session landing
+    // in the same window must still hit the external-session refusal rather
+    // than falling through to `FreshResident`.
+    cfg.lock().unwrap().residents.insert((Source::Claude, "ext-sub".to_string()));
+    let (entered, release) = gate_find(&cfg, "ext-sub");
+    let sub_handle = tokio::spawn(subscribe_agent_status(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(SubscribeStatusBody {
+            target: "claude/ext-sub".to_string(),
+            events: vec!["waiting".to_string()],
+            waiting_after_seconds: None,
+        }),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("subscribe reached find_summary")
+        .expect("entered");
+    add_session(dir.path(), &cfg, "ext-sub", SessionScope::External, "/repo");
+    let _ = release.send(());
+
+    let err = tokio::time::timeout(Duration::from_secs(5), sub_handle)
+        .await
+        .expect("subscribe finished")
+        .expect("joined")
+        .expect_err("external session must still be refused for status subscription");
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{}", err.body());
+    assert_eq!(
+        err.body()["error"].as_str(),
+        Some("an external session is not driven by Droppen and never sends status events")
+    );
+}

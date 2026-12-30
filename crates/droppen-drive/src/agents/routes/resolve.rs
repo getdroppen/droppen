@@ -384,9 +384,18 @@ pub(super) fn is_live_name_claimed_by_other(
             .any(|(other_k, meta)| other_k != key && !all_names.contains_key(other_k) && meta.agent_name.as_deref() == Some(name))
 }
 
+/// Whether a summary loaded directly from disk satisfies the same eligibility
+/// rules as [`listed`] filtered with `!is_chat`: admitted by `scope`, not an
+/// instant chat (including symlinks to the chats directory), and not a
+/// delegated subagent thread (`parent_id` set).
+fn is_eligible_target_summary(paths: &Paths, scope: ScopeFilter, summary: &SessionSummary) -> bool {
+    scope.admits(summary.scope) && !is_chat(paths, summary) && summary.parent_id.0.is_none()
+}
+
 /// Session snapshot and validated caller loaded once at the start of each
 /// agent-bus handler.
 pub(in crate::agents) struct AgentRequestCtx {
+    pub(in crate::agents) scope: ScopeFilter,
     pub(in crate::agents) bindings: BTreeMap<String, String>,
     pub(in crate::agents) sessions: Vec<SessionSummary>,
     pub(in crate::agents) caller_summary: Option<SessionSummary>,
@@ -408,6 +417,7 @@ impl AgentRequestCtx {
         let (bindings, sessions) = listed(drive, scope).await;
         let caller_summary = validate_caller(drive, caller, Some(&sessions)).await?;
         Ok(Self {
+            scope,
             bindings,
             sessions,
             caller_summary,
@@ -420,6 +430,7 @@ impl AgentRequestCtx {
 pub(in crate::agents) async fn resolve_target(
     drive: &crate::Drive,
     target: &str,
+    scope: ScopeFilter,
     sessions: &[&SessionSummary],
     all_meta: &HashMap<String, AgentSessionMeta>,
 ) -> Result<ResolvedTarget, ApiError> {
@@ -435,10 +446,20 @@ pub(in crate::agents) async fn resolve_target(
         let id = parsed.id().to_string();
         let meta = all_meta.get(&key_of(source, &id)).cloned();
         if is_active_non_chat_resident(drive, source, &id, meta.as_ref()).await {
-            // If a summary already exists on disk (e.g. an instant chat or an
-            // external session deliberately excluded from `sessions`), never
-            // fall through to `FreshResident`.
-            if drive.transcripts.find_summary(&drive.paths, source, &id).await.is_some() {
+            // Re-check disk before falling through to `FreshResident`: a
+            // summary excluded from `sessions` (e.g. an instant chat, an
+            // out-of-scope external session, or a delegated subagent thread)
+            // stays 404, whereas a freshly spawned session whose transcript
+            // landed between `listed()` and this lookup is admitted under the
+            // same rules as `listed()`.
+            if let Some(mut summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
+                if is_eligible_target_summary(&drive.paths, scope, &summary) {
+                    drive
+                        .providers
+                        .driver_states()
+                        .apply(&drive.transcripts, std::slice::from_mut(&mut summary));
+                    return Ok(ResolvedTarget::Summary(Box::new(summary)));
+                }
                 return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
             }
             return Ok(ResolvedTarget::FreshResident { source, id, meta });

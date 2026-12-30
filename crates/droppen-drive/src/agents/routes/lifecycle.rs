@@ -81,13 +81,15 @@ pub async fn archive_agent_session(
 ) -> Result<Json<ArchiveAgentSessionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions: owned_sessions, ..
+        scope,
+        sessions: owned_sessions,
+        ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
     let reason = validate_reason(&body.reason)?;
 
     let eligible_targets: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible_targets, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let caller_ref = caller.key();

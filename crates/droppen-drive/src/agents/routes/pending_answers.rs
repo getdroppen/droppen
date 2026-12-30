@@ -37,7 +37,9 @@ pub async fn list_pending(
 ) -> Result<Json<ListPendingResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions: owned_sessions, ..
+        scope,
+        sessions: owned_sessions,
+        ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
@@ -45,7 +47,7 @@ pub async fn list_pending(
 
     let target_filter = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(target) => {
-            let resolved = resolve_target(drive, target, &eligible, &all_meta).await?;
+            let resolved = resolve_target(drive, target, scope, &eligible, &all_meta).await?;
             Some((resolved.source(), resolved.id().to_string()))
         }
         None => None,
@@ -187,6 +189,7 @@ pub async fn answer_agent_permission(
 ) -> Result<Json<AnswerAgentPermissionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
+        scope,
         sessions: owned_sessions,
         caller_summary,
         ..
@@ -211,7 +214,7 @@ pub async fn answer_agent_permission(
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
@@ -357,6 +360,7 @@ pub async fn answer_agent_question(
 ) -> Result<Json<AnswerAgentQuestionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
+        scope,
         sessions: owned_sessions,
         caller_summary,
         ..
@@ -373,7 +377,7 @@ pub async fn answer_agent_question(
 
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
