@@ -442,11 +442,20 @@ async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
     )
     .await;
 
-    // Message 1: failed receipt, removed from queue, NOT paused, stored pick preserved.
+    // Message 1: failed receipt, removed from queue, NOT paused, stored pick preserved, no sticky notice.
     h.driver.submit(0, false).await.unwrap();
     h.writes_nothing().await;
     assert!(!h.driver.state.paused, "queue must not pause on stale-pick refusal");
     assert_eq!(receipt_status(&qid1), Some(ReceiptStatus::Failed));
+    assert!(
+        h.driver
+            .state
+            .injection
+            .as_ref()
+            .and_then(|i| i.error.0.as_deref())
+            .is_some_and(|e| e.contains("removed-mode")),
+        "failure reason must name the stale mode"
+    );
     assert_eq!(h.driver.state.queue.len(), 2, "failed message 1 must leave queue");
     assert!(stored.cleared().is_empty(), "stored stale pick must remain intact while dangerous");
 
@@ -461,13 +470,8 @@ async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
     let start = submit_and_ack(&mut h, "turn-3").await;
     assert_eq!(start["params"]["sandboxPolicy"]["type"], "readOnly");
     assert!(
-        h.providers
-            .injections()
-            .host
-            .session_notices(Source::Codex, "test-thread")
-            .iter()
-            .any(|n| n.contains("removed-mode")),
-        "expected stale permission notice"
+        h.providers.injections().host.session_notices(Source::Codex, "test-thread").is_empty(),
+        "dangerous refusal must not leave a sticky session notice"
     );
 }
 

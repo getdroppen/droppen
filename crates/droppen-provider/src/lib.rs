@@ -330,7 +330,7 @@ mod tests {
             LivePermission::Stored("bypassPermissions".into())
         );
 
-        // Stale stored pick while dangerous refuses and leaves pick intact.
+        // Stale stored pick while dangerous refuses without clearing pick or recording a sticky notice.
         *picks.0.lock().unwrap() = Some("removed-mode".into());
         let err = registry
             .host
@@ -342,12 +342,24 @@ mod tests {
             Some("removed-mode"),
             "stored pick must remain so subsequent messages are also refused"
         );
+        assert!(
+            registry.host.session_notices(Source::Acp, "s1").is_empty(),
+            "dangerous refusal must not record a sticky session notice"
+        );
 
-        // Stale stored pick while safe clears pick and allows turn.
+        // Stale stored pick while safe clears pick, records the clear notice, and allows turn.
         registry
             .host
             .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("plan"))
             .expect("safe live process clears stale pick");
         assert_eq!(*picks.0.lock().unwrap(), None);
+        assert!(
+            registry
+                .host
+                .session_notices(Source::Acp, "s1")
+                .iter()
+                .any(|n| n.starts_with("Skipped saved permission mode") && n.contains("removed-mode")),
+            "clearing stale pick while safe must record the Skipped notice"
+        );
     }
 }

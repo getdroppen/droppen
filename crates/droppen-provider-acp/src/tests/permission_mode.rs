@@ -431,10 +431,7 @@ async fn live_acp_stale_stored_permission_refuses_turn_while_dangerous() {
         Some("removed-mode")
     );
     assert!(
-        runs.host
-            .session_notices(Source::Acp, &id)
-            .iter()
-            .any(|n| n.contains("removed-mode")),
-        "expected stale permission notice"
+        runs.host.session_notices(Source::Acp, &id).is_empty(),
+        "refusal must not leave a sticky session notice"
     );
 }

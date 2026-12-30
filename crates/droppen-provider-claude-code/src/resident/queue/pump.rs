@@ -43,14 +43,28 @@ pub(in super::super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
+/// Whether [`Driver::pump_step`] should immediately process the next queued
+/// message (e.g. after refusing/failing a message or finishing a respawn) or
+/// stop until an external event arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PumpStep {
+    Continue,
+    Stop,
+}
+
 impl Driver {
     // --------------------------------------------------------------- queue
 
     /// Start the next message, if the process is free and fits it.
     ///
-    /// One message per call, which is what the state machine says: the turn
-    /// this opens ends with a `result`, and that is what calls this again.
+    /// Loops over synchronous rejections, unrebuildable failures, and respawns
+    /// without recursion so a long queue of refused messages never overflows
+    /// the stack.
     pub(in super::super) async fn pump(&mut self) {
+        while self.pump_step().await == PumpStep::Continue {}
+    }
+
+    async fn pump_step(&mut self) -> PumpStep {
         // Deliberately not gated on `ready`: stdin is buffered, so a message
         // written before `init` is simply the first thing claude reads — and
         // waiting for `init` to write it deadlocks a fresh session outright,
@@ -63,7 +77,7 @@ impl Driver {
         // blocked mid-turn, and the respawn a queued settings change could
         // bring would end it — and take the question with it.
         if self.turn.is_some() || self.replaying || self.awaiting_user() {
-            return;
+            return PumpStep::Stop;
         }
         // Steered messages first, and not as a policy choice: they are already
         // in claude's stdin, so the CLI will answer them before anything
@@ -85,7 +99,7 @@ impl Driver {
             // as queued, and report the queue as one longer than it is.
             self.publish();
             self.start_delivered_turn(&delivered);
-            return;
+            return PumpStep::Stop;
         }
         // A limit with nowhere to go: the account that refused gets nothing
         // more until its limit lifts or somebody acts. Checked after the
@@ -94,30 +108,36 @@ impl Driver {
         if self.hold.is_some() {
             self.set_awaiting(false);
             self.set_phase(Phase::Idle);
-            return;
+            return PumpStep::Stop;
         }
         // A permission switch is outstanding: nothing goes in until it is
         // settled, because a message written now would run in whichever mode
         // wins. Settling it pumps again.
         if self.switch.is_pending() {
-            return;
+            return PumpStep::Stop;
         }
         let Some(mut next) = self.queue.pop_front() else {
             self.set_awaiting(false);
             self.on_idle_pump().await;
-            return;
+            return PumpStep::Stop;
         };
         // The other quiet point: an idle session about to start a turn. A
         // reading another session made since may have taken this account to the
         // edge; a move now retargets this message too, and sends it down the
         // respawn path below instead of into the account that is running out.
-        let Some(mut resolved) = self.resolve_or_fail_stale(&next).await else { return };
+        let Some(mut resolved) = self.resolve_or_fail_stale(&next) else {
+            return PumpStep::Continue;
+        };
         if self.runs.rotate_ahead.is_some() && !resolved.tighten_unknown && resolved.fingerprint.accepted_by(self.live.as_ref()) {
             self.queue.push_front(next);
             self.rotate_ahead().await;
-            let Some(again) = self.queue.pop_front() else { return };
+            let Some(again) = self.queue.pop_front() else {
+                return PumpStep::Stop;
+            };
             next = again;
-            let Some(again_resolved) = self.resolve_or_fail_stale(&next).await else { return };
+            let Some(again_resolved) = self.resolve_or_fail_stale(&next) else {
+                return PumpStep::Continue;
+            };
             resolved = again_resolved;
         }
         if !self.takes_resolved(&resolved) {
@@ -128,22 +148,29 @@ impl Driver {
                 self.queue.push_front(next);
                 self.set_awaiting(false);
                 self.publish();
-                return;
+                return PumpStep::Stop;
             }
             // A journalled message for the account the session is bound to now
             // gets a recipe for it; see [`Driver::recipe_for_binding`].
             if next.recipe.is_none() {
                 if let Some(recipe) = self.recipe_for_binding(&next).await {
-                    next.fingerprint = recipe.fingerprint.clone();
+                    // Keep what the message itself asked for, not the old
+                    // process's mode copied into the rebuilt recipe.
+                    let permission = next.fingerprint.permission.take();
+                    next.fingerprint = Fingerprint {
+                        permission,
+                        ..recipe.fingerprint.clone()
+                    };
                     next.recipe = Some(recipe);
-                    let Some(again_resolved) = self.resolve_or_fail_stale(&next).await else { return };
+                    let Some(again_resolved) = self.resolve_or_fail_stale(&next) else {
+                        return PumpStep::Continue;
+                    };
                     resolved = again_resolved;
                 }
             }
             let Some(wanted) = resolved.recipe else {
                 self.fail_unrebuildable_message(&next, &resolved.fingerprint);
-                Box::pin(self.pump()).await;
-                return;
+                return PumpStep::Continue;
             };
             // A changed auto-compact window alone is not worth that trade, nor
             // the wait below: the message goes to the process that is running,
@@ -158,7 +185,7 @@ impl Driver {
                 self.set_awaiting(false);
                 self.publish();
                 self.start_turn(next).await;
-                return;
+                return PumpStep::Stop;
             }
             // A settings change is a *restart*, and a restart kills whatever the
             // process was minding in the background — the exact thing residents
@@ -176,7 +203,7 @@ impl Driver {
                 self.set_awaiting(true);
                 self.set_phase(Phase::Idle);
                 self.publish();
-                return;
+                return PumpStep::Stop;
             }
             // A rotation's continuation that waited for background work, and
             // is going now with some of it still running, says what it cut.
@@ -184,16 +211,20 @@ impl Driver {
             // The replacement says nothing until it reads something — the same
             // CLI behaviour the gate above documents — so the head of the queue
             // goes straight in rather than waiting on its `init`.
-            if self.respawn_for(next, &wanted).await {
-                Box::pin(self.pump()).await;
-            }
-            return;
+            return if self.respawn_for(next, &wanted).await {
+                PumpStep::Continue
+            } else {
+                PumpStep::Stop
+            };
         }
-        let Some(next) = self.maybe_respawn_for_mcp(next).await else { return };
+        let Some(next) = self.maybe_respawn_for_mcp(next).await else {
+            return PumpStep::Stop;
+        };
         self.take_settings(&next);
         self.set_awaiting(false);
         self.publish();
         self.start_turn(next).await;
+        PumpStep::Stop
     }
 
     /// Resolve `pending`'s effective fingerprint and spawn recipe against the
@@ -249,13 +280,12 @@ impl Driver {
     }
 
     /// Resolve `next` against stored picks; on stale-pick refusal, fail `next`
-    /// and pump the following queued message.
-    async fn resolve_or_fail_stale(&mut self, next: &Pending) -> Option<ResolvedTurn> {
+    /// and return `None` so [`Self::pump`] continues to the next queued item.
+    fn resolve_or_fail_stale(&mut self, next: &Pending) -> Option<ResolvedTurn> {
         match self.resolve_turn_permission(next) {
             Ok(resolved) => Some(resolved),
             Err(reason) => {
                 self.fail_stale_permission(next, &reason);
-                Box::pin(self.pump()).await;
                 None
             }
         }

@@ -170,6 +170,7 @@ impl Driver {
                     Ok(resolved) => resolved.recipe.unwrap_or(recipe),
                     Err(reason) => {
                         self.fail_stale_permission(&continuation, &reason);
+                        Box::pin(self.pump()).await;
                         return Ok(());
                     }
                 };
@@ -269,18 +270,11 @@ impl Driver {
             if let Some(live) = self.live.clone() {
                 // Keep `live.permission` for `KeepLive`, while
                 // `inherited_permission` makes `pump()` evaluate stored-pick
-                // tightening as permission-less when quota recovers.
+                // tightening as permission-less when quota recovers. When
+                // `self.recipe` is absent after a restart, `pump()` rebuilds it
+                // via `recipe_for_binding`.
                 let fingerprint = Fingerprint { resolved: None, ..live };
-                let recipe = match self.recipe.clone().filter(|recipe| recipe.fingerprint.account == fingerprint.account) {
-                    Some(recipe) => Some(recipe),
-                    None => {
-                        let cwd = self.journalled_cwd();
-                        match fingerprint.account.as_deref() {
-                            Some(account) => self.runs.recipe_from_settings(&self.id, &fingerprint, cwd.as_deref(), account).await.ok(),
-                            None => None,
-                        }
-                    }
-                };
+                let recipe = self.recipe.clone().filter(|recipe| recipe.fingerprint.account == fingerprint.account);
                 self.queue.push_front(Pending {
                     id: new_uuid(),
                     text: rotation::resumed_prompt(&hold.label),
@@ -475,6 +469,7 @@ impl Driver {
             return None;
         }
         let built = match (&self.recipe, live.account.as_deref()) {
+            (Some(base), Some(from)) if from == account => Ok(base.clone()),
             (Some(base), Some(from)) => self.runs.retarget_recipe(&self.id, base, from, account).await,
             _ => {
                 let cwd = self.journalled_cwd();

@@ -473,7 +473,6 @@ impl RunHost {
             let reason = format!(
                 "{provider} is still in dangerous permission mode \"{running}\" and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
             );
-            self.record_notice(source, id, format!("{reason}."));
             return Err(reason);
         }
         self.clear_stale_live_permission(source, id, provider, picked);
