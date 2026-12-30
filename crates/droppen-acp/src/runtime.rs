@@ -358,14 +358,16 @@ impl Transcript {
         self.append(&records).await;
     }
 
-    /// Clear a dangerous permission mode (`turbo`, `yolo`, etc.) from an
-    /// existing ACP-format transcript while preserving its `model`, `effort`,
-    /// and any safe permission selection.
+    /// Best-effort clear of a dangerous permission mode (`turbo`, `yolo`, etc.)
+    /// from an existing ACP-format transcript while preserving its `model`,
+    /// `effort`, original record timestamp (`at`), file modification time, and
+    /// any safe permission selection.
     ///
-    /// Returns `true` when a clearing `config` record was appended.
-    pub async fn clear_dangerous_permission(path: &Path) -> bool {
+    /// Appends a clearing `config` record without creating a missing file;
+    /// write errors are logged by [`Self::append`].
+    pub async fn clear_dangerous_permission(path: &Path) {
         let Some(choice) = crate::transcript::read_cli_choice(path).await else {
-            return false;
+            return;
         };
         if !choice
             .permission
@@ -373,10 +375,11 @@ impl Transcript {
             .as_deref()
             .is_some_and(droppen_provider::models::is_dangerous_permission)
         {
-            return false;
+            return;
         }
+        let original_mtime = tokio::fs::metadata(path).await.ok().and_then(|meta| meta.modified().ok());
         let Ok(mut transcript) = Self::open_existing(path).await else {
-            return false;
+            return;
         };
         transcript
             .append(&[crate::transcript::Record::Config {
@@ -384,9 +387,18 @@ impl Transcript {
                 effort: choice.effort.0.as_deref(),
                 permission: None,
             }
-            .stamped()])
+            .stamped_at(choice.at.0.as_deref())])
             .await;
-        true
+        drop(transcript);
+        if let Some(mtime) = original_mtime {
+            let restore_path = path.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(file) = std::fs::File::options().write(true).open(&restore_path) {
+                    let _ = file.set_modified(mtime);
+                }
+            })
+            .await;
+        }
     }
 }
 
@@ -488,5 +500,74 @@ mod tests {
         let content = std::fs::read_to_string(&existing).expect("read back");
         assert_eq!(content.lines().count(), 2);
         assert!(content.contains("\"permission\":\"plan\""));
+    }
+
+    #[tokio::test]
+    async fn clear_dangerous_permission_preserves_timestamp_and_mtime_and_leaves_safe_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("danger.jsonl");
+        let old_ts = "2025-01-01T00:00:00.000Z";
+        let old_mtime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_735_689_600);
+        let mut transcript = Transcript::open(&path).await.expect("open");
+        transcript
+            .append(&[crate::transcript::Record::Config {
+                model: Some("m:old"),
+                effort: Some("high"),
+                permission: Some("turbo"),
+            }
+            .stamped_at(Some(old_ts))])
+            .await;
+        drop(transcript);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open for mtime")
+            .set_modified(old_mtime)
+            .expect("set mtime");
+
+        Transcript::clear_dangerous_permission(&path).await;
+
+        let choice = crate::transcript::read_cli_choice(&path).await.expect("choice");
+        assert_eq!(choice.model.0.as_deref(), Some("m:old"));
+        assert_eq!(choice.effort.0.as_deref(), Some("high"));
+        assert_eq!(choice.permission.0.as_deref(), None);
+        assert_eq!(
+            choice.at.0.as_deref(),
+            Some(old_ts),
+            "clearing record must preserve original config timestamp"
+        );
+        let mtime_after = std::fs::metadata(&path).expect("meta").modified().expect("mtime");
+        assert_eq!(mtime_after, old_mtime, "clearing record must preserve transcript mtime");
+
+        // A config record without a timestamp must remain without a timestamp.
+        let untimed = dir.path().join("untimed.jsonl");
+        let mut t2 = Transcript::open(&untimed).await.expect("open untimed");
+        t2.append(&[crate::transcript::Record::Config {
+            model: Some("m:old"),
+            effort: None,
+            permission: Some("yolo"),
+        }
+        .stamped_at(None)])
+        .await;
+        drop(t2);
+        Transcript::clear_dangerous_permission(&untimed).await;
+        let untimed_choice = crate::transcript::read_cli_choice(&untimed).await.expect("untimed choice");
+        assert_eq!(untimed_choice.permission.0.as_deref(), None);
+        assert_eq!(untimed_choice.at.0.as_deref(), None);
+
+        // Safe permission files are left byte-for-byte untouched.
+        let safe = dir.path().join("safe.jsonl");
+        let mut t3 = Transcript::open(&safe).await.expect("open safe");
+        t3.append(&[crate::transcript::Record::Config {
+            model: Some("m:old"),
+            effort: None,
+            permission: Some("plan"),
+        }
+        .stamped_at(Some(old_ts))])
+        .await;
+        drop(t3);
+        let safe_before = std::fs::read(&safe).expect("read safe");
+        Transcript::clear_dangerous_permission(&safe).await;
+        assert_eq!(std::fs::read(&safe).expect("read safe after"), safe_before);
     }
 }

@@ -191,7 +191,7 @@ impl CodexHome {
     }
 }
 
-pub(super) async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
+pub(crate) async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
         return false;
     }

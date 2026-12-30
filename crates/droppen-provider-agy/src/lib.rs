@@ -925,10 +925,6 @@ impl Run for Agy {
                 return Err("session not found".to_string());
             };
             let dst = transcripts.flat_archived_file(id).ok_or_else(|| "invalid session id".to_string())?;
-            if tokio::fs::try_exists(&dst).await.unwrap_or(false) && !is_same_hard_linked_file(&src, &dst).await {
-                return Err("cannot archive Antigravity session: an archived transcript for this session already exists".to_string());
-            }
-            Transcript::clear_dangerous_permission(&src).await;
             archive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot archive Antigravity session: {e}"))?;
@@ -945,12 +941,21 @@ impl Run for Agy {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
-            if tokio::fs::try_exists(&dst).await.unwrap_or(false) && !is_same_hard_linked_file(&src, &dst).await {
-                return Err("Antigravity session is already active".to_string());
+            match tokio::fs::try_exists(&dst).await {
+                Ok(true) if !is_same_hard_linked_file(&src, &dst).await => {
+                    return Err("Antigravity session is already active".to_string());
+                }
+                Ok(_) => {}
+                Err(e) => return Err(format!("cannot restore Antigravity session: {e}")),
             }
-            // Clear any dangerous permission recorded in transcripts archived
-            // by earlier versions so restored sessions start from a safe mode.
+            // Clear any dangerous permission from the archived transcript and
+            // stored picks before moving the file back to active so restored
+            // sessions start from a safe mode without affecting refused
+            // unarchives or picks made immediately after unarchive.
             Transcript::clear_dangerous_permission(&src).await;
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.clear_permission(Source::Agy, id);
+            }
             unarchive_file(&src, &dst).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     "Antigravity session is already active".to_string()

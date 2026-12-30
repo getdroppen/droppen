@@ -138,3 +138,33 @@ async fn active_session_still_accepts_dangerous_permissions() {
     .expect("active session accepts turbo via session-only");
     assert_eq!(res_only.0.sessions[&format!("{source}/{id}")].permission.as_deref(), Some("turbo"));
 }
+
+#[tokio::test]
+async fn two_file_session_with_active_copy_still_accepts_dangerous_permissions() {
+    let (_dir, state) = state();
+    let source = fake::SOURCE;
+    let id = "archived-both-1";
+    // Create an active transcript copy alongside the archived id so both
+    // `is_archived` and `find_file` are true.
+    let active_dir = state.drive.paths.data_dir().join("fake-sessions");
+    std::fs::create_dir_all(&active_dir).expect("fake sessions dir");
+    std::fs::write(active_dir.join(format!("{id}.jsonl")), "opus\n").expect("active fake transcript");
+
+    let res = put_composer_session(
+        State(state.clone()),
+        ApiPath((source, id.to_string())),
+        ApiJson(choice(None, None, Some("yolo"))),
+    )
+    .await
+    .expect("two-file session with active copy must still accept yolo");
+    assert_eq!(res.0.sessions[&format!("{source}/{id}")].permission.as_deref(), Some("yolo"));
+
+    let res_only = put_composer_session_only(
+        State(state.clone()),
+        ApiPath((source, id.to_string())),
+        ApiJson(choice(None, None, Some("turbo"))),
+    )
+    .await
+    .expect("two-file session with active copy must still accept turbo");
+    assert_eq!(res_only.0.sessions[&format!("{source}/{id}")].permission.as_deref(), Some("turbo"));
+}

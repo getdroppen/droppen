@@ -178,15 +178,26 @@ async fn agy_cold_open_with_missing_transcript_fails_without_creating_new_file()
 }
 
 #[derive(Default)]
-struct AgyStoredPicks(std::sync::Mutex<Option<String>>);
+struct AgyStoredPicks {
+    permission: std::sync::Mutex<Option<String>>,
+    on_clear: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
+}
 
 impl AgyStoredPicks {
     fn put(&self, permission: &str) {
-        *self.0.lock().unwrap() = Some(permission.to_string());
+        *self.permission.lock().unwrap() = Some(permission.to_string());
     }
 
     fn get(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+        self.permission.lock().unwrap().clone()
+    }
+
+    fn set_on_clear(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_clear.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn clear_hook(&self) {
+        *self.on_clear.lock().unwrap() = None;
     }
 }
 
@@ -196,21 +207,28 @@ impl droppen_provider::PermissionPicks for AgyStoredPicks {
     }
 
     fn clear_permission(&self, _source: Source, _id: &str) {
-        let mut held = self.0.lock().unwrap();
+        if let Some(hook) = self.on_clear.lock().unwrap().as_ref() {
+            hook();
+        }
+        let mut held = self.permission.lock().unwrap();
         if held.as_deref().is_some_and(droppen_provider::models::is_dangerous_permission) {
             *held = None;
         }
     }
 }
 
-/// Archiving an Antigravity session clears any dangerous permission (`turbo`)
-/// from its transcript `config` record while preserving `model` and `effort`,
-/// and leaves safe permissions (`plan`) intact.
+/// Archiving an Antigravity session does NOT modify the active transcript file
+/// (so a failed archive leaves the active file byte-for-byte untouched). On
+/// unarchive, any dangerous `config` permission (`turbo`) is cleared while
+/// preserving `model`, `effort`, original record timestamp, file mtime, and
+/// any safe permission selection (`plan`).
 #[tokio::test]
-async fn agy_archive_clears_dangerous_transcript_config_and_keeps_safe_fields() {
+async fn agy_archive_leaves_file_untouched_and_unarchive_clears_dangerous_config_preserving_timestamp_and_mtime() {
     let home = tempfile::tempdir().expect("tempdir");
     let (providers, id, active_file, archived_file, _guard) = idle_agy_session(home.path(), "turbo turn").await;
 
+    let old_ts = "2025-02-03T04:05:06.000Z";
+    let old_mtime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_738_555_506);
     let mut transcript = Transcript::open_existing(&active_file).await.expect("open active");
     transcript
         .append(&[Record::Config {
@@ -218,22 +236,59 @@ async fn agy_archive_clears_dangerous_transcript_config_and_keeps_safe_fields() 
             effort: Some("high"),
             permission: Some("turbo"),
         }
-        .stamped()])
+        .stamped_at(Some(old_ts))])
         .await;
+    drop(transcript);
+    let active_bytes_before = std::fs::read(&active_file).expect("read active before");
+
+    // Block `archive_file` with a regular file at the `archived` directory path.
+    let archived_dir = archived_file.parent().unwrap();
+    std::fs::write(archived_dir, b"blocker").expect("block archived dir");
+    providers
+        .archive(Source::Agy, &id)
+        .await
+        .expect_err("archive must fail when archived dir is blocked");
+    assert_eq!(
+        std::fs::read(&active_file).expect("read active after failed archive"),
+        active_bytes_before,
+        "failed archive must not modify the active Antigravity transcript"
+    );
+    std::fs::remove_file(archived_dir).expect("remove blocker");
 
     providers.archive(Source::Agy, &id).await.expect("archive succeeds");
-    let archived_choice = droppen_acp::transcript::read_cli_choice(&archived_file)
-        .await
-        .expect("archived cli choice");
-    assert_eq!(archived_choice.model.0.as_deref(), Some("gemini-pro"));
-    assert_eq!(archived_choice.effort.0.as_deref(), Some("high"));
     assert_eq!(
-        archived_choice.permission.0.as_deref(),
-        None,
-        "archive must clear dangerous turbo permission from Antigravity transcript"
+        std::fs::read(&archived_file).expect("archived bytes match active"),
+        active_bytes_before,
+        "Antigravity archive moves the transcript without modifying it"
     );
 
+    std::fs::File::options()
+        .write(true)
+        .open(&archived_file)
+        .expect("open archived for mtime")
+        .set_modified(old_mtime)
+        .expect("set mtime");
+
     providers.unarchive(Source::Agy, &id).await.expect("unarchive succeeds");
+    let restored_choice = droppen_acp::transcript::read_cli_choice(&active_file)
+        .await
+        .expect("restored cli choice");
+    assert_eq!(restored_choice.model.0.as_deref(), Some("gemini-pro"));
+    assert_eq!(restored_choice.effort.0.as_deref(), Some("high"));
+    assert_eq!(
+        restored_choice.permission.0.as_deref(),
+        None,
+        "unarchive must clear dangerous turbo permission from Antigravity transcript"
+    );
+    assert_eq!(
+        restored_choice.at.0.as_deref(),
+        Some(old_ts),
+        "unarchive clearing must preserve original config timestamp"
+    );
+    let mtime_after = std::fs::metadata(&active_file).expect("meta").modified().expect("mtime");
+    assert_eq!(mtime_after, old_mtime, "unarchive clearing must preserve file mtime");
+
+    // Safe permission (`plan`) is preserved untouched across archive + unarchive.
     let mut restored = Transcript::open_existing(&active_file).await.expect("open restored");
     restored
         .append(&[Record::Config {
@@ -241,25 +296,26 @@ async fn agy_archive_clears_dangerous_transcript_config_and_keeps_safe_fields() 
             effort: Some("high"),
             permission: Some("plan"),
         }
-        .stamped()])
+        .stamped_at(Some(old_ts))])
         .await;
+    drop(restored);
+    let safe_bytes = std::fs::read(&active_file).expect("safe bytes");
 
     providers.archive(Source::Agy, &id).await.expect("second archive succeeds");
-    let safe_choice = droppen_acp::transcript::read_cli_choice(&archived_file)
-        .await
-        .expect("safe archived cli choice");
+    providers.unarchive(Source::Agy, &id).await.expect("second unarchive succeeds");
     assert_eq!(
-        safe_choice.permission.0.as_deref(),
-        Some("plan"),
-        "archive must preserve safe permission selections in Antigravity transcript"
+        std::fs::read(&active_file).expect("safe bytes after unarchive"),
+        safe_bytes,
+        "safe permission transcript must stay byte-for-byte untouched"
     );
 }
 
 /// Unarchiving an Antigravity session clears both a dangerous stored pick left
-/// behind by an archive/pick clash and any dangerous `config` record in a
-/// legacy archived transcript, so stored picks, transcript `cliChoice`, and
-/// the next cold open all run in safe mode; picking `turbo` again after
-/// unarchive still spawns with `--dangerously-skip-permissions`.
+/// behind by an archive/pick clash (BEFORE moving the file to active) and any
+/// dangerous `config` record in the archived transcript, so stored picks,
+/// transcript `cliChoice`, and the next cold open all run in safe mode;
+/// picking `turbo` again after unarchive still spawns with
+/// `--dangerously-skip-permissions`.
 #[tokio::test]
 async fn agy_unarchive_clears_clashed_pick_and_legacy_dangerous_transcript_then_allows_repick() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -272,9 +328,10 @@ async fn agy_unarchive_clears_clashed_pick_and_legacy_dangerous_transcript_then_
     providers.archive(Source::Agy, &id).await.expect("archive succeeds");
 
     // Simulate both: (a) a concurrent pick clash leaving `turbo` in stored
-    // picks after archive, and (b) a legacy archived transcript still ending
-    // with `Config { permission: "turbo" }`.
+    // picks after archive, and (b) an archived transcript ending with
+    // `Config { permission: "turbo" }`.
     stored.put("turbo");
+    let old_ts = "2025-03-04T05:06:07.000Z";
     let mut legacy = Transcript::open_existing(&archived_file).await.expect("open archived");
     legacy
         .append(&[Record::Config {
@@ -282,19 +339,41 @@ async fn agy_unarchive_clears_clashed_pick_and_legacy_dangerous_transcript_then_
             effort: Some("medium"),
             permission: Some("turbo"),
         }
-        .stamped()])
+        .stamped_at(Some(old_ts))])
         .await;
+    drop(legacy);
+
+    // Assert `clear_permission` runs BEFORE `unarchive_file` moves the file.
+    let cleared_while_archived = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let flag = cleared_while_archived.clone();
+        let active_check = active_file.clone();
+        let archived_check = archived_file.clone();
+        stored.set_on_clear(move || {
+            assert!(
+                archived_check.exists() && !active_check.exists(),
+                "clear_permission must run BEFORE unarchive moves the transcript to active"
+            );
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
 
     providers.unarchive(Source::Agy, &id).await.expect("unarchive succeeds");
+    stored.clear_hook();
+    assert!(
+        cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst),
+        "unarchive must invoke clear_permission before moving the transcript"
+    );
 
     // 1. Stored pick is cleared.
     assert_eq!(stored.get(), None, "unarchive must clear clashed turbo pick");
-    // 2. Transcript cliChoice is safe (model/effort preserved).
+    // 2. Transcript cliChoice is safe (model/effort/timestamp preserved).
     let restored_choice = droppen_acp::transcript::read_cli_choice(&active_file)
         .await
         .expect("restored choice");
     assert_eq!(restored_choice.model.0.as_deref(), Some("gemini-pro"));
     assert_eq!(restored_choice.effort.0.as_deref(), Some("medium"));
+    assert_eq!(restored_choice.at.0.as_deref(), Some(old_ts));
     assert_eq!(
         restored_choice.permission.0.as_deref(),
         None,
@@ -363,5 +442,64 @@ async fn agy_unarchive_clears_clashed_pick_and_legacy_dangerous_transcript_then_
             .iter()
             .any(|entry| entry["args"].as_array().is_some_and(|args| args.iter().any(|a| a == "--dangerously-skip-permissions"))),
         "re-picking turbo after unarchive must enable --dangerously-skip-permissions: {acp_spawns_turbo:?}"
+    );
+}
+
+/// Refused and duplicate/concurrent Antigravity unarchives must never clear an
+/// active session's `turbo` pick or mutate either transcript file.
+#[tokio::test]
+async fn agy_refused_and_concurrent_unarchive_preserve_dangerous_pick_and_files() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (providers, id, active_file, archived_file, _guard) = idle_agy_session(home.path(), "initial agy turn").await;
+    let runs = providers.provider::<Agy>().expect("agy").runs.clone();
+    let stored = Arc::new(AgyStoredPicks::default());
+    runs.host.attach_picks(stored.clone());
+
+    // 1. Active session (not archived) keeps `turbo` when unarchive fails.
+    stored.put("turbo");
+    providers
+        .unarchive(Source::Agy, &id)
+        .await
+        .expect_err("unarchive of active agy session must fail");
+    assert_eq!(stored.get().as_deref(), Some("turbo"));
+
+    // 2. Two-file session (distinct archived copy with dangerous config beside
+    //    active copy) fails with "already active", keeps `turbo`, and leaves
+    //    both files byte-for-byte untouched.
+    std::fs::create_dir_all(archived_file.parent().unwrap()).expect("archived dir");
+    let archived_seed = format!(
+        "{{\"type\":\"session\",\"id\":\"{id}\"}}\n{{\"type\":\"config\",\"model\":\"gemini-pro\",\"permission\":\"turbo\",\"timestamp\":\"2025-01-01T00:00:00Z\"}}\n"
+    );
+    std::fs::write(&archived_file, archived_seed.as_bytes()).expect("seed archived copy");
+    let active_bytes = std::fs::read(&active_file).expect("read active");
+    let archived_bytes = std::fs::read(&archived_file).expect("read archived");
+
+    let err = providers
+        .unarchive(Source::Agy, &id)
+        .await
+        .expect_err("unarchive with existing active copy must fail");
+    assert!(err.contains("already active"), "unexpected error: {err}");
+    assert_eq!(stored.get().as_deref(), Some("turbo"));
+    assert_eq!(std::fs::read(&active_file).expect("active untouched"), active_bytes);
+    assert_eq!(std::fs::read(&archived_file).expect("archived untouched"), archived_bytes);
+
+    // 3. Two concurrent unarchives: one wins and clears pre-archive turbo; a
+    //    fresh `turbo` pick made after unarchive survives a late duplicate.
+    std::fs::remove_file(&archived_file).expect("remove extra archived");
+    providers.archive(Source::Agy, &id).await.expect("archive");
+    stored.put("turbo");
+    let (r1, r2) = tokio::join!(providers.unarchive(Source::Agy, &id), providers.unarchive(Source::Agy, &id));
+    assert_ne!(r1.is_ok(), r2.is_ok(), "exactly one concurrent agy unarchive must succeed: r1={r1:?} r2={r2:?}");
+    assert_eq!(stored.get(), None);
+
+    stored.put("turbo");
+    providers
+        .unarchive(Source::Agy, &id)
+        .await
+        .expect_err("late duplicate agy unarchive must fail");
+    assert_eq!(
+        stored.get().as_deref(),
+        Some("turbo"),
+        "late duplicate unarchive must not drop freshly picked turbo"
     );
 }

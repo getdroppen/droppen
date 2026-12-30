@@ -356,6 +356,21 @@ impl AcpRuns {
             .await
             .ok_or_else(|| "ACP session is not archived".to_string())?;
         let dest = transcripts.dir().join(&agent_id).join(format!("{id}.jsonl"));
+        match tokio::fs::try_exists(&dest).await {
+            Ok(true) if !is_same_hard_linked_file(&archived_file, &dest).await => {
+                return Err("ACP session is already active".to_string());
+            }
+            Ok(_) => {}
+            Err(error) => return Err(format!("cannot unarchive the ACP session: {error}")),
+        }
+        // Clear any dangerous permission from the archived transcript (including
+        // legacy archives) and stored picks before moving the file back to active,
+        // so a refused unarchive never drops an active session's pick and a new
+        // pick made immediately after unarchive is preserved.
+        Transcript::clear_dangerous_permission(&archived_file).await;
+        if let Some(picks) = self.host.picks.get() {
+            picks.clear_permission(Source::Acp, id);
+        }
         unarchive_file(&archived_file, &dest).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 "ACP session is already active".to_string()
