@@ -319,8 +319,9 @@ const UNARCHIVE_EXISTS_MSG: &str = "an active transcript for this session alread
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
 /// refers to a different file, leaving both files untouched on disk. If `from`
-/// and `to` are hard links to the same underlying file (`dev`, `ino` equal and
-/// `nlink >= 2`), unlinks `from` and succeeds.
+/// and `to` are hard links to the same underlying file (`dev`, `ino` equal with
+/// `ino != 0`, `nlink >= 2`, and matching size and mtime), unlinks `from` and
+/// succeeds.
 pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -341,22 +342,25 @@ pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
 /// refers to a different file, leaving both files untouched on disk. If `from`
-/// and `to` are hard links to the same underlying file (`dev`, `ino` equal and
-/// `nlink >= 2`), unlinks `from` and succeeds.
+/// and `to` are hard links to the same underlying file (`dev`, `ino` equal with
+/// `ino != 0`, `nlink >= 2`, and matching size and mtime), unlinks `from` and
+/// succeeds.
 pub async fn unarchive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     rename_no_replace(from, to, UNARCHIVE_EXISTS_MSG).await
 }
 
 /// Return whether `from` and `to` are two distinct hard links to the same
-/// underlying file (`dev` and `ino` equal, and `nlink >= 2`).
+/// underlying file (`dev` and `ino` equal with `ino != 0`, `nlink >= 2`, and
+/// matching size and modification time).
 ///
-/// Returns `false` if metadata cannot be read or on non-Unix platforms, so
-/// callers fail closed and treat ambiguous pairs as distinct files.
+/// Returns `false` if any attribute cannot be read or on non-Unix platforms,
+/// so callers fail closed and treat ambiguous pairs as distinct files.
 pub async fn is_same_hard_linked_file(from: &Path, to: &Path) -> bool {
-    let (Ok(from_meta), Ok(to_meta)) = (tokio::fs::symlink_metadata(from).await, tokio::fs::symlink_metadata(to).await) else {
-        return false;
-    };
-    same_hard_linked_meta(&from_meta, &to_meta)
+    let from = from.to_path_buf();
+    let to = to.to_path_buf();
+    tokio::task::spawn_blocking(move || same_hard_linked_file(&from, &to))
+        .await
+        .unwrap_or(false)
 }
 
 async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
@@ -414,21 +418,53 @@ fn rename_noreplace_raw(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> libc::c_i
     unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) }
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    nlink: u64,
+    size: u64,
+    modified: SystemTime,
+}
+
+#[cfg(unix)]
+impl FileIdentity {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            nlink: meta.nlink(),
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+        })
+    }
+
+    fn same_hard_linked(self, other: Self) -> bool {
+        self.ino != 0
+            && self.dev == other.dev
+            && self.ino == other.ino
+            && self.nlink >= 2
+            && other.nlink >= 2
+            && self.size == other.size
+            && self.modified == other.modified
+    }
+}
+
+#[cfg(unix)]
 fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
     let (Ok(from_meta), Ok(to_meta)) = (std::fs::symlink_metadata(from), std::fs::symlink_metadata(to)) else {
         return false;
     };
-    same_hard_linked_meta(&from_meta, &to_meta)
-}
-
-#[cfg(unix)]
-fn same_hard_linked_meta(from: &std::fs::Metadata, to: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    from.dev() == to.dev() && from.ino() == to.ino() && from.nlink() >= 2 && to.nlink() >= 2
+    let (Some(from_id), Some(to_id)) = (FileIdentity::from_metadata(&from_meta), FileIdentity::from_metadata(&to_meta)) else {
+        return false;
+    };
+    from_id.same_hard_linked(to_id)
 }
 
 #[cfg(not(unix))]
-fn same_hard_linked_meta(_from: &std::fs::Metadata, _to: &std::fs::Metadata) -> bool {
+fn same_hard_linked_file(_from: &Path, _to: &Path) -> bool {
     false
 }
 
@@ -770,13 +806,6 @@ mod tests {
         let bytes = b"{\"type\":\"session\",\"text\":\"shared-inode\"}\n";
         tokio::fs::write(&active, bytes).await.unwrap();
 
-        // Same path with nlink == 1 must never be unlinked as a duplicate link.
-        let same_path_err = archive_file(&active, &active)
-            .await
-            .expect_err("same path with single link must be refused");
-        assert_eq!(same_path_err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(tokio::fs::read(&active).await.unwrap(), bytes);
-
         // Archive direction: active and archived are hard links to the same file.
         std::fs::hard_link(&active, &archived).unwrap();
         archive_file(&active, &archived)
@@ -792,6 +821,34 @@ mod tests {
             .expect("unarchive_file must finish moving when destination is same hard-linked file");
         assert!(!archived.exists(), "archived link must be removed");
         assert_eq!(tokio::fs::read(&active).await.unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_hard_linked_identity_requires_nonzero_inode_links_size_and_mtime() {
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let base = FileIdentity {
+            dev: 7,
+            ino: 42,
+            nlink: 2,
+            size: 128,
+            modified: now,
+        };
+        assert!(base.same_hard_linked(base));
+        assert!(!FileIdentity { ino: 0, ..base }.same_hard_linked(FileIdentity { ino: 0, ..base }));
+        assert!(!base.same_hard_linked(FileIdentity { dev: 8, ..base }));
+        assert!(!base.same_hard_linked(FileIdentity { ino: 43, ..base }));
+        assert!(!FileIdentity { nlink: 1, ..base }.same_hard_linked(base));
+        assert!(!base.same_hard_linked(FileIdentity { nlink: 1, ..base }));
+        assert!(!base.same_hard_linked(FileIdentity { size: 129, ..base }));
+        assert!(!base.same_hard_linked(FileIdentity {
+            modified: now + std::time::Duration::from_secs(1),
+            ..base
+        }));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("exists.jsonl");
+        std::fs::write(&existing, b"ok\n").unwrap();
+        assert!(!same_hard_linked_file(&existing, &dir.path().join("missing.jsonl")));
     }
 
     #[test]

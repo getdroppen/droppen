@@ -103,6 +103,35 @@ async fn archive_refuses_when_archived_copy_already_exists_and_keeps_both_files(
     assert_eq!(std::fs::read(&archived_file).expect("archived untouched"), existing_archived);
 }
 
+/// Archiving when the archived destination is already a hard link to the same
+/// active transcript (for example after an interrupted fallback move) must
+/// pass the pre-check, unlink the active copy, and leave the archived copy
+/// intact and restorable.
+#[tokio::test]
+async fn archive_completes_when_archived_copy_is_same_hard_linked_file() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (state, id, active_file, archived_file) = idle_acp_session(home.path(), "half moved conversation").await;
+    let runs = acp_of(&state);
+    let gate = state.providers.gate();
+    let original_bytes = std::fs::read(&active_file).expect("read active bytes");
+
+    std::fs::create_dir_all(archived_file.parent().unwrap()).expect("archived dir");
+    std::fs::hard_link(&active_file, &archived_file).expect("hard link active to archived");
+
+    runs.archive_acp(gate, &id)
+        .await
+        .expect("archive_acp must recover when archived copy is the same hard-linked file");
+    assert!(!active_file.exists(), "active hard link must be removed");
+    assert_eq!(
+        std::fs::read(&archived_file).expect("archived bytes"),
+        original_bytes,
+        "archived transcript must remain intact"
+    );
+
+    runs.unarchive_acp(gate, &id).await.expect("unarchive succeeds cleanly");
+    assert_eq!(std::fs::read(&active_file).expect("restored bytes"), original_bytes);
+}
+
 /// Unarchiving when an active transcript already exists at the destination must
 /// fail without touching either file.
 #[tokio::test]
