@@ -250,8 +250,8 @@ pub(crate) struct AcpRuns {
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
-    /// Per-session serialization and invalidation for offline transcript
-    /// operations (`permission_picked`, `archive_acp`, `unarchive_acp`).
+    /// Per-session serialization for offline transcript operations
+    /// (`permission_picked`, `archive_acp`, `unarchive_acp`).
     offline_permissions: lifecycle::OfflinePermissions,
     /// Test-only override for the startup child-block ceiling (N3).
     #[cfg(test)]
@@ -326,6 +326,11 @@ impl AcpRuns {
     #[cfg(test)]
     pub(crate) fn pause_next_offline_open(&self) -> lifecycle::PauseControl {
         self.offline_test_hooks.pause_next_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_append(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_append()
     }
 
     #[cfg(test)]
@@ -504,7 +509,7 @@ impl Run for Acp {
         tokio::spawn(async move {
             #[cfg(test)]
             let _done = runs.offline_test_hooks.wait_start().await;
-            runs.apply_offline_permission_change(ticket, Some(&permission)).await;
+            runs.apply_offline_permission_change(ticket, &permission).await;
         });
     }
 

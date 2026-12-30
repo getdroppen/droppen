@@ -1,9 +1,8 @@
 //! ACP session lifecycle: starting, sending, queued message actions, permission
 //! replies, archiving and unarchiving, and cold-start driver attachment.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use droppen_acp::conn;
@@ -20,199 +19,14 @@ use crate::agents::{AcpAgent, AcpAgentRegistry};
 use crate::driver::{Delivery, Driver, Handle, Message, State};
 use crate::picks::{check_options, has_cold_picks, message, ColdPickOutcome, Offer};
 use crate::sessions::{read_header, store as acp_store, Record, Translator};
+mod offline;
+
+pub(crate) use offline::{OfflinePermissions, OfflineTicket};
+#[cfg(test)]
+pub(crate) use offline::{OfflineTestHooks, PauseControl};
+
 use crate::spawn;
 use crate::{AcpRuns, Open, Recorded, Starting};
-
-/// Per-session serializer and invalidation tracker for offline ACP transcript
-/// operations (`permission_picked`, `archive_acp`, and `unarchive_acp`).
-///
-/// Lock ordering: always acquire `SpawnGate` (when needed) before any
-/// per-session [`OfflineTicket::lock`], and never hold the inner map mutex
-/// across `.await`.
-#[derive(Default)]
-pub(crate) struct OfflinePermissions {
-    inner: Arc<Mutex<OfflinePermissionsInner>>,
-}
-
-#[derive(Default)]
-struct OfflinePermissionsInner {
-    next_seq: u64,
-    sessions: HashMap<String, SessionOfflineState>,
-}
-
-struct SessionOfflineState {
-    op_lock: Arc<tokio::sync::Mutex<()>>,
-    seq: u64,
-    active: usize,
-}
-
-/// Reservation for one offline transcript operation on a session.
-/// Dropping it decrements the active counter and prunes idle map entries.
-pub(crate) struct OfflineTicket {
-    inner: Arc<Mutex<OfflinePermissionsInner>>,
-    id: String,
-    op_lock: Arc<tokio::sync::Mutex<()>>,
-    seq: u64,
-}
-
-impl OfflinePermissions {
-    /// Issue a new ticket for session `id`, advancing its sequence number so
-    /// any earlier queued offline permission write for `id` becomes stale.
-    pub(crate) fn begin(&self, id: &str) -> OfflineTicket {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.next_seq = inner.next_seq.wrapping_add(1);
-        let seq = inner.next_seq;
-        let state = inner.sessions.entry(id.to_owned()).or_insert_with(|| SessionOfflineState {
-            op_lock: Arc::new(tokio::sync::Mutex::new(())),
-            seq,
-            active: 0,
-        });
-        state.seq = seq;
-        state.active += 1;
-        let op_lock = state.op_lock.clone();
-        OfflineTicket {
-            inner: self.inner.clone(),
-            id: id.to_owned(),
-            op_lock,
-            seq,
-        }
-    }
-}
-
-impl OfflineTicket {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.op_lock.lock().await
-    }
-
-    /// Whether no newer permission pick, archive, or unarchive has been issued
-    /// for this session since this ticket was created.
-    fn is_current(&self) -> bool {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.sessions.get(&self.id).is_some_and(|state| state.seq == self.seq)
-    }
-}
-
-impl Drop for OfflineTicket {
-    fn drop(&mut self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(state) = inner.sessions.get_mut(&self.id) {
-            state.active = state.active.saturating_sub(1);
-            if state.active == 0 {
-                inner.sessions.remove(&self.id);
-            }
-        }
-    }
-}
-
-/// Test-only one-shot synchronization gates for offline permission race tests.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct OfflineTestHooks {
-    pause_start: Mutex<Option<PauseGate>>,
-    pause_open: Mutex<Option<PauseGate>>,
-    archive_wait: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-}
-
-#[cfg(test)]
-struct PauseGate {
-    entered: tokio::sync::oneshot::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
-    done: tokio::sync::oneshot::Sender<()>,
-}
-
-#[cfg(test)]
-pub(crate) struct PauseControl {
-    pub(crate) entered: tokio::sync::oneshot::Receiver<()>,
-    pub(crate) release: tokio::sync::oneshot::Sender<()>,
-    pub(crate) done: tokio::sync::oneshot::Receiver<()>,
-}
-
-#[cfg(test)]
-pub(crate) struct DoneOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
-
-#[cfg(test)]
-impl Drop for DoneOnDrop {
-    fn drop(&mut self) {
-        if let Some(tx) = self.0.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
-#[cfg(test)]
-impl PauseGate {
-    fn pair() -> (Self, PauseControl) {
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        (
-            Self {
-                entered: entered_tx,
-                release: release_rx,
-                done: done_tx,
-            },
-            PauseControl {
-                entered: entered_rx,
-                release: release_tx,
-                done: done_rx,
-            },
-        )
-    }
-
-    async fn wait(self) -> DoneOnDrop {
-        let _ = self.entered.send(());
-        let _ = self.release.await;
-        DoneOnDrop(Some(self.done))
-    }
-}
-
-#[cfg(test)]
-impl OfflineTestHooks {
-    pub(crate) fn pause_next_start(&self) -> PauseControl {
-        let (gate, control) = PauseGate::pair();
-        *self.pause_start.lock().expect("pause_start poisoned") = Some(gate);
-        control
-    }
-
-    pub(crate) fn pause_next_open(&self) -> PauseControl {
-        let (gate, control) = PauseGate::pair();
-        *self.pause_open.lock().expect("pause_open poisoned") = Some(gate);
-        control
-    }
-
-    pub(crate) fn watch_next_archive_wait(&self) -> tokio::sync::oneshot::Receiver<()> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        *self.archive_wait.lock().expect("archive_wait poisoned") = Some(tx);
-        rx
-    }
-
-    pub(crate) async fn wait_start(&self) -> Option<DoneOnDrop> {
-        let gate = self.pause_start.lock().expect("pause_start poisoned").take();
-        match gate {
-            Some(gate) => Some(gate.wait().await),
-            None => None,
-        }
-    }
-
-    async fn wait_open(&self) -> Option<DoneOnDrop> {
-        let gate = self.pause_open.lock().expect("pause_open poisoned").take();
-        match gate {
-            Some(gate) => Some(gate.wait().await),
-            None => None,
-        }
-    }
-
-    fn notify_archive_wait(&self) {
-        let tx = self.archive_wait.lock().expect("archive_wait poisoned").take();
-        if let Some(tx) = tx {
-            let _ = tx.send(());
-        }
-    }
-}
 
 impl AcpRuns {
     /// Start a new session on the configured agent `agent` in `cwd`, with its
@@ -476,10 +290,9 @@ impl AcpRuns {
             // A message started it again meanwhile.
             return Err(busy());
         }
-        // Advance the session sequence and serialize behind any in-flight
-        // offline permission write before clearing dangerous mode and moving
-        // the transcript. Queued-but-unstarted writes observe the newer
-        // sequence and exit without touching disk.
+        // Serialize behind any in-flight offline permission write before
+        // clearing dangerous mode and moving the transcript so a write in
+        // progress finishes first and any dangerous mode it wrote is cleared.
         let offline_ticket = self.offline_permissions.begin(id);
         #[cfg(test)]
         self.offline_test_hooks.notify_archive_wait();
@@ -541,40 +354,28 @@ impl AcpRuns {
         self.record_offline_permission_change_at(file, None).await
     }
 
-    /// If session `id`'s transcript currently records a different permission
-    /// mode while no process is running, append an updated `config` record so
-    /// the UI reflects the change immediately.
-    #[cfg(test)]
-    pub(super) async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
-        let ticket = self.offline_permissions.begin(id);
-        self.apply_offline_permission_change(ticket, next_permission).await;
-    }
-
     /// Apply a queued offline permission change under `ticket`'s per-session
-    /// lock, skipping stale writes superseded by a newer pick, an archive or
-    /// unarchive, a live process, or an updated stored preference.
-    pub(super) async fn apply_offline_permission_change(&self, ticket: OfflineTicket, next_permission: Option<&str>) {
+    /// lock, skipping stale writes when a process is now running or the stored
+    /// permission preference no longer matches `permission`.
+    pub(super) async fn apply_offline_permission_change(&self, ticket: OfflineTicket, permission: &str) {
         let changed = {
             let _guard = ticket.lock().await;
-            if !ticket.is_current() {
-                return;
-            }
             let id = ticket.id();
             if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
                 return;
             }
-            if let (Some(expected), Some(picks)) = (next_permission, self.host.picks.get()) {
-                if picks
-                    .current_permission(Source::Acp, id)
-                    .is_some_and(|stored| stored.as_deref() != Some(expected))
-                {
-                    return;
-                }
+            if self
+                .host
+                .picks
+                .get()
+                .is_some_and(|picks| !picks.matches_permission(Source::Acp, id, permission))
+            {
+                return;
             }
             let Some((_, file)) = acp_store(&self.host.paths).locate_agent(id).await else {
                 return;
             };
-            self.record_offline_permission_change_at(&file, next_permission).await
+            self.record_offline_permission_change_at(&file, Some(permission)).await
         };
         if changed {
             self.host.poke_feed(Source::Acp, ticket.id());
@@ -590,10 +391,12 @@ impl AcpRuns {
             return false;
         }
         #[cfg(test)]
-        let _done = self.offline_test_hooks.wait_open().await;
+        let _done_open = self.offline_test_hooks.wait_open().await;
         let Ok(mut transcript) = Transcript::open_existing(file).await else {
             return false;
         };
+        #[cfg(test)]
+        let _done_append = self.offline_test_hooks.wait_append().await;
         transcript
             .append(&[Record::Config {
                 model: choice.model.0.as_deref(),
