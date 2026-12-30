@@ -384,9 +384,46 @@ pub(super) fn is_live_name_claimed_by_other(
             .any(|(other_k, meta)| other_k != key && !all_names.contains_key(other_k) && meta.agent_name.as_deref() == Some(name))
 }
 
+/// Re-check disk for an active, non-chat live resident missed by [`listed`].
+///
+/// If no transcript exists yet, returns [`ResolvedTarget::FreshResident`].
+/// If a transcript landed after [`listed`], admits it only when it satisfies
+/// the list's eligibility rules (`scope`, non-chat, non-subagent) and applies
+/// the live driver overlay. When the on-disk summary has no `cwd` yet (for
+/// example a transcript whose opening lines precede its first `cwd` entry),
+/// only a resident whose non-chat `meta.cwd` is already known is admitted so
+/// an instant chat cannot slip through before its `cwd` is written.
+async fn resolve_active_resident(
+    drive: &crate::Drive,
+    parsed: &AgentsCaller,
+    trimmed: &str,
+    scope: ScopeFilter,
+    meta: Option<AgentSessionMeta>,
+) -> Result<ResolvedTarget, ApiError> {
+    let source = parsed.source();
+    let id = parsed.id().to_string();
+    if !is_active_non_chat_resident(drive, source, &id, meta.as_ref()).await {
+        return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
+    }
+    if let Some(mut summary) = drive.transcripts.find_summary(&drive.paths, source, &id).await {
+        let has_known_non_chat_cwd = summary.cwd.0.as_deref().is_some_and(|c| !c.trim().is_empty())
+            || meta.as_ref().and_then(|m| m.cwd.as_deref()).is_some_and(|c| !c.trim().is_empty());
+        if has_known_non_chat_cwd && scope.admits(summary.scope) && !is_chat(&drive.paths, &summary) && summary.parent_id.0.is_none() {
+            drive
+                .providers
+                .driver_states()
+                .apply(&drive.transcripts, std::slice::from_mut(&mut summary));
+            return Ok(ResolvedTarget::Summary(Box::new(summary)));
+        }
+        return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
+    }
+    Ok(ResolvedTarget::FreshResident { source, id, meta })
+}
+
 /// Session snapshot and validated caller loaded once at the start of each
 /// agent-bus handler.
 pub(in crate::agents) struct AgentRequestCtx {
+    pub(in crate::agents) scope: ScopeFilter,
     pub(in crate::agents) bindings: BTreeMap<String, String>,
     pub(in crate::agents) sessions: Vec<SessionSummary>,
     pub(in crate::agents) caller_summary: Option<SessionSummary>,
@@ -408,6 +445,7 @@ impl AgentRequestCtx {
         let (bindings, sessions) = listed(drive, scope).await;
         let caller_summary = validate_caller(drive, caller, Some(&sessions)).await?;
         Ok(Self {
+            scope,
             bindings,
             sessions,
             caller_summary,
@@ -420,6 +458,7 @@ impl AgentRequestCtx {
 pub(in crate::agents) async fn resolve_target(
     drive: &crate::Drive,
     target: &str,
+    scope: ScopeFilter,
     sessions: &[&SessionSummary],
     all_meta: &HashMap<String, AgentSessionMeta>,
 ) -> Result<ResolvedTarget, ApiError> {
@@ -431,19 +470,8 @@ pub(in crate::agents) async fn resolve_target(
         if let Some(found) = sessions.iter().copied().find(|s| s.source == parsed.source() && s.id == parsed.id()) {
             return Ok(ResolvedTarget::Summary(Box::new(found.clone())));
         }
-        let source = parsed.source();
-        let id = parsed.id().to_string();
-        let meta = all_meta.get(&key_of(source, &id)).cloned();
-        if is_active_non_chat_resident(drive, source, &id, meta.as_ref()).await {
-            // If a summary already exists on disk (e.g. an instant chat or an
-            // external session deliberately excluded from `sessions`), never
-            // fall through to `FreshResident`.
-            if drive.transcripts.find_summary(&drive.paths, source, &id).await.is_some() {
-                return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
-            }
-            return Ok(ResolvedTarget::FreshResident { source, id, meta });
-        }
-        return Err(ApiError::not_found(format!("target session not found: {trimmed}")));
+        let meta = all_meta.get(&key_of(parsed.source(), parsed.id())).cloned();
+        return resolve_active_resident(drive, &parsed, trimmed, scope, meta).await;
     }
 
     let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
