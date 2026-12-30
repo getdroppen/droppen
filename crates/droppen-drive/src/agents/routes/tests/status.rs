@@ -13,6 +13,7 @@ use droppen_sessions::account::{RotationOutcome, RotationTrigger};
 use droppen_sessions::{DriverStates, InjectionRunState};
 
 mod schedule_archive;
+mod waiting_after;
 
 const MINUTE: i64 = 60_000;
 
@@ -83,12 +84,23 @@ async fn stopped(state: &DriveState, id: &str) {
 }
 
 async fn subscribe(state: &DriveState, caller: &str, target: &str, events: &[&str]) -> Result<status::SubscribeStatusResponse, ApiError> {
+    subscribe_with_wait(state, caller, target, events, None).await
+}
+
+async fn subscribe_with_wait(
+    state: &DriveState,
+    caller: &str,
+    target: &str,
+    events: &[&str],
+    waiting_after_seconds: Option<u32>,
+) -> Result<status::SubscribeStatusResponse, ApiError> {
     subscribe_agent_status(
         State(state.clone()),
         caller_of(caller),
         ApiJson(SubscribeStatusBody {
             target: target.to_string(),
             events: events.iter().map(|e| e.to_string()).collect(),
+            waiting_after_seconds,
         }),
     )
     .await
