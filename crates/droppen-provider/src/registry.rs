@@ -58,6 +58,7 @@ pub trait Provider: Send + Sync {
     /// provider, skipping any session with work in flight.
     fn purge_archived<'a>(
         &'a self,
+        _gate: &'a SpawnGate,
         _paths: &'a droppen_instance::paths::Paths,
         _cutoff_ms: i64,
     ) -> BoxFuture<'a, droppen_sessions::Purged> {
@@ -790,7 +791,7 @@ impl ProviderRegistry {
     ) -> Vec<(Source, droppen_sessions::Purged)> {
         let mut results = Vec::with_capacity(self.providers.len());
         for (&source, provider) in &self.providers {
-            let purged = provider.purge_archived(paths, cutoff_ms).await;
+            let purged = provider.purge_archived(&self.gate, paths, cutoff_ms).await;
             results.push((source, purged));
         }
         results
