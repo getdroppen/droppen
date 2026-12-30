@@ -334,11 +334,12 @@ const MTIME_VERIFY_TOLERANCE: Duration = Duration::from_secs(3);
 /// `(dev, ino)` of both paths against the opened file: restores `from`'s
 /// original mtime only when the error code itself proves the move was rejected
 /// (such as `AlreadyExists`, `PermissionDenied`, `ReadOnlyFilesystem`,
-/// `StorageFull`/`EDQUOT`, `CrossesDevices`, `ENAMETOOLONG`, or `InvalidInput`)
-/// **and** `from` is still the opened file while `to` is missing or a different
-/// file; treats `from` missing + `to` matching as success; otherwise (including
-/// `EIO`, `ETIMEDOUT`, `ESTALE`, `ENOENT`, `EINTR`) preserves the fresh mtime
-/// and returns the error.
+/// `StorageFull`/`EDQUOT`, `CrossesDevices`, `ResourceBusy`/`EBUSY`,
+/// `Unsupported`/`EOPNOTSUPP`/`ENOTSUP`/`ENOSYS`, `ENAMETOOLONG`, or
+/// `InvalidInput`) **and** `from` is still the opened file while `to` is
+/// missing or a different file; treats `from` missing + `to` matching as
+/// success; otherwise (including `EIO`, `ETIMEDOUT`, `ESTALE`, `ENOENT`,
+/// `EINTR`) preserves the fresh mtime and returns the error.
 ///
 /// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists and
 /// refers to a different file, leaving both files untouched on disk. Whether
@@ -451,6 +452,8 @@ fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
             | std::io::ErrorKind::ReadOnlyFilesystem
             | std::io::ErrorKind::StorageFull
             | std::io::ErrorKind::CrossesDevices
+            | std::io::ErrorKind::ResourceBusy
+            | std::io::ErrorKind::Unsupported
             | std::io::ErrorKind::InvalidInput
             | std::io::ErrorKind::IsADirectory
             | std::io::ErrorKind::NotADirectory
@@ -459,23 +462,28 @@ fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     if let Some(code) = err.raw_os_error() {
-        return matches!(
-            code,
-            libc::EEXIST
-                | libc::EACCES
-                | libc::EPERM
-                | libc::EROFS
-                | libc::ENOSPC
-                | libc::EDQUOT
-                | libc::EXDEV
-                | libc::ENAMETOOLONG
-                | libc::EINVAL
-                | libc::EISDIR
-                | libc::ENOTDIR
-                | libc::ELOOP
-                | libc::EMLINK
-                | libc::ENOTEMPTY
-        );
+        // Check `ENOTSUP` outside `matches!` because it aliases `EOPNOTSUPP` on Linux.
+        return code == libc::ENOTSUP
+            || matches!(
+                code,
+                libc::EEXIST
+                    | libc::EACCES
+                    | libc::EPERM
+                    | libc::EROFS
+                    | libc::ENOSPC
+                    | libc::EDQUOT
+                    | libc::EXDEV
+                    | libc::EBUSY
+                    | libc::EOPNOTSUPP
+                    | libc::ENOSYS
+                    | libc::ENAMETOOLONG
+                    | libc::EINVAL
+                    | libc::EISDIR
+                    | libc::ENOTDIR
+                    | libc::ELOOP
+                    | libc::EMLINK
+                    | libc::ENOTEMPTY
+            );
     }
     false
 }
