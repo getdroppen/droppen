@@ -405,9 +405,12 @@ async fn live_claude_stale_stored_permission_refuses_without_clearing_while_dang
         droppen_provider::PermissionPicks::stored_permission(stored.as_ref(), Source::Claude, SESSION).as_deref(),
         Some("removed-mode")
     );
+    let notices = harness.injections.host.session_notices(Source::Claude, SESSION);
+    assert_eq!(notices.len(), 1, "repeated dangerous refusals must leave a single notice: {notices:?}");
     assert!(
-        harness.injections.host.session_notices(Source::Claude, SESSION).is_empty(),
-        "dangerous refusal must not leave a sticky session notice"
+        notices[0].starts_with("Skipped saved permission mode \"removed-mode\"") && notices[0].contains("bypassPermissions"),
+        "unexpected Claude refusal notice: {:?}",
+        notices[0]
     );
 }
 
@@ -955,4 +958,322 @@ async fn live_claude_reattached_continuation_honors_stored_safe_pick_new_and_leg
             harness.respawns()
         );
     }
+}
+
+fn mode_logging_claude() -> String {
+    format!(
+        r#"#!/bin/sh
+MODE=""
+PREV=""
+for arg in "$@"; do
+  if [ "$PREV" = "--permission-mode" ]; then MODE="$arg"; fi
+  PREV="$arg"
+done
+printf '%s\n' "$*" >> "$SPAWNS"
+printf 'token=%s\n' "${{CLAUDE_CODE_OAUTH_TOKEN:-none}}" >> "$SPAWNS"
+printf '{{"type":"system","subtype":"init","session_id":"{SESSION}","permissionMode":"%s"}}\n' "$MODE"
+while IFS= read -r line; do
+  printf 'mode=%s %s\n' "$MODE" "$line" >> "$AFTER"
+  case "$line" in
+*control_request*) : ;;
+*) printf '%s\n' '{TURN_OK}' ;;
+  esac
+done
+"#
+    )
+}
+
+fn queued_row(id: &str, text: &str, fingerprint: Fingerprint, steered: bool, inherited_permission: bool) -> Queued {
+    Queued {
+        id: id.to_owned(),
+        text: text.to_owned(),
+        images: Vec::new(),
+        files: Vec::new(),
+        fingerprint,
+        steered,
+        rotation_attempt: 0,
+        continuation: None,
+        inherited_permission,
+    }
+}
+
+/// After a server restart with a bare message and a page message
+/// (explicitly naming `bypassPermissions`) waiting, picking `plan` tightens the
+/// bare message to `plan` and still rebuilds and runs the page message in
+/// `bypassPermissions` instead of dropping it.
+#[tokio::test]
+async fn live_claude_reattached_bare_and_page_message_both_run_after_pick_change() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true)], None).await;
+    let live_bypass = Fingerprint {
+        permission: Some("bypassPermissions".into()),
+        ..bare_a.clone()
+    };
+    let body = format!(
+        "await_go; rm -f \"$GO\"; printf '%s\\n' '{TURN_OK}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "bypassPermissions"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_bypass.clone()),
+            recipe: Some(live_bypass.clone()),
+            recipe_args: vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()],
+            queued: vec![
+                queued_row("q-hold", "in flight", live_bypass.clone(), true, false),
+                queued_row("q-bare", "bare msg", bare_a.clone(), false, false),
+                queued_row("q-page", "page msg", live_bypass.clone(), false, false),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight working", || harness.state().phase == Phase::Working).await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+    stored.set(Some("plan"));
+    release_go(&harness);
+
+    until("bare and page messages both ran", || {
+        let after = harness.after();
+        after.iter().any(|l| l.contains("mode=plan ") && l.contains("bare msg"))
+            && after.iter().any(|l| l.contains("mode=bypassPermissions ") && l.contains("page msg"))
+    })
+    .await;
+}
+
+/// Three waiting page messages (explicitly naming
+/// `bypassPermissions`) survive a restart + pick change to `plan` + quota-limit
+/// account switch; the continuation tightens to `plan` and all three page
+/// messages still run in `bypassPermissions` on the new account.
+#[tokio::test]
+async fn live_claude_reattached_page_messages_survive_limit_switch_after_pick_change() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+    let live_bypass = Fingerprint {
+        permission: Some("bypassPermissions".into()),
+        ..bare_a.clone()
+    };
+    let resets = rest::now_ms() / 1000 + 7200;
+    let body = format!(
+        "await_go; rm -f \"$GO\"; \
+         printf '%s\\n' '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":{resets},\"overageStatus\":\"rejected\",\"isUsingOverage\":false}}}}'; \
+         printf '%s\\n' '{SESSION_LIMIT}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "bypassPermissions"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_bypass.clone()),
+            recipe: Some(live_bypass.clone()),
+            recipe_args: vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()],
+            queued: vec![
+                queued_row("q-hold", "hits limit", live_bypass.clone(), true, false),
+                queued_row("q-p1", "page one", live_bypass.clone(), false, false),
+                queued_row("q-p2", "page two", live_bypass.clone(), false, false),
+                queued_row("q-p3", "page three", live_bypass.clone(), false, false),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight working", || harness.state().phase == Phase::Working).await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+    stored.set(Some("plan"));
+    release_go(&harness);
+
+    until("continuation in plan and all 3 page messages in bypassPermissions", || {
+        let after = harness.after();
+        after.iter().any(|l| l.contains("mode=plan ") && l.contains("b@team"))
+            && ["page one", "page two", "page three"]
+                .iter()
+                .all(|msg| after.iter().any(|l| l.contains("mode=bypassPermissions ") && l.contains(msg)))
+    })
+    .await;
+}
+
+/// When the process has already tightened to `plan` and the
+/// server restarts while page messages (naming `bypassPermissions`) and a bare
+/// message are still queued behind it, `inherited_queue` keeps all three and
+/// each runs in its own expected mode.
+#[tokio::test]
+async fn live_claude_reattached_after_tightening_to_plan_runs_waiting_page_and_bare_messages() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true)], None).await;
+    let live_plan = Fingerprint {
+        permission: Some("plan".into()),
+        ..bare_a.clone()
+    };
+    let page_bypass = Fingerprint {
+        permission: Some("bypassPermissions".into()),
+        ..bare_a.clone()
+    };
+    let body = format!(
+        "await_go; rm -f \"$GO\"; printf '%s\\n' '{TURN_OK}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "plan"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_plan.clone()),
+            recipe: Some(live_plan.clone()),
+            recipe_args: vec!["--permission-mode".to_owned(), "plan".to_owned()],
+            queued: vec![
+                queued_row("q-hold", "already plan", live_plan.clone(), true, false),
+                queued_row("q-p1", "page bypass 1", page_bypass.clone(), false, false),
+                queued_row("q-bare", "bare tightened", bare_a.clone(), false, false),
+                queued_row("q-p2", "page bypass 2", page_bypass.clone(), false, false),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight working", || harness.state().phase == Phase::Working).await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+    stored.set(Some("plan"));
+    release_go(&harness);
+
+    until("all three waiting messages survived restart and ran in expected modes", || {
+        let after = harness.after();
+        after.iter().any(|l| l.contains("mode=bypassPermissions ") && l.contains("page bypass 1"))
+            && after.iter().any(|l| l.contains("mode=plan ") && l.contains("bare tightened"))
+            && after.iter().any(|l| l.contains("mode=bypassPermissions ") && l.contains("page bypass 2"))
+    })
+    .await;
+}
+
+/// Main pre-existing restart case: a waiting message naming a different
+/// permission mode than the running process (`acceptEdits` vs `plan`) and the
+/// message queued behind it both survive the restart and run in their modes.
+#[tokio::test]
+async fn live_claude_reattached_explicit_mode_change_and_follower_both_run() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true)], None).await;
+    let live_plan = Fingerprint {
+        permission: Some("plan".into()),
+        ..bare_a.clone()
+    };
+    let page_edits = Fingerprint {
+        permission: Some("acceptEdits".into()),
+        ..bare_a.clone()
+    };
+    let body = format!(
+        "await_go; rm -f \"$GO\"; printf '%s\\n' '{TURN_OK}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "plan"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_plan.clone()),
+            recipe: Some(live_plan.clone()),
+            recipe_args: vec!["--permission-mode".to_owned(), "plan".to_owned()],
+            queued: vec![
+                queued_row("q-hold", "in flight plan", live_plan.clone(), true, false),
+                queued_row("q-edits", "switch to acceptEdits", page_edits, false, false),
+                queued_row("q-follow", "back to plan", live_plan.clone(), false, false),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight working", || harness.state().phase == Phase::Working).await;
+    release_go(&harness);
+
+    until("both explicit-mode messages survived restart and ran", || {
+        let after = harness.after();
+        after.iter().any(|l| l.contains("mode=acceptEdits ") && l.contains("switch to acceptEdits"))
+            && after.iter().any(|l| l.contains("mode=plan ") && l.contains("back to plan"))
+    })
+    .await;
+}
+
+/// A reattached quota-hold-lift row carries `inherited_permission: true` with
+/// `continuation: None`; `inherited_queue` must preserve `inherited_permission`
+/// so a stored safe pick still tightens it.
+#[tokio::test]
+async fn live_claude_reattached_hold_lift_without_continuation_honors_stored_safe_pick() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true)], None).await;
+    let live_bypass = Fingerprint {
+        permission: Some("bypassPermissions".into()),
+        ..bare_a.clone()
+    };
+    let body = format!(
+        "await_go; rm -f \"$GO\"; printf '%s\\n' '{TURN_OK}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "bypassPermissions"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_bypass.clone()),
+            recipe: Some(live_bypass.clone()),
+            recipe_args: vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()],
+            queued: vec![
+                queued_row("q-hold", "in flight", live_bypass.clone(), true, false),
+                queued_row("q-lift", "quota lifted continue", live_bypass.clone(), false, true),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight working", || harness.state().phase == Phase::Working).await;
+    let stored = Arc::new(LiveStoredPicks::default());
+    harness.injections.host.attach_picks(stored.clone());
+    stored.set(Some("plan"));
+    release_go(&harness);
+
+    until("hold-lift row respawned into plan", || {
+        harness
+            .after()
+            .iter()
+            .any(|l| l.contains("mode=plan ") && l.contains("quota lifted continue"))
+    })
+    .await;
+    assert!(
+        harness.respawns().iter().all(|argv| !argv.contains("bypassPermissions")),
+        "hold-lift row without continuation must tighten to plan: {:?}",
+        harness.respawns()
+    );
 }

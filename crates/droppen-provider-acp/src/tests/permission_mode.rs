@@ -430,8 +430,11 @@ async fn live_acp_stale_stored_permission_refuses_turn_while_dangerous() {
         droppen_provider::PermissionPicks::stored_permission(stored.as_ref(), Source::Acp, &id).as_deref(),
         Some("removed-mode")
     );
+    let notices = runs.host.session_notices(Source::Acp, &id);
+    assert_eq!(notices.len(), 1, "repeated refusals must leave a single notice: {notices:?}");
     assert!(
-        runs.host.session_notices(Source::Acp, &id).is_empty(),
-        "refusal must not leave a sticky session notice"
+        notices[0].starts_with("Skipped saved permission mode \"removed-mode\"") && notices[0].contains("yolo"),
+        "unexpected ACP refusal notice: {:?}",
+        notices[0]
     );
 }

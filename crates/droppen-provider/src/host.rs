@@ -458,7 +458,9 @@ impl RunHost {
 
     /// Handle a stored permission pick that `provider` no longer offers on a
     /// live session: refuse (keeping the stored pick so later messages are also
-    /// refused) when `live_mode` is dangerous; otherwise clear it and proceed.
+    /// refused, and recording a deduplicated notice cleared once a supported
+    /// mode is picked) when `live_mode` is dangerous; otherwise clear it and
+    /// proceed.
     pub fn reject_or_clear_stale_live_permission(
         &self,
         source: Source,
@@ -470,6 +472,13 @@ impl RunHost {
         if let Some(running) = live_mode.filter(|mode| crate::models::is_dangerous_permission(mode)) {
             let label = self.redact(picked);
             tracing::warn!(?source, session = %id, permission = %label, running, provider, "refusing turn for stale stored permission on dangerous live process");
+            self.record_notice(
+                source,
+                id,
+                format!(
+                    "Skipped saved permission mode \"{label}\" because {provider} no longer offers it. The running session is still in dangerous mode \"{running}\", so messages without an explicit permission mode are refused until you pick a supported mode."
+                ),
+            );
             let reason = format!(
                 "{provider} is still in dangerous permission mode \"{running}\" and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
             );

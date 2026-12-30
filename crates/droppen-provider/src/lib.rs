@@ -330,22 +330,32 @@ mod tests {
             LivePermission::Stored("bypassPermissions".into())
         );
 
-        // Stale stored pick while dangerous refuses without clearing pick or recording a sticky notice.
+        // Stale stored pick while dangerous refuses without clearing pick, records
+        // a Skipped notice (cleared once a supported mode is picked), and dedups
+        // repeated refusals to a single notice.
         *picks.0.lock().unwrap() = Some("removed-mode".into());
-        let err = registry
-            .host
-            .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("yolo"))
-            .expect_err("dangerous live process must refuse stale stored pick");
-        assert!(err.contains("yolo") && err.contains("removed-mode"), "{err}");
+        for _ in 0..5 {
+            let err = registry
+                .host
+                .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("yolo"))
+                .expect_err("dangerous live process must refuse stale stored pick");
+            assert!(err.contains("yolo") && err.contains("removed-mode"), "{err}");
+        }
         assert_eq!(
             picks.0.lock().unwrap().as_deref(),
             Some("removed-mode"),
             "stored pick must remain so subsequent messages are also refused"
         );
+        let notices = registry.host.session_notices(Source::Acp, "s1");
+        assert_eq!(notices.len(), 1, "5 identical dangerous refusals must leave a single notice: {notices:?}");
         assert!(
-            registry.host.session_notices(Source::Acp, "s1").is_empty(),
-            "dangerous refusal must not record a sticky session notice"
+            notices[0].starts_with("Skipped saved permission mode \"removed-mode\"")
+                && notices[0].contains("yolo")
+                && notices[0].contains("refused"),
+            "unexpected dangerous refusal notice: {:?}",
+            notices[0]
         );
+        registry.host.clear_notices(Source::Acp, "s1");
 
         // Stale stored pick while safe clears pick, records the clear notice, and allows turn.
         registry

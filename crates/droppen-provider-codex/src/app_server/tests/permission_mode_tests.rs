@@ -442,7 +442,7 @@ async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
     )
     .await;
 
-    // Message 1: failed receipt, removed from queue, NOT paused, stored pick preserved, no sticky notice.
+    // Message 1: failed receipt, removed from queue, NOT paused, stored pick preserved, single Skipped notice.
     h.driver.submit(0, false).await.unwrap();
     h.writes_nothing().await;
     assert!(!h.driver.state.paused, "queue must not pause on stale-pick refusal");
@@ -466,12 +466,15 @@ async fn live_codex_stale_stored_permission_refuses_turn_while_dangerous() {
     assert_eq!(h.driver.state.queue.len(), 1, "failed message 2 must leave queue");
     assert!(stored.cleared().is_empty());
 
-    // Message 3: explicit safe permission runs immediately.
+    // Message 3: explicit safe permission runs immediately; refusal notice stays visible and deduped.
     let start = submit_and_ack(&mut h, "turn-3").await;
     assert_eq!(start["params"]["sandboxPolicy"]["type"], "readOnly");
+    let notices = h.providers.injections().host.session_notices(Source::Codex, "test-thread");
+    assert_eq!(notices.len(), 1, "repeated refusals must leave a single notice: {notices:?}");
     assert!(
-        h.providers.injections().host.session_notices(Source::Codex, "test-thread").is_empty(),
-        "dangerous refusal must not leave a sticky session notice"
+        notices[0].starts_with("Skipped saved permission mode \"removed-mode\"") && notices[0].contains("full-access"),
+        "unexpected Codex refusal notice: {:?}",
+        notices[0]
     );
 }
 

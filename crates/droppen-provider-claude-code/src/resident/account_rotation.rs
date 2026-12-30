@@ -479,7 +479,10 @@ impl Driver {
         match built {
             Ok(recipe) => {
                 tracing::info!(session = %self.id, account, "rebuilt a journalled message's recipe for the account the session is bound to");
-                Some(recipe)
+                Some(match next.fingerprint.permission.as_deref() {
+                    Some(mode) => super::spawn::with_permission_mode(&recipe, mode),
+                    None => recipe,
+                })
             }
             Err(error) => {
                 tracing::warn!(session = %self.id, account, %error, "cannot rebuild a journalled message for the session's account");
