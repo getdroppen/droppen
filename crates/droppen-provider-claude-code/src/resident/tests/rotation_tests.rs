@@ -756,6 +756,7 @@ fn journalled(id: &str, text: &str, fingerprint: &Fingerprint, rotation_attempt:
         steered: false,
         rotation_attempt,
         continuation,
+        inherited_permission: false,
     }
 }
 

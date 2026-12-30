@@ -146,18 +146,19 @@ impl Driver {
             u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
         );
         note.record = droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
-        // Droppen-authored continuations never carry an explicit permission so
-        // the session's latest stored pick governs the replacement process.
-        let continuation_recipe = super::spawn::without_permission_mode(&recipe);
+        // Droppen-authored continuations keep the previous process's mode in
+        // their fingerprint/recipe for `KeepLive`, while `inherited_permission`
+        // ensures stored-pick tightening evaluates them as permission-less.
         let continuation = Pending {
             id: new_uuid(),
             text,
             images: Vec::new(),
             files: Vec::new(),
-            fingerprint: continuation_recipe.fingerprint.clone(),
-            recipe: Some(continuation_recipe.clone()),
+            fingerprint: recipe.fingerprint.clone(),
+            recipe: Some(recipe.clone()),
             rotation_attempt: switches.saturating_add(1),
             continuation: Some(note),
+            inherited_permission: true,
         };
         match wait {
             Wait::Now => {
@@ -166,7 +167,7 @@ impl Driver {
                 // message the continuation stands in for, so they go behind it.
                 self.requeue_delivered();
                 let wanted = match self.resolve_turn_permission(&continuation) {
-                    Ok(resolved) => resolved.recipe.unwrap_or(continuation_recipe),
+                    Ok(resolved) => resolved.recipe.unwrap_or(recipe),
                     Err(reason) => {
                         self.fail_stale_permission(&continuation, &reason);
                         return Ok(());
@@ -266,19 +267,12 @@ impl Driver {
         self.set_hold(None);
         if hold.continue_failed {
             if let Some(live) = self.live.clone() {
-                // Clear explicit permission so `pump()` resolves the session's
-                // latest stored pick when quota recovers.
-                let fingerprint = Fingerprint {
-                    resolved: None,
-                    permission: None,
-                    ..live
-                };
-                let recipe = match self
-                    .recipe
-                    .clone()
-                    .filter(|recipe| recipe.fingerprint.account == fingerprint.account)
-                {
-                    Some(recipe) => Some(super::spawn::without_permission_mode(&recipe)),
+                // Keep `live.permission` for `KeepLive`, while
+                // `inherited_permission` makes `pump()` evaluate stored-pick
+                // tightening as permission-less when quota recovers.
+                let fingerprint = Fingerprint { resolved: None, ..live };
+                let recipe = match self.recipe.clone().filter(|recipe| recipe.fingerprint.account == fingerprint.account) {
+                    Some(recipe) => Some(recipe),
                     None => {
                         let cwd = self.journalled_cwd();
                         match fingerprint.account.as_deref() {
@@ -296,6 +290,7 @@ impl Driver {
                     recipe,
                     rotation_attempt: hold.switches,
                     continuation: None,
+                    inherited_permission: true,
                 });
             }
         }

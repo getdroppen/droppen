@@ -612,7 +612,9 @@ impl Driver {
             }
             LivePermission::KeepLive => {
                 if let Some(enqueued) = next.permission.as_deref() {
-                    if !self.host.picks.get().is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued)) {
+                    if droppen_provider::models::is_dangerous_permission(enqueued)
+                        && !self.host.picks.get().is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued))
+                    {
                         next.permission = None;
                     }
                 }

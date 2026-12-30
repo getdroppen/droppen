@@ -672,3 +672,86 @@ async fn live_agy_account_rotation_continuation_honors_stored_safe_pick() {
         Some(acct_b.id.as_str())
     );
 }
+
+/// When the user did NOT change permissions, Antigravity account-rotation
+/// continuations preserve an explicit `plan` when no session pick is stored,
+/// and preserve `turbo` when stored `turbo` is unchanged.
+#[tokio::test]
+async fn live_agy_account_rotation_preserves_unchanged_plan_and_turbo() {
+    use droppen_accounts::store::{AccountProvider, Credential};
+    use droppen_provider::{AccountChoice, SendOptions, StartAt};
+
+    for (explicit_mode, stored_pick, expect_mode, expect_turbo) in [
+        ("plan", None, "plan", false),
+        (TURBO_PERMISSION, Some(TURBO_PERMISSION), "auto", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        let work = home.path().join("work");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let log = home.path().join("agy-log.jsonl");
+
+        let (_paths, accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+        let stored = Arc::new(LiveStoredPicks::default());
+        providers.injections().host.attach_picks(stored.clone());
+        let acct_a = accounts
+            .create("Pool A", AccountProvider::Agy, Credential::NativeLogin)
+            .await
+            .expect("create A");
+        let acct_b = accounts
+            .create("Pool B", AccountProvider::Agy, Credential::NativeLogin)
+            .await
+            .expect("create B");
+        let agy_bin = super::install_driver_fake_agy(&bin, &log, Some(&acct_a.id));
+        let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+        let agy = providers.provider::<crate::Agy>().expect("agy");
+        let work_str = work.to_string_lossy().into_owned();
+
+        stored.set(stored_pick);
+        let session_id = agy
+            .run()
+            .start(
+                providers.gate(),
+                StartAt {
+                    cwd: &work_str,
+                    text: "HOLD_TURN keep my mode",
+                    options: &SendOptions {
+                        account: AccountChoice::Account(acct_a.id.clone()),
+                        permission: Some(explicit_mode.into()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .expect("start on A");
+        super::wait_for("turn 1 on A working", || prompt_entries(&log).len() == 1).await;
+
+        std::fs::write(work.join("quota_out"), "1").unwrap();
+        std::fs::write(work.join("quota_out_after_tool"), "1").unwrap();
+        std::fs::write(work.join("release_turn"), "1").unwrap();
+
+        super::wait_for("continuation ran on B", || {
+            prompt_entries(&log).len() >= 2
+                && agy.run().resident(&session_id).is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+        })
+        .await;
+
+        let entries = prompt_entries(&log);
+        assert_eq!(
+            entries[1].1, expect_mode,
+            "case ({explicit_mode}, {stored_pick:?}) mode mismatch: {:?}",
+            entries[1]
+        );
+        assert_eq!(
+            entries[1].2, expect_turbo,
+            "case ({explicit_mode}, {stored_pick:?}) turbo mismatch: {:?}",
+            entries[1]
+        );
+        assert_eq!(
+            accounts.session_account_id_for(&session_id, AccountProvider::Agy).await.as_deref(),
+            Some(acct_b.id.as_str())
+        );
+    }
+}

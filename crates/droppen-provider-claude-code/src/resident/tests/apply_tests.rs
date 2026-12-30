@@ -241,6 +241,7 @@ async fn after_a_restart_a_message_parked_for_new_settings_is_failed_and_applyin
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
     let harness = Harness::build(
         &history_with_an_orphan_task(),

@@ -252,6 +252,7 @@ pub(super) fn inherited_queue(session: &str, queued: &[Queued], live: Option<&Fi
             recipe: None,
             rotation_attempt: message.rotation_attempt,
             continuation: message.continuation.clone(),
+            inherited_permission: message.inherited_permission,
         };
         if message.steered {
             inherited.delivered_ahead.push_back(pending);

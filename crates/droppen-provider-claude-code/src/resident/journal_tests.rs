@@ -64,6 +64,7 @@ fn a_run_is_recorded_until_it_finishes_and_no_longer() {
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     }];
     file.mark_progress("run-1", Some(4096), &waiting);
     let runs = claude_runs(&file);
@@ -265,18 +266,24 @@ fn a_queued_chats_attachments_survive_the_journal_and_adoption() {
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
     let row = serde_json::to_value(&queued).expect("encode");
     assert_eq!(row["images"], serde_json::json!([image]));
     assert_eq!(row["files"], serde_json::json!([file]));
+    assert!(row.get("inherited_permission").is_none(), "false omitted from journal JSON");
     let read: Queued = serde_json::from_value(row).expect("decode");
     let inherited = inherited_queue("s", &[read], Some(&Fingerprint::default()));
     assert_eq!(inherited.queue.len(), 1);
     assert_eq!(inherited.queue[0].images, [image]);
     assert_eq!(inherited.queue[0].files, [file]);
+    assert!(!inherited.queue[0].inherited_permission);
 
     let old: Queued = serde_json::from_str(r#"{"id":"q","text":"hi"}"#).expect("an old row");
-    assert!(old.images.is_empty() && old.files.is_empty());
+    assert!(old.images.is_empty() && old.files.is_empty() && !old.inherited_permission);
+    let cont_row = serde_json::to_value(&Queued { inherited_permission: true, ..old.clone() }).expect("encode");
+    let cont_back: Queued = serde_json::from_value(cont_row).expect("decode");
+    assert!(cont_back.inherited_permission);
     let rewritten = serde_json::to_value(&old).expect("encode");
     assert!(rewritten.get("images").is_none() && rewritten.get("files").is_none());
 }

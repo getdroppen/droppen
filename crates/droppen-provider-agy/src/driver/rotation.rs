@@ -217,9 +217,10 @@ impl Driver {
                 files: Vec::new(),
                 model: failed_msg.and_then(|m| m.model.clone()),
                 effort: failed_msg.and_then(|m| m.effort.clone()),
-                // Droppen-authored continuations never carry an explicit
-                // permission so the session's latest stored pick governs them.
-                permission: None,
+                // Preserve the interrupted turn's mode for `KeepLive` (e.g.
+                // explicit `plan` with no stored pick), while marking
+                // `explicit_permission: false` so a stored pick governs it.
+                permission: failed_msg.and_then(|m| m.permission.clone()),
                 explicit_permission: false,
                 account: Some(plan.to.id.clone()),
                 pinned_account: false,

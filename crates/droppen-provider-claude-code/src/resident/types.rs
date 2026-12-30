@@ -370,6 +370,11 @@ pub(super) struct Pending {
     /// they did not all finish. Journalled with the message. See
     /// [`Continuation`].
     pub(super) continuation: Option<Continuation>,
+    /// True for Droppen-authored continuations whose `fingerprint.permission`
+    /// and `recipe` inherit the previous process's mode rather than carrying an
+    /// explicit sender permission, so stored-pick tightening evaluates them as
+    /// permission-less while `KeepLive` preserves the inherited mode.
+    pub(super) inherited_permission: bool,
 }
 
 /// What a continuation remembers about the switch that queued it.
@@ -412,6 +417,7 @@ impl Pending {
             recipe: Some(recipe),
             rotation_attempt: 0,
             continuation: None,
+            inherited_permission: false,
         }
     }
 
@@ -429,6 +435,7 @@ impl Pending {
             steered,
             rotation_attempt: self.rotation_attempt,
             continuation: self.continuation.clone(),
+            inherited_permission: self.inherited_permission,
         }
     }
 

@@ -205,13 +205,20 @@ impl Driver {
         } else {
             droppen_provider::LivePermissionPolicy::TightenDangerous
         };
+        let explicit = (!pending.inherited_permission)
+            .then_some(pending.fingerprint.permission.as_deref())
+            .flatten();
         if let droppen_provider::LivePermission::Stored(mode) =
-            self.runs.host.live_permission(Source::Claude, &self.id, pending.fingerprint.permission.as_deref(), live_mode.as_deref(), policy)
+            self.runs.host.live_permission(Source::Claude, &self.id, explicit, live_mode.as_deref(), policy)
         {
             if !crate::models::is_known_live_claude_permission(&mode) {
                 self.runs.host.reject_or_clear_stale_live_permission(Source::Claude, &self.id, "Claude Code", &mode, live_mode.as_deref())?;
+                let mut fingerprint = pending.fingerprint.clone();
+                if pending.inherited_permission {
+                    fingerprint.permission = None;
+                }
                 return Ok(ResolvedTurn {
-                    fingerprint: pending.fingerprint.clone(),
+                    fingerprint,
                     recipe: pending.recipe.clone(),
                     tighten_unknown: false,
                 });
@@ -225,8 +232,12 @@ impl Driver {
                 tighten_unknown: live_mode.is_none(),
             });
         }
+        let mut fingerprint = pending.fingerprint.clone();
+        if pending.inherited_permission {
+            fingerprint.permission = None;
+        }
         Ok(ResolvedTurn {
-            fingerprint: pending.fingerprint.clone(),
+            fingerprint,
             recipe: pending.recipe.clone(),
             tighten_unknown: false,
         })

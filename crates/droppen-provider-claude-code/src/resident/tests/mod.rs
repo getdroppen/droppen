@@ -442,6 +442,7 @@ fn an_attach_leaves_a_steered_message_with_the_process_that_already_has_it() {
         steered,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
 
     let inherited = inherited_queue(SESSION, &[queued("q-1", "urgent", true), queued("", "waiting", false)], Some(&live));
@@ -472,6 +473,7 @@ fn an_attach_leaves_a_steered_message_with_the_process_that_already_has_it() {
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
     let inherited = inherited_queue(
         SESSION,

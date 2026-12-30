@@ -424,7 +424,22 @@ async fn live_claude_account_switch_and_hold_lift_continuations_honor_stored_saf
             ..bare.clone()
         };
         let resets = rest::now_ms() / 1000 + 7200;
-        let harness = Harness::rotating(home, &refused_once("five_hour", resets, SESSION_LIMIT, ""), live.clone()).await;
+        let harness = Harness::build_in(
+            home,
+            &preamble(),
+            &refused_once("five_hour", resets, SESSION_LIMIT, ""),
+            Duration::from_secs(3600),
+            Duration::from_secs(3600),
+            Duration::from_millis(120),
+            NEVER_SETTLES,
+            Adoption {
+                live: Some(live.clone()),
+                recipe: Some(live.clone()),
+                recipe_args: vec!["--permission-mode".to_owned(), "bypassPermissions".to_owned()],
+                ..Adoption::default()
+            },
+        )
+        .await;
         harness.plan_claude(&rotated_claude(TURN_OK));
         let stored = Arc::new(LiveStoredPicks::default());
         harness.injections.host.attach_picks(stored.clone());
@@ -504,6 +519,132 @@ async fn live_claude_account_switch_and_hold_lift_continuations_honor_stored_saf
             harness.seen().len() == 1,
             "hold-lift continuation must NOT run on the old bypassPermissions process: {:?}",
             harness.seen()
+        );
+    }
+}
+
+/// When the user did NOT change permissions, Claude account-switch
+/// continuations preserve the original `--permission-mode` across
+/// `bypassPermissions`, `plan`, `acceptEdits`, and an explicit `plan` with no
+/// stored pick (matching `main`).
+#[tokio::test]
+async fn live_claude_account_switch_preserves_unchanged_permission_mode() {
+    let cases = [
+        ("bypassPermissions", Some("bypassPermissions")),
+        ("plan", Some("plan")),
+        ("acceptEdits", Some("acceptEdits")),
+        ("plan", None),
+    ];
+    for (mode, stored_pick) in cases {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (_, bare) = accounts_in(home.path(), &[("a@work", true), ("b@team", true)], None).await;
+        let live = Fingerprint {
+            permission: Some(mode.into()),
+            ..bare.clone()
+        };
+        let resets = rest::now_ms() / 1000 + 7200;
+        let harness = Harness::build_in(
+            home,
+            &preamble(),
+            &refused_once("five_hour", resets, SESSION_LIMIT, ""),
+            Duration::from_secs(3600),
+            Duration::from_secs(3600),
+            Duration::from_millis(120),
+            NEVER_SETTLES,
+            Adoption {
+                live: Some(live.clone()),
+                recipe: Some(live.clone()),
+                recipe_args: vec!["--permission-mode".to_owned(), mode.to_owned()],
+                ..Adoption::default()
+            },
+        )
+        .await;
+        harness.plan_claude(&rotated_claude(TURN_OK));
+        let stored = Arc::new(LiveStoredPicks::default());
+        harness.injections.host.attach_picks(stored.clone());
+        stored.set(stored_pick);
+
+        until("init idle", || harness.state().phase == Phase::Idle).await;
+        let recipe = crate::resident::spawn::with_permission_mode(&harness.recipe(bare.clone()), mode);
+        harness.send_with("work on A", recipe);
+        until("turn working", || harness.state().phase == Phase::Working).await;
+        harness.release();
+
+        until("continuation ran on b@team", || {
+            harness.after().len() == 1 && harness.state().phase == Phase::Idle
+        })
+        .await;
+        let respawns = harness.respawns();
+        assert_eq!(respawns.len(), 1, "case ({mode}, {stored_pick:?}): {respawns:?}");
+        let expected_flag = format!("--permission-mode {mode}");
+        assert!(
+            respawns[0].contains(&expected_flag),
+            "case ({mode}, {stored_pick:?}) must preserve {expected_flag}: {}",
+            respawns[0]
+        );
+        assert_eq!(
+            harness.recorded_fingerprint().and_then(|fp| fp.permission).as_deref(),
+            Some(mode),
+            "case ({mode}, {stored_pick:?}) recorded fingerprint permission"
+        );
+    }
+}
+
+/// When the user did NOT change permissions, Claude quota hold-lift
+/// continuations preserve the original permission mode across
+/// `bypassPermissions`, `plan`, `acceptEdits`, and an explicit `plan` with no
+/// stored pick (matching `main`, with no unintended restart or mode loss).
+#[tokio::test]
+async fn live_claude_hold_lift_preserves_unchanged_permission_mode() {
+    let cases = [
+        ("bypassPermissions", Some("bypassPermissions")),
+        ("plan", Some("plan")),
+        ("acceptEdits", Some("acceptEdits")),
+        ("plan", None),
+    ];
+    for (mode, stored_pick) in cases {
+        let home = tempfile::tempdir().expect("tempdir");
+        let (_, bare) = accounts_in(home.path(), &[("a@work", true), ("relay", false)], None).await;
+        let live = Fingerprint {
+            permission: Some(mode.into()),
+            ..bare.clone()
+        };
+        let resets = rest::now_ms() / 1000 + 2;
+        let result = format!(
+            r#"{{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|{resets}","api_error_status":429}}"#
+        );
+        let harness = Harness::rotating_with(
+            home,
+            &refused_once("five_hour", resets, &result, ""),
+            live.clone(),
+            Duration::from_millis(50),
+            Vec::new(),
+            None,
+        )
+        .await;
+        let stored = Arc::new(LiveStoredPicks::default());
+        harness.injections.host.attach_picks(stored.clone());
+        stored.set(stored_pick);
+
+        until("init idle", || harness.state().phase == Phase::Idle).await;
+        harness.send_with("first on A", harness.recipe(live.clone()));
+        until("turn working", || harness.state().phase == Phase::Working).await;
+        harness.release();
+        until("held on quota", || harness.rotations().len() == 1).await;
+
+        until("hold-lift continuation ran on original process", || harness.seen().len() == 2).await;
+        harness.release();
+        until("continuation finished", || harness.state().phase == Phase::Idle).await;
+
+        assert!(
+            harness.spawns().is_empty(),
+            "case ({mode}, {stored_pick:?}) must stay on original process without respawn: {:?}",
+            harness.spawns()
+        );
+        assert_eq!(
+            harness.recorded_fingerprint().and_then(|fp| fp.permission).as_deref(),
+            Some(mode),
+            "case ({mode}, {stored_pick:?}) must keep permission mode {mode}"
         );
     }
 }
