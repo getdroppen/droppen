@@ -35,7 +35,7 @@ use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
 use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
-use droppen_acp::store::{archive_file, unarchive_file};
+use droppen_acp::store::{archive_file, is_same_hard_linked_file, unarchive_file};
 use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
@@ -941,6 +941,21 @@ impl Run for Agy {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
+            match tokio::fs::try_exists(&dst).await {
+                Ok(true) if !is_same_hard_linked_file(&src, &dst).await => {
+                    return Err("Antigravity session is already active".to_string());
+                }
+                Ok(_) => {}
+                Err(e) => return Err(format!("cannot restore Antigravity session: {e}")),
+            }
+            // Clear any dangerous permission from the archived transcript and
+            // stored picks before moving the file back to active so restored
+            // sessions start from a safe mode without affecting refused
+            // unarchives or picks made immediately after unarchive.
+            Transcript::clear_dangerous_permission(&src).await;
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.clear_permission(Source::Agy, id);
+            }
             unarchive_file(&src, &dst).await.map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     "Antigravity session is already active".to_string()

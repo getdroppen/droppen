@@ -769,6 +769,11 @@ impl ProviderRegistry {
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing
     /// knows how to restore it.
+    ///
+    /// Each provider clears any dangerous stored permission pick after
+    /// confirming the session is archived and before restoring it, so a
+    /// refused unarchive never drops an active session's picks while a fresh
+    /// pick made after unarchive is kept.
     pub async fn unarchive(&self, source: Source, id: &str) -> Result<(), String> {
         match self.run(source) {
             Some(run) => run.unarchive(&self.gate, id).await,

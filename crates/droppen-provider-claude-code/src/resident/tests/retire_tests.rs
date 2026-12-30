@@ -522,6 +522,82 @@ async fn archive_retires_idle_resident_immediately_and_rejects_busy() {
 }
 
 #[tokio::test]
+async fn unarchive_claude_clears_dangerous_pick_before_restoring_and_preserves_on_refusal() {
+    struct ClaudePicks {
+        paths: Arc<droppen_instance::paths::Paths>,
+        permission: std::sync::Mutex<Option<String>>,
+        cleared_while_archived: std::sync::atomic::AtomicBool,
+    }
+    impl droppen_provider::PermissionPicks for ClaudePicks {
+        fn fell_back(&self, _source: Source, _id: &str, permission: &str) {
+            *self.permission.lock().unwrap() = Some(permission.to_string());
+        }
+        fn clear_permission(&self, _source: Source, id: &str) {
+            assert!(
+                crate::sessions::claude::archive::is_claude_archived(&self.paths, id),
+                "clear_permission must run BEFORE unarchive removes the Claude archive marker"
+            );
+            self.cleared_while_archived
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut held = self.permission.lock().unwrap();
+            if held.as_deref().is_some_and(droppen_provider::models::is_dangerous_permission) {
+                *held = None;
+            }
+        }
+    }
+
+    let harness = Harness::build(
+        &preamble(),
+        instant_reply_and_track_eof(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_secs(3600)),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    let picks = Arc::new(ClaudePicks {
+        paths: harness.registry.host.paths.clone(),
+        permission: std::sync::Mutex::new(Some("bypassPermissions".into())),
+        cleared_while_archived: std::sync::atomic::AtomicBool::new(false),
+    });
+    harness.registry.host.attach_picks(picks.clone());
+
+    // 1. Refused unarchive on active session never clears bypassPermissions.
+    harness
+        .providers
+        .unarchive(Source::Claude, SESSION)
+        .await
+        .expect_err("active session unarchive must fail");
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), Some("bypassPermissions"));
+    assert!(!picks.cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 2. Archive, seed a clashed dangerous pick, then run two concurrent unarchives.
+    harness.providers.archive(Source::Claude, SESSION).await.expect("archive");
+    *picks.permission.lock().unwrap() = Some("bypassPermissions".into());
+    let (r1, r2) = tokio::join!(
+        harness.providers.unarchive(Source::Claude, SESSION),
+        harness.providers.unarchive(Source::Claude, SESSION),
+    );
+    assert_ne!(r1.is_ok(), r2.is_ok(), "exactly one concurrent unarchive must succeed: r1={r1:?} r2={r2:?}");
+    assert!(picks.cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), None);
+
+    // 3. Re-pick bypassPermissions immediately after unarchive; a late duplicate
+    //    unarchive fails and leaves the new pick intact.
+    *picks.permission.lock().unwrap() = Some("bypassPermissions".into());
+    harness
+        .providers
+        .unarchive(Source::Claude, SESSION)
+        .await
+        .expect_err("late duplicate unarchive must fail");
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), Some("bypassPermissions"));
+}
+
+#[tokio::test]
 async fn adopted_archived_idle_retires_while_scheduled_stays_and_stale_retires() {
     // 1. Adopted archived idle resident retires immediately even when resident_idle is None.
     let idle_history = format!(
