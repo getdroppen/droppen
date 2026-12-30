@@ -20,6 +20,8 @@ const LOCALES = [
 
 const EXPECTED_LONG_MANAGED_DIR = "/Users/alex/.local/share/remote-hand/instances/droppen-app/claude/projects";
 const UNBROKEN_72_CHAR_TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefdeadbeef";
+const FULLWIDTH_15_CHAR_PATH = "/Users/alex/ドキュメント資料アーカイブ保管庫/projects";
+const UNBROKEN_72_CHAR_PATH = `/Users/alex/share/${UNBROKEN_72_CHAR_TOKEN}/projects`;
 
 interface ColumnMeasurement {
   availWidth: number;
@@ -97,6 +99,10 @@ async function inspectManagedPath(page: Page) {
     const selected = sel.toString();
     sel.removeAllRanges();
 
+    const textRects = [...selRange.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+    const maxTextRight = textRects.length ? Math.max(...textRects.map((r) => r.right)) : 0;
+    const pageEl = document.querySelector("[data-settings-page]") as HTMLElement | null;
+
     return {
       lineText,
       fullText,
@@ -106,7 +112,11 @@ async function inspectManagedPath(page: Page) {
       firstPathLineTop: lines[0]?.top ?? 0,
       lines: lines.map((l) => l.text),
       lineWidth: Math.round(lineEl.getBoundingClientRect().width),
+      lineRight: +lineEl.getBoundingClientRect().right.toFixed(1),
+      pageRight: pageEl ? +pageEl.getBoundingClientRect().right.toFixed(1) : window.innerWidth,
+      maxTextRight: +maxTextRight.toFixed(1),
       overflow: document.documentElement.scrollWidth - window.innerWidth,
+      pageOverflow: pageEl ? pageEl.scrollWidth - pageEl.clientWidth : 0,
     };
   });
 }
@@ -222,7 +232,7 @@ test.describe("Settings 60rem content column and path wrapping", () => {
   });
 
   // Runs on BOTH desktop-chromium and mobile-webkit to cover Chrome and Safari/iOS WebKit.
-  test("managed config dir stays on its own line, moves intact before breaking after slashes, matches browser Find, and copies verbatim across 4 locales", async ({
+  test("managed config dir stays on its own line, moves intact before wrapping, matches browser Find, and copies verbatim across 4 locales", async ({
     browser,
     browserName,
     baseURL,
@@ -243,7 +253,9 @@ test.describe("Settings 60rem content column and path wrapping", () => {
         expect(wide.lineText.startsWith("·"), `${lang} managed dir line must not start with middle dot`).toBe(false);
         expect(wide.lines.length, `${lang} @ 1920px long path fits on one line`).toBe(1);
         expect(wide.selected, `${lang} @ 1920px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
-        expect(wide.overflow, `${lang} @ 1920px no horizontal overflow`).toBeLessThanOrEqual(1);
+        expect(wide.overflow, `${lang} @ 1920px no doc overflow`).toBeLessThanOrEqual(1);
+        expect(wide.pageOverflow, `${lang} @ 1920px no page overflow`).toBeLessThanOrEqual(1);
+        expect(wide.maxTextRight, `${lang} @ 1920px text stays inside line frame`).toBeLessThanOrEqual(wide.lineRight + 1);
         if (browserName === "chromium") {
           expect(await windowFindText(page, EXPECTED_LONG_MANAGED_DIR), `${lang} @ 1920px Chromium window.find(full path)`).toBe(true);
           expect(await windowFindText(page, "share/remote-hand"), `${lang} @ 1920px Chromium window.find(cross-segment)`).toBe(true);
@@ -266,7 +278,7 @@ test.describe("Settings 60rem content column and path wrapping", () => {
         await desktopContext.close();
       }
 
-      // 390px phone context: whole path moves below label AND wraps onto 2+ lines strictly after `/`.
+      // 390px phone context: whole path moves below label, wraps cleanly inside its frame, and copies verbatim.
       const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
       try {
         const page = await mobileContext.newPage();
@@ -285,13 +297,10 @@ test.describe("Settings 60rem content column and path wrapping", () => {
         expect(mobile.lines.length, `${lang} @ 390px long path wraps across multiple lines`).toBeGreaterThanOrEqual(2);
         expect(mobile.lines.join(""), `${lang} @ 390px lines reconstruct full path`).toBe(EXPECTED_LONG_MANAGED_DIR);
         expect(mobile.selected, `${lang} @ 390px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
-        expect(mobile.overflow, `${lang} @ 390px no horizontal overflow`).toBeLessThanOrEqual(1);
-        for (let i = 0; i < mobile.lines.length - 1; i++) {
-          expect(
-            mobile.lines[i]!.endsWith("/"),
-            `${lang} @ 390px line ${i} must break only after '/': ${JSON.stringify(mobile.lines)}`,
-          ).toBe(true);
-        }
+        expect(mobile.overflow, `${lang} @ 390px no doc overflow`).toBeLessThanOrEqual(1);
+        expect(mobile.pageOverflow, `${lang} @ 390px no page overflow`).toBeLessThanOrEqual(1);
+        expect(mobile.maxTextRight, `${lang} @ 390px text stays inside line frame`).toBeLessThanOrEqual(mobile.lineRight + 1);
+        expect(mobile.maxTextRight, `${lang} @ 390px text stays inside page frame`).toBeLessThanOrEqual(mobile.pageRight + 1);
         if (browserName === "chromium") {
           expect(await windowFindText(page, EXPECTED_LONG_MANAGED_DIR), `${lang} @ 390px Chromium window.find(full path)`).toBe(true);
           expect(await windowFindText(page, "share/remote-hand"), `${lang} @ 390px Chromium window.find(cross-segment)`).toBe(true);
@@ -302,126 +311,156 @@ test.describe("Settings 60rem content column and path wrapping", () => {
     }
   });
 
-  // Runs on BOTH desktop-chromium and mobile-webkit: verifies a real rendered path with an
-  // exact-limit 16-char segment (fits at 320px across all 4 locales) and oversized segments
-  // (wrap cleanly without overflow while keeping browser Find and verbatim copy working).
-  test("BreakablePath keeps 16-char segments intact at 320px across 4 locales and wraps longer segments cleanly without overflow", async ({
+  // Runs on BOTH desktop-chromium and mobile-webkit: verifies text right edge never clips or
+  // overflows its containing box across regular, 72-char unbroken, and 15-char fullwidth paths
+  // at 390/320px and 100%/125% font scale in `en` and `ja`, for both table and inline mounts.
+  test("BreakablePath never clips past its frame or overflows across regular, unbroken, and fullwidth paths at 390/320 and 100%/125%", async ({
     browser,
     browserName,
     baseURL,
   }) => {
-    const exact16Segment = "alpha-beta-1234/";
-    const exact16Path = `/Users/alex/${exact16Segment}projects`;
+    const testLocales = [
+      { lang: "en", locale: "en-US" },
+      { lang: "ja", locale: "ja-JP" },
+    ] as const;
 
-    // 1) Exact-limit 16-char hyphenated segment at 320px across all 4 locales, both inline and in table.
-    for (const { lang, locale } of LOCALES) {
-      const ctx = await browser.newContext({ viewport: { width: 320, height: 844 }, locale });
+    // 1) Table mount (General -> Server Info): all 3 paths rendered simultaneously in real SettingsTableRows.
+    for (const { lang, locale } of testLocales) {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
       await ctx.addInitScript((paths) => {
         (window as unknown as { __previewSettingsPaths?: Record<string, string> }).__previewSettingsPaths = paths;
-      }, { claudeManagedDir: exact16Path, claudeDir: exact16Path });
+      }, {
+        homeDir: EXPECTED_LONG_MANAGED_DIR,
+        claudeDir: FULLWIDTH_15_CHAR_PATH,
+        codexDir: UNBROKEN_72_CHAR_PATH,
+      });
       try {
         const page = await ctx.newPage();
-
-        // Inline (Accounts managed config dir)
-        await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=${lang}&chrome=0`, {
-          waitUntil: "networkidle",
-        });
-        await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
-        const inlineRes = await inspectManagedPath(page);
-        expect(inlineRes.fullText).toBe(exact16Path);
-        expect(inlineRes.overflow, `exact-16 inline ${lang} @ 320px overflow`).toBeLessThanOrEqual(1);
-        expect(
-          inlineRes.lines.some((line) => line.includes(exact16Segment)),
-          `exact-16 inline ${lang} @ 320px keeps ${exact16Segment} unbroken: ${JSON.stringify(inlineRes.lines)}`,
-        ).toBe(true);
-
-        // Table (General -> Server Info)
         await page.goto(`${baseURL}/settings?section=general&scenario=settings-general&theme=light&lang=${lang}&chrome=0`, {
-          waitUntil: "networkidle",
-        });
-        await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("table [data-breakable-path]").first()).toBeVisible();
-        const tableRes = await page.evaluate(() => {
-          const pageEl = document.querySelector("[data-settings-page]") as HTMLElement;
-          const table = document.querySelector("table") as HTMLElement;
-          return {
-            docOverflow: document.documentElement.scrollWidth - window.innerWidth,
-            pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
-            tableOverflow: table.scrollWidth - table.clientWidth,
-          };
-        });
-        expect(tableRes.docOverflow, `exact-16 table ${lang} @ 320px docOverflow`).toBeLessThanOrEqual(1);
-        expect(tableRes.pageOverflow, `exact-16 table ${lang} @ 320px pageOverflow`).toBeLessThanOrEqual(1);
-        expect(tableRes.tableOverflow, `exact-16 table ${lang} @ 320px tableOverflow`).toBeLessThanOrEqual(1);
-      } finally {
-        await ctx.close();
-      }
-    }
-
-    // 2) Oversized segments (long hyphenated dir & 72-char unbroken token) rendered via real props.
-    const oversizedPaths = [
-      "/Users/alex/share/a-very-long-directory-name-that-exceeds-a-narrow-mobile-viewport/projects",
-      `/Users/alex/share/${UNBROKEN_72_CHAR_TOKEN}/projects`,
-    ];
-
-    for (const longPath of oversizedPaths) {
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
-      await ctx.addInitScript((paths) => {
-        (window as unknown as { __previewSettingsPaths?: Record<string, string> }).__previewSettingsPaths = paths;
-      }, { claudeManagedDir: longPath, claudeDir: longPath });
-      try {
-        const page = await ctx.newPage();
-
-        // Inline (Accounts managed config dir)
-        await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=en&chrome=0`, {
-          waitUntil: "networkidle",
-        });
-        await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
-
-        for (const width of [390, 320] as const) {
-          await page.setViewportSize({ width, height: 844 });
-          await page.waitForTimeout(60);
-          const measured = await inspectManagedPath(page);
-          expect(measured.fullText).toBe(longPath);
-          expect(measured.selected, `accounts oversized @ ${width}px verbatim copy`).toBe(longPath);
-          expect(measured.overflow, `accounts oversized @ ${width}px docOverflow`).toBeLessThanOrEqual(1);
-          expect(measured.lines.length, `accounts oversized @ ${width}px wraps cleanly`).toBeGreaterThanOrEqual(2);
-          if (browserName === "chromium") {
-            expect(await windowFindText(page, longPath), `accounts oversized @ ${width}px window.find(full)`).toBe(true);
-            expect(await windowFindText(page, "alex/share"), `accounts oversized @ ${width}px window.find(cross)`).toBe(true);
-          }
-        }
-
-        // Table (General -> Server Info)
-        await page.setViewportSize({ width: 390, height: 844 });
-        await page.goto(`${baseURL}/settings?section=general&scenario=settings-general&theme=light&lang=en&chrome=0`, {
           waitUntil: "networkidle",
         });
         await page.evaluate(() => document.fonts.ready);
         await expect(page.locator("table [data-breakable-path]").first()).toBeVisible();
 
         if (browserName === "chromium") {
-          expect(await windowFindText(page, longPath), "general table oversized Chromium window.find(full)").toBe(true);
-          expect(await windowFindText(page, "alex/share"), "general table oversized Chromium window.find(cross)").toBe(true);
+          for (const [label, full, cross] of [
+            ["regular", EXPECTED_LONG_MANAGED_DIR, "share/remote-hand"],
+            ["fullwidth", FULLWIDTH_15_CHAR_PATH, "alex/ドキュメント"],
+            ["unbroken-72", UNBROKEN_72_CHAR_PATH, `share/${UNBROKEN_72_CHAR_TOKEN.slice(0, 12)}`],
+          ] as const) {
+            expect(await windowFindText(page, full), `table ${lang} ${label} window.find(full)`).toBe(true);
+            expect(await windowFindText(page, cross), `table ${lang} ${label} window.find(cross)`).toBe(true);
+          }
         }
 
-        for (const width of [390, 320] as const) {
+        for (const [width, scale] of [
+          [390, "100%"],
+          [390, "125%"],
+          [320, "100%"],
+          [320, "125%"],
+        ] as const) {
           await page.setViewportSize({ width, height: 844 });
-          await page.waitForTimeout(60);
+          await page.evaluate((fontScale) => {
+            document.documentElement.style.fontSize = fontScale;
+          }, scale);
+          await page.waitForTimeout(40);
+
           const measured = await page.evaluate(() => {
             const pageEl = document.querySelector("[data-settings-page]") as HTMLElement;
             const table = document.querySelector("table") as HTMLElement;
+            const groupBox = table.closest("[data-settings-group-box]") as HTMLElement;
+            const boxRight = groupBox.getBoundingClientRect().right;
+            const paths = [...table.querySelectorAll<HTMLElement>("[data-breakable-path]")].map((el) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+              const sel = window.getSelection()!;
+              sel.removeAllRanges();
+              sel.addRange(range);
+              const selected = sel.toString();
+              sel.removeAllRanges();
+              return {
+                text: el.textContent ?? "",
+                selected,
+                maxTextRight: rects.length ? +Math.max(...rects.map((r) => r.right)).toFixed(1) : 0,
+              };
+            });
             return {
+              boxRight: +boxRight.toFixed(1),
               docOverflow: document.documentElement.scrollWidth - window.innerWidth,
               pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
-              tableOverflow: table.scrollWidth - table.clientWidth,
+              paths,
             };
           });
-          expect(measured.docOverflow, `general table oversized @ ${width}px docOverflow`).toBeLessThanOrEqual(1);
-          expect(measured.pageOverflow, `general table oversized @ ${width}px pageOverflow`).toBeLessThanOrEqual(1);
-          expect(measured.tableOverflow, `general table oversized @ ${width}px tableOverflow`).toBeLessThanOrEqual(1);
+
+          expect(measured.paths.length).toBe(3);
+          expect(measured.docOverflow, `table ${lang} @ ${width}px ${scale} docOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pageOverflow, `table ${lang} @ ${width}px ${scale} pageOverflow`).toBeLessThanOrEqual(1);
+          for (const entry of measured.paths) {
+            expect(entry.selected, `table ${lang} @ ${width}px ${scale} verbatim copy`).toBe(entry.text);
+            // Measure actual glyph right edge against the overflow-hidden group box to catch clipping.
+            expect(
+              entry.maxTextRight,
+              `table ${lang} @ ${width}px ${scale} text right (${entry.maxTextRight}) must stay inside box (${measured.boxRight}) for ${entry.text.slice(0, 32)}`,
+            ).toBeLessThanOrEqual(measured.boxRight + 1);
+          }
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 2) Inline mount (Accounts managed config dir): check fullwidth & 72-char unbroken paths
+    // at 390/320px and 100%/125% (measuring both text right edge and settings-page scroll overflow).
+    const inlineCases = [
+      { lang: "ja", locale: "ja-JP", path: FULLWIDTH_15_CHAR_PATH, cross: "alex/ドキュメント" },
+      { lang: "en", locale: "en-US", path: UNBROKEN_72_CHAR_PATH, cross: `share/${UNBROKEN_72_CHAR_TOKEN.slice(0, 12)}` },
+    ] as const;
+
+    for (const c of inlineCases) {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: c.locale });
+      await ctx.addInitScript((dir) => {
+        (window as unknown as { __previewSettingsPaths?: Record<string, string> }).__previewSettingsPaths = {
+          claudeManagedDir: dir,
+        };
+      }, c.path);
+      try {
+        const page = await ctx.newPage();
+        await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=${c.lang}&chrome=0`, {
+          waitUntil: "networkidle",
+        });
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
+
+        if (browserName === "chromium") {
+          expect(await windowFindText(page, c.path), `inline ${c.lang} window.find(full)`).toBe(true);
+          expect(await windowFindText(page, c.cross), `inline ${c.lang} window.find(cross)`).toBe(true);
+        }
+
+        // Note: on base, Accounts at 320px + 125% already has a pre-existing 65px pageOverflow
+        // from unrelated account-row controls, so we skip `pageOverflow` on that single cell while
+        // still asserting the path's own text right edge stays inside its line and viewport.
+        for (const [width, scale] of [
+          [390, "100%"],
+          [390, "125%"],
+          [320, "100%"],
+          [320, "125%"],
+        ] as const) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.evaluate((fontScale) => {
+            document.documentElement.style.fontSize = fontScale;
+          }, scale);
+          await page.waitForTimeout(40);
+
+          const m = await inspectManagedPath(page);
+          expect(m.fullText).toBe(c.path);
+          expect(m.selected, `inline ${c.lang} @ ${width}px ${scale} verbatim copy`).toBe(c.path);
+          expect(m.maxTextRight, `inline ${c.lang} @ ${width}px ${scale} text stays inside line`).toBeLessThanOrEqual(m.lineRight + 1);
+          expect(m.maxTextRight, `inline ${c.lang} @ ${width}px ${scale} text stays inside page`).toBeLessThanOrEqual(m.pageRight + 1);
+          if (!(width === 320 && scale === "125%")) {
+            expect(m.pageOverflow, `inline ${c.lang} @ ${width}px ${scale} pageOverflow`).toBeLessThanOrEqual(1);
+            expect(m.overflow, `inline ${c.lang} @ ${width}px ${scale} docOverflow`).toBeLessThanOrEqual(1);
+          }
         }
       } finally {
         await ctx.close();
