@@ -784,6 +784,12 @@ impl Run for ClaudeCode {
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let _permit = gate.permit().await;
+            if !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, id) {
+                return Err("Claude session is not archived".to_string());
+            }
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.clear_permission(Source::Claude, id);
+            }
             let restored = crate::sessions::claude::archive::unarchive_claude_session(&self.runs.host.paths, id)
                 .await
                 .map_err(|_| "unarchive failed".to_string())?;

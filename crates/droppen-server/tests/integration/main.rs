@@ -17,6 +17,7 @@ mod agents_approvals;
 mod agents_status;
 mod agy_mcp;
 mod apps;
+mod archived_permission_picks;
 mod attention;
 mod auth;
 mod chats;

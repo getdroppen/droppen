@@ -1916,3 +1916,120 @@ async fn starting_drop_recovers_poisoned_codex_servers_lock() {
     assert!(delivery_with_prev.taken().await.is_err());
     assert!(delivery_empty.taken().await.is_err());
 }
+
+#[tokio::test]
+async fn unarchive_codex_clears_pick_before_unarchiving_and_preserves_on_refusal() {
+    struct CodexPicks {
+        active_file: PathBuf,
+        archived_file: PathBuf,
+        permission: Mutex<Option<String>>,
+        cleared_while_archived: std::sync::atomic::AtomicBool,
+    }
+    impl droppen_provider::PermissionPicks for CodexPicks {
+        fn fell_back(&self, _source: Source, _id: &str, permission: &str) {
+            *self.permission.lock().unwrap() = Some(permission.to_string());
+        }
+        fn clear_permission(&self, _source: Source, _id: &str) {
+            assert!(
+                self.archived_file.exists() && !self.active_file.exists(),
+                "clear_permission must run BEFORE codex unarchive restores the rollout"
+            );
+            self.cleared_while_archived
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut held = self.permission.lock().unwrap();
+            if held.as_deref().is_some_and(droppen_provider::models::is_dangerous_permission) {
+                *held = None;
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _path_guard = droppen_base::process_env::ChildPathGuard::take();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("bin dir");
+    let codex_bin = bin.join("codex");
+    std::fs::write(
+        &codex_bin,
+        r#"#!/usr/bin/env python3
+import os, sys
+if len(sys.argv) >= 3 and sys.argv[1] == "unarchive":
+    tid = sys.argv[2]
+    home = os.getcwd()
+    fname = f"rollout-2026-01-01T00-00-00-{tid}.jsonl"
+    src = os.path.join(home, ".codex", "archived_sessions", fname)
+    dst_dir = os.path.join(home, ".codex", "sessions", "2026", "01", "01")
+    os.makedirs(dst_dir, exist_ok=True)
+    if os.path.exists(src):
+        os.replace(src, os.path.join(dst_dir, fname))
+sys.exit(0)
+"#,
+    )
+    .expect("write fake codex");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&codex_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod codex");
+    }
+    droppen_base::process_env::set_child_path(Some(format!(
+        "{}:{}",
+        bin.display(),
+        droppen_base::process_env::child_path()
+    )));
+
+    let (providers, _link, _socket) = mock_app_server(dir.path()).await;
+    let runs = codex(&providers).clone();
+    let tid = "01999999-2222-7222-8222-000000000001";
+    let active_dir = dir.path().join(".codex/sessions/2026/01/01");
+    let arch_dir = dir.path().join(".codex/archived_sessions");
+    std::fs::create_dir_all(&active_dir).expect("active dir");
+    std::fs::create_dir_all(&arch_dir).expect("arch dir");
+    let fname = format!("rollout-2026-01-01T00-00-00-{tid}.jsonl");
+    let active_file = active_dir.join(&fname);
+    let archived_file = arch_dir.join(&fname);
+
+    let picks = Arc::new(CodexPicks {
+        active_file: active_file.clone(),
+        archived_file: archived_file.clone(),
+        permission: Mutex::new(Some("bypass-all".into())),
+        cleared_while_archived: std::sync::atomic::AtomicBool::new(false),
+    });
+    runs.host.attach_picks(picks.clone());
+
+    // 1. Not archived at all -> refused, pick untouched.
+    let err = providers
+        .unarchive(Source::Codex, tid)
+        .await
+        .expect_err("unarchive of non-archived codex thread must fail");
+    assert!(err.contains("not archived"), "unexpected error: {err}");
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), Some("bypass-all"));
+    assert!(!picks.cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 2. Both active and archived files present -> refused as already active, pick untouched.
+    let rollout = format!(
+        "{{\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{tid}\",\"cwd\":\"/tmp\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}}}}\n"
+    );
+    std::fs::write(&active_file, &rollout).expect("active rollout");
+    std::fs::write(&archived_file, &rollout).expect("archived rollout");
+    let err = providers
+        .unarchive(Source::Codex, tid)
+        .await
+        .expect_err("unarchive of already-active codex thread must fail");
+    assert!(err.contains("already active"), "unexpected error: {err}");
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), Some("bypass-all"));
+    assert!(!picks.cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 3. Only archived file present -> clears pick BEFORE running codex unarchive.
+    std::fs::remove_file(&active_file).expect("remove active rollout");
+    providers.unarchive(Source::Codex, tid).await.expect("unarchive succeeds");
+    assert!(picks.cleared_while_archived.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), None);
+    assert!(active_file.exists() && !archived_file.exists());
+
+    // 4. Re-pick bypass-all after unarchive -> late duplicate unarchive fails without clearing it.
+    *picks.permission.lock().unwrap() = Some("bypass-all".into());
+    let err = providers
+        .unarchive(Source::Codex, tid)
+        .await
+        .expect_err("late duplicate codex unarchive must fail");
+    assert!(err.contains("not archived"), "unexpected error: {err}");
+    assert_eq!(picks.permission.lock().unwrap().as_deref(), Some("bypass-all"));
+}

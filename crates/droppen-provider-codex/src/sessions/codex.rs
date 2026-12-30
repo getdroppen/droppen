@@ -50,7 +50,8 @@ pub use listing::{count_codex_sessions, find_codex_session, list_archived_codex_
 pub(crate) use state_db::{has_active_subagent_threads, open_state_db};
 pub use transcript::{file_citations, parse_codex_transcript, read_codex_cli_choice, read_codex_transcript};
 
-use listing::{find_codex_session_file_including_archived, is_codex_archived};
+pub(crate) use listing::is_codex_archived;
+use listing::find_codex_session_file_including_archived;
 use state_db::{codex_children, codex_disk_presence, spawned_threads, SpawnedThread};
 use transcript::read_codex_context;
 

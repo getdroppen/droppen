@@ -114,12 +114,20 @@ pub async fn put_composer_default(
         .map_err(|error| ApiError::bad_request(error.to_string()))
 }
 
+/// Whether a session composer pick also updates the source default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrefScope {
+    SessionAndDefault,
+    SessionOnly,
+}
+
 /// Update one session's entry, and the source default with it.
 #[api(
     id = "put_composer_session",
     group = "prefs",
     summary = "Set a session's composer choice",
     responses(200 = "Updated composer prefs (session entry + source default)"),
+    errors(409 = "Archived session cannot select a dangerous permission mode; unarchive it first"),
     drop_default
 )]
 pub async fn put_composer_session(
@@ -127,19 +135,9 @@ pub async fn put_composer_session(
     ApiPath((source, id)): ApiPath<(Source, String)>,
     ApiJson(body): ApiJson<ComposerChoice>,
 ) -> Result<Json<ComposerPrefs>, ApiError> {
-    if id.chars().count() > 200 {
-        return Err(ApiError::bad_request("session id is too long"));
-    }
-    // Validate and persist BEFORE notifying the provider (L2): an invalid
-    // permission (400) must never mutate a live process or offline transcript.
-    let updated = state
-        .drive
-        .composer
-        .update(source, state.drive.providers.model_rule(source), Some(&id), &body)
+    save_session_prefs(&state, source, &id, &body, PrefScope::SessionAndDefault)
         .await
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    session_picked(&state, source, &id, &body, &updated);
-    Ok(Json(updated))
+        .map(Json)
 }
 
 /// Update one session's entry alone: what a new session starts with stays as
@@ -153,6 +151,7 @@ pub async fn put_composer_session(
     group = "prefs",
     summary = "Set a session's composer choice, and no default",
     responses(200 = "Updated composer prefs (session entry)"),
+    errors(409 = "Archived session cannot select a dangerous permission mode; unarchive it first"),
     drop_default
 )]
 pub async fn put_composer_session_only(
@@ -160,17 +159,47 @@ pub async fn put_composer_session_only(
     ApiPath((source, id)): ApiPath<(Source, String)>,
     ApiJson(body): ApiJson<ComposerChoice>,
 ) -> Result<Json<ComposerPrefs>, ApiError> {
+    save_session_prefs(&state, source, &id, &body, PrefScope::SessionOnly)
+        .await
+        .map(Json)
+}
+
+/// Validate and persist a session composer choice, refusing dangerous
+/// permission modes on archived sessions before mutating stored prefs or
+/// defaults.
+async fn save_session_prefs(
+    state: &DriveState,
+    source: Source,
+    id: &str,
+    body: &ComposerChoice,
+    scope: PrefScope,
+) -> Result<ComposerPrefs, ApiError> {
     if id.chars().count() > 200 {
         return Err(ApiError::bad_request("session id is too long"));
     }
-    let updated = state
-        .drive
-        .composer
-        .update_session(source, state.drive.providers.model_rule(source), &id, &body)
-        .await
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-    session_picked(&state, source, &id, &body, &updated);
-    Ok(Json(updated))
+    let rule = state.drive.providers.model_rule(source);
+    // Validate BEFORE checking archived state or notifying the provider so an
+    // invalid request still answers 400 and never mutates stored state, a live
+    // process, or an offline transcript.
+    crate::routes::validate_flags(rule, body.model.as_deref(), body.effort.as_deref(), body.permission.as_deref())
+        .map_err(ApiError::bad_request)?;
+    // A session that still has an active transcript copy (e.g. a two-file
+    // duplicate) remains active and can still change its permission mode.
+    if body.permission.as_deref().is_some_and(crate::composer_prefs::is_dangerous)
+        && state.drive.transcripts.is_archived(&state.drive.paths, source, id).await
+        && state.drive.transcripts.find_file(&state.drive.paths, source, id).await.is_none()
+    {
+        return Err(ApiError::conflict(
+            "cannot select a dangerous permission mode for an archived session; unarchive it first",
+        ));
+    }
+    let updated = match scope {
+        PrefScope::SessionAndDefault => state.drive.composer.update(source, rule, Some(id), body).await,
+        PrefScope::SessionOnly => state.drive.composer.update_session(source, rule, id, body).await,
+    }
+    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    session_picked(state, source, id, body, &updated);
+    Ok(updated)
 }
 
 /// Act on `body`, picked for session `id` and stored by now, as `updated` says.
