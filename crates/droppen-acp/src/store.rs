@@ -667,6 +667,13 @@ async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str)
 }
 
 fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static str) -> Result<(), MoveFailure> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(hold) = crate::testing::take_hold(from) {
+        return link_and_unlink_no_replace_outcome(from, to, exists_message, |path| {
+            hold.wait();
+            std::fs::remove_file(path)
+        });
+    }
     rename_no_replace_outcome_with(from, to, exists_message, |path| std::fs::remove_file(path))
 }
 
