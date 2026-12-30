@@ -8,6 +8,8 @@ use std::process::Stdio;
 
 /// Sessions reopened for a message, whatever becomes of its request.
 mod cold_reopen;
+/// Offline permission writes racing with archive, unarchive, and newer picks.
+mod offline_permission_race;
 /// The permission mode the row reports.
 mod permission_mode;
 /// The commands a turn waits on, reported as its background tasks.
@@ -2182,7 +2184,8 @@ async fn acp_idle_exit_pinned_exemption_offline_permission_and_n7_notice() {
     );
 
     // 4. Offline manual switch updates transcript immediately.
-    runs.record_offline_permission_change(&id, Some("default")).await;
+    state.providers.permission_picked(Source::Acp, &id, "default");
+    until("offline permission change recorded", || runs.offline_permissions.is_idle()).await;
     let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after off");
     assert_eq!(after_off.permission.0.as_deref(), Some("default"));
 
@@ -2303,7 +2306,8 @@ async fn offline_permission_change_and_archive_clear_non_turbo_yolo_mode() {
     assert_eq!(offline.permission.0.as_deref(), Some("yolo"), "offline UI shows yolo");
 
     // Manual switch out of `yolo` while offline updates transcript immediately with no Turbo banner.
-    runs.record_offline_permission_change(&id, Some("default")).await;
+    state.providers.permission_picked(Source::Acp, &id, "default");
+    until("offline permission change recorded", || runs.offline_permissions.is_idle()).await;
     let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("after off");
     assert_eq!(after_off.permission.0.as_deref(), Some("default"));
     let items = crate::sessions::parse_transcript(&transcript_file).await.expect("items");

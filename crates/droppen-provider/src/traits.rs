@@ -66,6 +66,15 @@ pub trait PermissionPicks: Send + Sync {
     /// after unarchiving). Model and effort picks are preserved.
     fn clear_permission(&self, _source: Source, _id: &str) {}
 
+    /// Whether `permission` is still the session's stored permission pick.
+    ///
+    /// Returns `true` when the stored permission equals `permission` or when
+    /// this store does not track stored picks (default); returns `false` when
+    /// the stored pick has been cleared or replaced with another mode.
+    fn matches_permission(&self, _source: Source, _id: &str, _permission: &str) -> bool {
+        true
+    }
+
     /// Clear the persisted picks a cold resume skipped as stale, so the next
     /// cold resume does not skip them and say so again (N6). Each is cleared
     /// only while it is still the value `stale` names, the one the resume

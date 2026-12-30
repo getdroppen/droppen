@@ -19,6 +19,12 @@ use crate::agents::{AcpAgent, AcpAgentRegistry};
 use crate::driver::{Delivery, Driver, Handle, Message, State};
 use crate::picks::{check_options, has_cold_picks, message, ColdPickOutcome, Offer};
 use crate::sessions::{read_header, store as acp_store, Record, Translator};
+mod offline;
+
+pub(crate) use offline::{OfflinePermissions, OfflineTicket};
+#[cfg(test)]
+pub(crate) use offline::{OfflineTestHooks, PauseControl};
+
 use crate::spawn;
 use crate::{AcpRuns, Open, Recorded, Starting};
 
@@ -284,6 +290,13 @@ impl AcpRuns {
             // A message started it again meanwhile.
             return Err(busy());
         }
+        // Serialize behind any in-flight offline permission write before
+        // clearing dangerous mode and moving the transcript so a write in
+        // progress finishes first and any dangerous mode it wrote is cleared.
+        let offline_ticket = self.offline_permissions.begin(id);
+        #[cfg(test)]
+        self.offline_test_hooks.notify_archive_wait();
+        let _offline_guard = offline_ticket.lock().await;
         self.acp_servers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -307,6 +320,8 @@ impl AcpRuns {
     /// returns to the active session list.
     pub(crate) async fn unarchive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), String> {
         let _permit = gate.permit().await;
+        let offline_ticket = self.offline_permissions.begin(id);
+        let _offline_guard = offline_ticket.lock().await;
         let transcripts = acp_store(&self.host.paths);
         let (agent_id, archived_file) = transcripts
             .locate_agent_archived(id)
@@ -339,18 +354,31 @@ impl AcpRuns {
         self.record_offline_permission_change_at(file, None).await
     }
 
-    /// If session `id`'s transcript currently records a different permission
-    /// mode while no process is running, append an updated `config` record so
-    /// the UI reflects the change immediately.
-    pub(super) async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
-        if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
-            return;
-        }
-        let Some((_, file)) = acp_store(&self.host.paths).locate_agent(id).await else {
-            return;
+    /// Apply a queued offline permission change under `ticket`'s per-session
+    /// lock, skipping stale writes when a process is now running or the stored
+    /// permission preference no longer matches `permission`.
+    pub(super) async fn apply_offline_permission_change(&self, ticket: OfflineTicket, permission: &str) {
+        let changed = {
+            let _guard = ticket.lock().await;
+            let id = ticket.id();
+            if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
+                return;
+            }
+            if self
+                .host
+                .picks
+                .get()
+                .is_some_and(|picks| !picks.matches_permission(Source::Acp, id, permission))
+            {
+                return;
+            }
+            let Some((_, file)) = acp_store(&self.host.paths).locate_agent(id).await else {
+                return;
+            };
+            self.record_offline_permission_change_at(&file, Some(permission)).await
         };
-        if self.record_offline_permission_change_at(&file, next_permission).await {
-            self.host.poke_feed(Source::Acp, id);
+        if changed {
+            self.host.poke_feed(Source::Acp, ticket.id());
         }
     }
 
@@ -362,9 +390,13 @@ impl AcpRuns {
         if prev == next_permission {
             return false;
         }
-        let Ok(mut transcript) = Transcript::open(file).await else {
+        #[cfg(test)]
+        let _done_open = self.offline_test_hooks.wait_open().await;
+        let Ok(mut transcript) = Transcript::open_existing(file).await else {
             return false;
         };
+        #[cfg(test)]
+        let _done_append = self.offline_test_hooks.wait_append().await;
         transcript
             .append(&[Record::Config {
                 model: choice.model.0.as_deref(),

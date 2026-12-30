@@ -305,6 +305,16 @@ impl Transcript {
         })
     }
 
+    /// Open an existing transcript at `path` for appending JSONL records
+    /// without creating a new file if it has been moved or removed.
+    pub async fn open_existing(path: &Path) -> std::io::Result<Self> {
+        let file = tokio::fs::OpenOptions::new().append(true).open(path).await?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+        })
+    }
+
     /// The path of this transcript file on disk.
     pub fn path(&self) -> &Path {
         &self.path
@@ -430,5 +440,22 @@ mod tests {
         assert_eq!(encoded[1]["type"], "resource_link");
         assert_eq!(encoded[2]["type"], "resource_link");
         assert_eq!(encoded[3]["type"], "resource_link");
+    }
+
+    #[tokio::test]
+    async fn open_existing_does_not_create_missing_file_and_appends_to_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("moved.jsonl");
+        let err = Transcript::open_existing(&missing).await.err().expect("missing file must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!missing.exists(), "open_existing must never create a missing transcript file");
+
+        let existing = dir.path().join("active.jsonl");
+        std::fs::write(&existing, "{\"type\":\"session\"}\n").expect("seed file");
+        let mut transcript = Transcript::open_existing(&existing).await.expect("open existing");
+        transcript.append(&[serde_json::json!({"type": "config", "permission": "plan"})]).await;
+        let content = std::fs::read_to_string(&existing).expect("read back");
+        assert_eq!(content.lines().count(), 2);
+        assert!(content.contains("\"permission\":\"plan\""));
     }
 }
