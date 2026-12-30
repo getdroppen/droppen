@@ -334,6 +334,16 @@ impl AcpRuns {
     }
 
     #[cfg(test)]
+    pub(crate) fn pause_next_send_before_gate(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_send_before_gate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_reopen_before_transcript(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_reopen_before_transcript()
+    }
+
+    #[cfg(test)]
     pub(crate) fn watch_next_archive_wait(&self) -> tokio::sync::oneshot::Receiver<()> {
         self.offline_test_hooks.watch_next_archive_wait()
     }

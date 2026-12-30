@@ -84,6 +84,19 @@ impl AcpRuns {
         Ok(id)
     }
 
+    /// Locate the active transcript for ACP session `id`, returning a clear
+    /// archived refusal when the session has been moved into `archived/`.
+    async fn locate_active_acp(&self, id: &str) -> Result<(String, PathBuf), InjectError> {
+        let transcripts = acp_store(&self.host.paths);
+        if let Some(found) = transcripts.locate_agent(id).await {
+            return Ok(found);
+        }
+        if transcripts.locate_agent_archived(id).await.is_some() {
+            return Err(InjectError::message("ACP session is archived; unarchive it before sending a message"));
+        }
+        Err(InjectError::message("ACP session not found"))
+    }
+
     /// Hand a message to the session `id`, starting its own agent if needed:
     /// the one its transcript is kept under, whatever else is configured now.
     /// Under the gate as [`AcpRuns::acp_start`] is.
@@ -93,14 +106,13 @@ impl AcpRuns {
     /// request waits, and one given up on leaves the reopen going, with the
     /// message on its way.
     pub(crate) async fn acp_send(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
-        let (agent_id, file) = acp_store(&self.host.paths)
-            .locate_agent(id)
-            .await
-            .ok_or_else(|| InjectError::message("ACP session not found"))?;
+        let (agent_id, _) = self.locate_active_acp(id).await?;
         let base_message = message(text, options);
         let apply_stored = self
             .learn_offer(&agent_id, Some(id), &base_message, Some((&options.picks, options.chat)))
             .await?;
+        #[cfg(test)]
+        let _send_before_gate_done = self.offline_test_hooks.wait_send_before_gate().await;
         for attempt in 0..5 {
             let mut message = base_message.clone();
             let mut permit = gate.permit().await;
@@ -179,6 +191,10 @@ impl AcpRuns {
                     }
                 }
             }
+            // Re-verify under the spawn gate that the transcript is still
+            // active (and not archived while `learn_offer` ran or between
+            // retries) before inserting a placeholder and spawning `acp_reopen`.
+            let (_, file) = self.locate_active_acp(id).await?;
             // Cold reopen: restore persisted picks (including explicitly stored
             // Turbo and advertised dangerous modes), validating each against
             // the target model's own ladder and surfacing any skipped pick as a
@@ -297,6 +313,13 @@ impl AcpRuns {
         #[cfg(test)]
         self.offline_test_hooks.notify_archive_wait();
         let _offline_guard = offline_ticket.lock().await;
+        let moved = from.with_file_name("archived").join(format!("{id}.jsonl"));
+        if !tokio::fs::try_exists(&from).await.unwrap_or(false) {
+            return Err("cannot archive the ACP session: it is gone".to_string());
+        }
+        if tokio::fs::try_exists(&moved).await.unwrap_or(false) {
+            return Err("cannot archive the ACP session: an archived transcript for this session already exists".to_string());
+        }
         self.acp_servers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -309,7 +332,6 @@ impl AcpRuns {
         if let Some(picks) = self.host.picks.get() {
             picks.clear_permission(Source::Acp, id);
         }
-        let moved = from.with_file_name("archived").join(format!("{id}.jsonl"));
         archive_file(&from, &moved)
             .await
             .map_err(|error| format!("cannot archive the ACP session: {error}"))?;
@@ -331,9 +353,13 @@ impl AcpRuns {
         if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
             return Err("ACP session is already active".to_string());
         }
-        unarchive_file(&archived_file, &dest)
-            .await
-            .map_err(|error| format!("cannot unarchive the ACP session: {error}"))?;
+        unarchive_file(&archived_file, &dest).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "ACP session is already active".to_string()
+            } else {
+                format!("cannot unarchive the ACP session: {error}")
+            }
+        })?;
         Ok(())
     }
 
@@ -432,6 +458,16 @@ impl AcpRuns {
             name: agent.name.clone(),
         };
         let id = starting.id.clone();
+        if let Err(error) = tokio::fs::metadata(&file).await {
+            let reason = if error.kind() == std::io::ErrorKind::NotFound {
+                InjectError::message("ACP session transcript is missing")
+            } else {
+                InjectError::Internal(error.to_string())
+            };
+            starting.handle.fail(reason);
+            unwinding.attached();
+            return;
+        }
         // Written by this server when the session was created; a header
         // without the agent's id is from before this server minted its own,
         // when the two were the same.
@@ -473,25 +509,62 @@ impl AcpRuns {
         let workdir = session_workdir(&self.host.paths, recorded.as_ref().and_then(|recorded| recorded.cwd.as_deref()).or(cwd));
         let reopen = recorded.as_ref().map(|recorded| recorded.agent_session.as_str());
         let (started, opened) = self.start_and_open(permit, agent, id, &workdir, reopen).await?;
-        let file = match recorded {
-            Some(recorded) => recorded.file,
+        let (fresh, mut transcript) = match recorded {
+            Some(recorded) => {
+                #[cfg(test)]
+                let _reopen_transcript_done = self.offline_test_hooks.wait_reopen_before_transcript().await;
+                let metadata = match tokio::fs::metadata(&recorded.file).await {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        started.end().await;
+                        return Err(if error.kind() == std::io::ErrorKind::NotFound {
+                            InjectError::message("ACP session transcript is missing")
+                        } else {
+                            InjectError::Internal(error.to_string())
+                        });
+                    }
+                };
+                let transcript = match Transcript::open_existing(&recorded.file).await {
+                    Ok(transcript) => transcript,
+                    Err(error) => {
+                        started.end().await;
+                        return Err(if error.kind() == std::io::ErrorKind::NotFound {
+                            InjectError::message("ACP session transcript is missing")
+                        } else {
+                            InjectError::Internal(error.to_string())
+                        });
+                    }
+                };
+                (metadata.len() == 0, transcript)
+            }
             None => {
                 // A new session's options say what a fresh one starts on — the
                 // defaults the composer offers. A reopened one's say what *it*
                 // was switched to, which is nobody else's default.
                 self.remember_acp_options(&agent.id, &opened.options, &opened.available_models, opened.modes.as_ref());
-                let dir = acp_store(&self.host.paths)
-                    .agent_dir(&agent.id)
-                    .ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
-                tokio::fs::create_dir_all(&dir)
-                    .await
-                    .map_err(|error| InjectError::Internal(error.to_string()))?;
-                dir.join(format!("{id}.jsonl"))
+                let dir = match acp_store(&self.host.paths).agent_dir(&agent.id) {
+                    Some(dir) => dir,
+                    None => {
+                        started.end().await;
+                        return Err(InjectError::Internal(format!("unusable agent id {}", agent.id)));
+                    }
+                };
+                if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+                    started.end().await;
+                    return Err(InjectError::Internal(error.to_string()));
+                }
+                let file = dir.join(format!("{id}.jsonl"));
+                let fresh = tokio::fs::metadata(&file).await.map(|metadata| metadata.len() == 0).unwrap_or(true);
+                let transcript = match Transcript::open(&file).await {
+                    Ok(transcript) => transcript,
+                    Err(error) => {
+                        started.end().await;
+                        return Err(InjectError::Internal(error.to_string()));
+                    }
+                };
+                (fresh, transcript)
             }
         };
-
-        let fresh = tokio::fs::metadata(&file).await.map(|metadata| metadata.len() == 0).unwrap_or(true);
-        let mut transcript = Transcript::open(&file).await.map_err(|error| InjectError::Internal(error.to_string()))?;
         if fresh {
             transcript
                 .append(&[Record::Session {

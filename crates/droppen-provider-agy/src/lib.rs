@@ -141,6 +141,8 @@ pub struct AgyRuns {
     pub(crate) process_cache: ProcessTableCache,
     #[cfg(test)]
     driver_starts: Mutex<Option<Arc<testing::StartHold>>>,
+    #[cfg(test)]
+    cold_open_hooks: testing::ColdOpenTestHooks,
 }
 
 impl AgyRuns {
@@ -156,7 +158,19 @@ impl AgyRuns {
             process_cache: ProcessTableCache::default(),
             #[cfg(test)]
             driver_starts: Mutex::new(None),
+            #[cfg(test)]
+            cold_open_hooks: testing::ColdOpenTestHooks::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_send_before_gate(&self) -> testing::TestPauseControl {
+        self.cold_open_hooks.pause_next_send_before_gate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_cold_open_before_transcript(&self) -> testing::TestPauseControl {
+        self.cold_open_hooks.pause_next_cold_open_before_transcript()
     }
 
     pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
@@ -371,6 +385,9 @@ impl AgyRuns {
             }
         }
 
+        #[cfg(test)]
+        self.cold_open_hooks.wait_send_before_gate().await;
+
         for _ in 0..5 {
             let permit = gate.permit().await;
             if let Some(handle) = self.handle(id) {
@@ -397,6 +414,9 @@ impl AgyRuns {
             // is settled first, and this message runs on it, the machine's
             // own login included: one sent meanwhile may bind the session to
             // another, which it then switches to for that one.
+            // Verify under the spawn gate that the transcript is still active
+            // before mutating account bindings or inserting a placeholder.
+            let transcript_path = self.locate_active_agy(id).await?;
             let account_id = match explicit_account.clone() {
                 Some(account) => Some(account),
                 None => self.resolve_resume_account(id).await?,
@@ -409,12 +429,23 @@ impl AgyRuns {
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            self.cold_open_session(id, options, account_id, placeholder).await?;
+            self.cold_open_session(id, transcript_path, options, account_id, placeholder).await?;
             if let Ok(result) = answer.await {
                 return result;
             }
         }
         Err(InjectError::message("session driver stopped"))
+    }
+
+    async fn locate_active_agy(&self, id: &str) -> Result<PathBuf, InjectError> {
+        let store = crate::sessions::store(&self.host.paths);
+        if let Some(path) = store.locate_flat(id).await {
+            return Ok(path);
+        }
+        if store.locate_flat_archived(id).await.is_some() {
+            return Err(InjectError::message("Antigravity session is archived; unarchive it before sending a message"));
+        }
+        Err(InjectError::message("Antigravity session not found"))
     }
 
     /// Resolve the account for a cold-resumed Antigravity session, lazily
@@ -472,14 +503,11 @@ impl AgyRuns {
     async fn cold_open_session(
         self: &Arc<Self>,
         id: &str,
+        transcript_path: PathBuf,
         options: &SendOptions,
         account_id: Option<String>,
         placeholder: Placeholder,
     ) -> Result<Handle, InjectError> {
-        let transcript_path = crate::sessions::store(&self.host.paths)
-            .locate_flat(id)
-            .await
-            .ok_or_else(|| InjectError::message("Antigravity session not found"))?;
         let header = read_latest_header(&transcript_path)
             .await
             .ok_or_else(|| InjectError::message("unreadable Antigravity session header"))?;
@@ -524,11 +552,18 @@ impl AgyRuns {
             (started, opened, false)
         };
 
-        let mut transcript = match Transcript::open(&transcript_path).await {
+        #[cfg(test)]
+        self.cold_open_hooks.wait_cold_open_before_transcript().await;
+
+        let mut transcript = match Transcript::open_existing(&transcript_path).await {
             Ok(transcript) => transcript,
             Err(e) => {
                 started.end().await;
-                return Err(InjectError::Internal(format!("cannot open session transcript: {e}")));
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    InjectError::message("Antigravity session transcript is missing")
+                } else {
+                    InjectError::Internal(format!("cannot open session transcript: {e}"))
+                });
             }
         };
 
@@ -906,9 +941,13 @@ impl Run for Agy {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
-            unarchive_file(&src, &dst)
-                .await
-                .map_err(|e| format!("cannot restore Antigravity session: {e}"))?;
+            unarchive_file(&src, &dst).await.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "Antigravity session is already active".to_string()
+                } else {
+                    format!("cannot restore Antigravity session: {e}")
+                }
+            })?;
             Ok(())
         })
     }

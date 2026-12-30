@@ -63,6 +63,89 @@ impl StartHold {
     }
 }
 
+/// Test-only one-shot synchronization gates for cold-open / archive race tests.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ColdOpenTestHooks {
+    pause_send_before_gate: Mutex<Option<TestPauseGate>>,
+    pause_cold_open_before_transcript: Mutex<Option<TestPauseGate>>,
+}
+
+#[cfg(test)]
+struct TestPauseGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+pub(crate) struct TestPauseControl {
+    pub(crate) entered: tokio::sync::oneshot::Receiver<()>,
+    pub(crate) release: tokio::sync::oneshot::Sender<()>,
+}
+
+#[cfg(test)]
+impl TestPauseGate {
+    fn pair() -> (Self, TestPauseControl) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                entered: entered_tx,
+                release: release_rx,
+            },
+            TestPauseControl {
+                entered: entered_rx,
+                release: release_tx,
+            },
+        )
+    }
+
+    async fn wait(self) {
+        let _ = self.entered.send(());
+        let _ = self.release.await;
+    }
+}
+
+#[cfg(test)]
+impl ColdOpenTestHooks {
+    pub(crate) fn pause_next_send_before_gate(&self) -> TestPauseControl {
+        let (gate, control) = TestPauseGate::pair();
+        *self.pause_send_before_gate.lock().expect("pause_send_before_gate poisoned") = Some(gate);
+        control
+    }
+
+    pub(crate) fn pause_next_cold_open_before_transcript(&self) -> TestPauseControl {
+        let (gate, control) = TestPauseGate::pair();
+        *self
+            .pause_cold_open_before_transcript
+            .lock()
+            .expect("pause_cold_open_before_transcript poisoned") = Some(gate);
+        control
+    }
+
+    pub(crate) async fn wait_send_before_gate(&self) {
+        let pause = self
+            .pause_send_before_gate
+            .lock()
+            .expect("pause_send_before_gate poisoned")
+            .take();
+        if let Some(pause) = pause {
+            pause.wait().await;
+        }
+    }
+
+    pub(crate) async fn wait_cold_open_before_transcript(&self) {
+        let pause = self
+            .pause_cold_open_before_transcript
+            .lock()
+            .expect("pause_cold_open_before_transcript poisoned")
+            .take();
+        if let Some(pause) = pause {
+            pause.wait().await;
+        }
+    }
+}
+
 /// RAII guard registering a fake `agy` executable for a single test `home`
 /// directory so parallel integration tests never race on `PATH` or global env.
 pub struct AgyBinGuard {

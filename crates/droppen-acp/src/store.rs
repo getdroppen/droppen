@@ -309,14 +309,18 @@ impl TranscriptStore {
     }
 }
 
-/// Move `from` into `to` (creating `to`'s parent directory) and stamp `to`'s
-/// mtime to `SystemTime::now()` so `purge_archived` measures age from the
-/// archive instant rather than the session's last edit.
+/// Move `from` into `to` without overwriting an existing destination
+/// (creating `to`'s parent directory) and stamp `to`'s mtime to
+/// `SystemTime::now()` so `purge_archived` measures age from the archive
+/// instant rather than the session's last edit.
+///
+/// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists,
+/// leaving both files untouched on disk.
 pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::rename(from, to).await?;
+    rename_no_replace(from, to, "an archived transcript for this session already exists").await?;
     let path = to.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || {
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
@@ -327,9 +331,73 @@ pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Move an archived transcript back to its active path.
+/// Move an archived transcript back to its active path without overwriting an
+/// existing active file.
+///
+/// Fails with [`std::io::ErrorKind::AlreadyExists`] if `to` already exists,
+/// leaving both files untouched on disk.
 pub async fn unarchive_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    tokio::fs::rename(from, to).await
+    rename_no_replace(from, to, "an active transcript for this session already exists").await
+}
+
+async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
+    let from = from.to_path_buf();
+    let to = to.to_path_buf();
+    tokio::task::spawn_blocking(move || rename_no_replace_sync(&from, &to, exists_message))
+        .await
+        .map_err(|error| std::io::Error::other(format!("rename task failed: {error}")))?
+}
+
+fn rename_no_replace_sync(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let src = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "source path contains interior NUL"))?;
+        let dst = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination path contains interior NUL"))?;
+        if rename_noreplace_raw(&src, &dst) == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, exists_message));
+        }
+        if err.kind() != std::io::ErrorKind::Unsupported && err.raw_os_error() != Some(libc::EINVAL) {
+            return Err(err);
+        }
+    }
+    link_and_unlink_no_replace(from, to, exists_message)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_noreplace_raw(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> libc::c_int {
+    // SAFETY: `src` and `dst` are valid NUL-terminated C strings; `renameat2`
+    // with `RENAME_NOREPLACE` atomically fails with `EEXIST` if `dst` exists.
+    unsafe { libc::renameat2(libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE) }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_noreplace_raw(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> libc::c_int {
+    // SAFETY: `src` and `dst` are valid NUL-terminated C strings; `renamex_np`
+    // with `RENAME_EXCL` atomically fails with `EEXIST` if `dst` exists.
+    unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) }
+}
+
+fn link_and_unlink_no_replace(from: &Path, to: &Path, exists_message: &'static str) -> std::io::Result<()> {
+    if let Err(err) = std::fs::hard_link(from, to) {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, exists_message));
+        }
+        return Err(err);
+    }
+    if let Err(err) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(err);
+    }
+    Ok(())
 }
 
 async fn probe_candidates(candidates: &[PathBuf; 2], id: &str) -> DiskPresence {
@@ -579,5 +647,47 @@ mod tests {
         archive_file(&file, &archived).await.expect("archive");
         assert!(store.locate_agent(id).await.is_none());
         assert_eq!(store.locate_agent_archived(id).await.map(|(a, _)| a), Some("alpha".to_string()));
+    }
+
+    #[tokio::test]
+    async fn archive_file_refuses_to_overwrite_existing_archived_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let active = dir.path().join("sess.jsonl");
+        let archived = dir.path().join("archived").join("sess.jsonl");
+        tokio::fs::create_dir_all(archived.parent().unwrap()).await.unwrap();
+        let active_bytes = b"{\"type\":\"session\",\"text\":\"active\"}\n";
+        let archived_bytes = b"{\"type\":\"session\",\"text\":\"original-archived\"}\n";
+        tokio::fs::write(&active, active_bytes).await.unwrap();
+        tokio::fs::write(&archived, archived_bytes).await.unwrap();
+
+        let err = archive_file(&active, &archived)
+            .await
+            .expect_err("archive_file must refuse to overwrite an existing archived transcript");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("archived"),
+            "error should explain that an archived copy already exists: {err}"
+        );
+        assert_eq!(tokio::fs::read(&active).await.unwrap(), active_bytes);
+        assert_eq!(tokio::fs::read(&archived).await.unwrap(), archived_bytes);
+    }
+
+    #[tokio::test]
+    async fn unarchive_file_refuses_to_overwrite_existing_active_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let active = dir.path().join("sess.jsonl");
+        let archived = dir.path().join("archived").join("sess.jsonl");
+        tokio::fs::create_dir_all(archived.parent().unwrap()).await.unwrap();
+        let active_bytes = b"{\"type\":\"session\",\"text\":\"active\"}\n";
+        let archived_bytes = b"{\"type\":\"session\",\"text\":\"original-archived\"}\n";
+        tokio::fs::write(&active, active_bytes).await.unwrap();
+        tokio::fs::write(&archived, archived_bytes).await.unwrap();
+
+        let err = unarchive_file(&archived, &active)
+            .await
+            .expect_err("unarchive_file must refuse to overwrite an existing active transcript");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "unexpected error: {err}");
+        assert_eq!(tokio::fs::read(&active).await.unwrap(), active_bytes);
+        assert_eq!(tokio::fs::read(&archived).await.unwrap(), archived_bytes);
     }
 }

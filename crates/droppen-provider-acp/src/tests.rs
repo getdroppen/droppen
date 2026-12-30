@@ -6,6 +6,8 @@ use droppen_instance::paths::Paths;
 use serde_json::json;
 use std::process::Stdio;
 
+/// Concurrent send/reopen and archive/unarchive clash regressions.
+mod archive_send_clash;
 /// Sessions reopened for a message, whatever becomes of its request.
 mod cold_reopen;
 /// Offline permission writes racing with archive, unarchive, and newer picks.
