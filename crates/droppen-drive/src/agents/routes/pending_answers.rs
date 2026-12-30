@@ -23,6 +23,7 @@ use super::super::token::AgentsCaller;
 use super::approvals::{self, Answer, Prompt};
 use super::resolve::{
     is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name, validate_reason, AgentRequestCtx,
+    ResolvedTarget,
 };
 use super::types::{
     AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody, AnswerAgentQuestionResponse, ListPendingQuery,
@@ -45,13 +46,11 @@ pub async fn list_pending(
     let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
 
-    let target_filter = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(target) => {
-            let resolved = resolve_target(drive, target, scope, &eligible, &all_meta).await?;
-            Some((resolved.source(), resolved.id().to_string()))
-        }
+    let resolved_target = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(target) => Some(resolve_target(drive, target, scope, &eligible, &all_meta).await?),
         None => None,
     };
+    let target_filter = resolved_target.as_ref().map(|resolved| (resolved.source(), resolved.id().to_string()));
 
     let cwd_prefix = query.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
@@ -105,6 +104,37 @@ pub async fn list_pending(
                     cwd: meta.cwd.clone(),
                 },
             );
+        }
+    }
+
+    if let Some(resolved) = &resolved_target {
+        if !by_id.contains_key(resolved.id()) {
+            let k = resolved.key();
+            let meta = all_meta.get(&k);
+            let ctx = match resolved {
+                ResolvedTarget::Summary(summary) => SessionCtx {
+                    source: summary.source,
+                    id: summary.id.clone(),
+                    agent_name: preferred_agent_name(Some(summary), meta, all_names.get(&k)),
+                    title: summary.title.clone(),
+                    cwd: summary.cwd.0.clone().or_else(|| meta.and_then(|m| m.cwd.clone())),
+                },
+                ResolvedTarget::FreshResident {
+                    source,
+                    id,
+                    meta: fresh_meta,
+                } => {
+                    let meta = fresh_meta.as_ref().or(meta);
+                    SessionCtx {
+                        source: *source,
+                        id: id.clone(),
+                        agent_name: preferred_agent_name(None, meta, all_names.get(&k)),
+                        title: k.clone(),
+                        cwd: meta.and_then(|m| m.cwd.clone()),
+                    }
+                }
+            };
+            by_id.insert(ctx.id.clone(), ctx);
         }
     }
 
