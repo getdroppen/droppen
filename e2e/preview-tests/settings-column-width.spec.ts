@@ -18,6 +18,9 @@ const LOCALES = [
   { lang: "ja", locale: "ja-JP" },
 ] as const;
 
+const EXPECTED_LONG_MANAGED_DIR = "/Users/alex/.local/share/remote-hand/instances/droppen-app/claude/projects";
+const UNBROKEN_72_CHAR_TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefdeadbeef";
+
 interface ColumnMeasurement {
   availWidth: number;
   colWidth: number;
@@ -42,6 +45,68 @@ async function measureColumn(page: Page): Promise<ColumnMeasurement> {
       colRight: +rect.right.toFixed(1),
       docOverflow: document.documentElement.scrollWidth - window.innerWidth,
       pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
+    };
+  });
+}
+
+async function inspectManagedPath(page: Page) {
+  return page.evaluate(() => {
+    const lineEl = document.querySelector("[data-managed-dir-line]") as HTMLElement | null;
+    const labelEl = document.querySelector("[data-managed-dir-label]") as HTMLElement | null;
+    const pathEl = document.querySelector("[data-managed-dir-path]") as HTMLElement | null;
+    if (!lineEl || !labelEl || !pathEl) throw new Error("Missing managed config dir line elements");
+    const fullText = pathEl.textContent ?? "";
+    const lineText = (lineEl.textContent ?? "").trim();
+
+    // Measure label's last visual line top.
+    const labelRange = document.createRange();
+    labelRange.selectNodeContents(labelEl);
+    const labelRects = [...labelRange.getClientRects()];
+    const labelBottom = labelRects.length ? Math.round(labelRects[labelRects.length - 1]!.bottom) : 0;
+    const labelTop = labelRects.length ? Math.round(labelRects[labelRects.length - 1]!.top) : 0;
+
+    // Walk every character in the path to group exact visual lines.
+    const walker = document.createTreeWalker(pathEl, NodeFilter.SHOW_TEXT);
+    const lines: Array<{ top: number; bottom: number; text: string }> = [];
+    let node: Text | null;
+    while ((node = walker.nextNode() as Text | null)) {
+      const value = node.nodeValue ?? "";
+      for (let i = 0; i < value.length; i++) {
+        const range = document.createRange();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const rect = range.getBoundingClientRect();
+        const top = Math.round(rect.top);
+        const bottom = Math.round(rect.bottom);
+        const prev = lines[lines.length - 1];
+        if (!prev || Math.abs(prev.top - top) > 3) {
+          lines.push({ top, bottom, text: value[i]! });
+        } else {
+          prev.text += value[i]!;
+          if (bottom > prev.bottom) prev.bottom = bottom;
+        }
+      }
+    }
+
+    // Select the path and verify Selection.toString() matches character-for-character.
+    const sel = window.getSelection()!;
+    const selRange = document.createRange();
+    selRange.selectNodeContents(pathEl);
+    sel.removeAllRanges();
+    sel.addRange(selRange);
+    const selected = sel.toString();
+    sel.removeAllRanges();
+
+    return {
+      lineText,
+      fullText,
+      selected,
+      labelTop,
+      labelBottom,
+      firstPathLineTop: lines[0]?.top ?? 0,
+      lines: lines.map((l) => l.text),
+      lineWidth: Math.round(lineEl.getBoundingClientRect().width),
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
     };
   });
 }
@@ -127,137 +192,137 @@ test.describe("Settings 60rem content column and path wrapping", () => {
     }
   });
 
-  test("managed config dir path wraps only after slashes and copies verbatim across all 4 locales at 1920 and 390", async ({
+  // Runs on BOTH desktop-chromium and mobile-webkit to cover Chrome and Safari/iOS WebKit.
+  test("managed config dir stays on its own line, moves intact before breaking after slashes, and copies verbatim across 4 locales", async ({
     browser,
     baseURL,
-    isMobile,
   }) => {
-    test.skip(isMobile, "tests both 1920 and 390 viewports explicitly");
-
     for (const { lang, locale } of LOCALES) {
-      const context = await browser.newContext({ viewport: { width: 1920, height: 1000 }, locale });
-      const page = await context.newPage();
-
+      const desktopContext = await browser.newContext({ viewport: { width: 1920, height: 1000 }, locale });
       try {
+        const page = await desktopContext.newPage();
         await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=${lang}&chrome=0`, {
           waitUntil: "networkidle",
         });
         await page.evaluate(() => document.fonts.ready);
-        const pathLocator = page.locator("[data-managed-dir-path]");
-        await expect(pathLocator).toBeVisible();
+        await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
 
-        for (const width of [1920, 390] as const) {
-          await page.setViewportSize({ width, height: width < 768 ? 844 : 1000 });
+        // 1920px: separate line without leading middle dot, path fits intact on one line.
+        const wide = await inspectManagedPath(page);
+        expect(wide.fullText).toBe(EXPECTED_LONG_MANAGED_DIR);
+        expect(wide.lineText.startsWith("·"), `${lang} managed dir line must not start with middle dot`).toBe(false);
+        expect(wide.lines.length, `${lang} @ 1920px long path fits on one line`).toBe(1);
+        expect(wide.selected, `${lang} @ 1920px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
+        expect(wide.overflow, `${lang} @ 1920px no horizontal overflow`).toBeLessThanOrEqual(1);
+
+        // Constrain the managed dir line to 540px so `label + path` overflows one line while
+        // the path itself (~488px) fits on one line: the whole path must wrap onto the next line intact.
+        await page.evaluate(() => {
+          const lineEl = document.querySelector("[data-managed-dir-line]") as HTMLElement;
+          lineEl.style.maxWidth = "540px";
+        });
+        const wholeWrap = await inspectManagedPath(page);
+        expect(
+          wholeWrap.firstPathLineTop,
+          `${lang} @ 540px whole path moves below label before splitting`,
+        ).toBeGreaterThan(wholeWrap.labelTop + 4);
+        expect(wholeWrap.lines.length, `${lang} @ 540px whole path stays unbroken on its own line`).toBe(1);
+        expect(wholeWrap.selected, `${lang} @ 540px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
+      } finally {
+        await desktopContext.close();
+      }
+
+      // 390px phone context: whole path moves below label AND wraps onto 2+ lines strictly after `/`.
+      const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, locale });
+      try {
+        const page = await mobileContext.newPage();
+        await page.goto(`${baseURL}/settings?section=accounts&scenario=accounts-quota-layout&theme=light&lang=${lang}&chrome=0`, {
+          waitUntil: "networkidle",
+        });
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page.locator("[data-managed-dir-path]")).toBeVisible();
+
+        const mobile = await inspectManagedPath(page);
+        expect(mobile.fullText).toBe(EXPECTED_LONG_MANAGED_DIR);
+        expect(
+          mobile.firstPathLineTop,
+          `${lang} @ 390px path starts on its own line below label`,
+        ).toBeGreaterThan(mobile.labelTop + 4);
+        expect(mobile.lines.length, `${lang} @ 390px long path wraps across multiple lines`).toBeGreaterThanOrEqual(2);
+        expect(mobile.lines.join(""), `${lang} @ 390px lines reconstruct full path`).toBe(EXPECTED_LONG_MANAGED_DIR);
+        expect(mobile.selected, `${lang} @ 390px selection copy matches verbatim`).toBe(EXPECTED_LONG_MANAGED_DIR);
+        expect(mobile.overflow, `${lang} @ 390px no horizontal overflow`).toBeLessThanOrEqual(1);
+        for (let i = 0; i < mobile.lines.length - 1; i++) {
+          expect(
+            mobile.lines[i]!.endsWith("/"),
+            `${lang} @ 390px line ${i} must break only after '/': ${JSON.stringify(mobile.lines)}`,
+          ).toBe(true);
+        }
+      } finally {
+        await mobileContext.close();
+      }
+    }
+  });
+
+  // Runs on BOTH desktop-chromium and mobile-webkit across all 3 pages using SettingsTableRow.
+  test("SettingsTableRow wraps 64+ char unbroken tokens without horizontal overflow at 390 and 320", async ({
+    browser,
+    baseURL,
+  }) => {
+    const pages = [
+      { name: "general-server-info", url: `${baseURL}/settings?section=general&scenario=settings-general&theme=light&lang=en&chrome=0`, wait: "table tbody tr" },
+      { name: "access-droppen-link", url: `${baseURL}/settings?section=access&scenario=settings-access&theme=light&lang=en&chrome=0`, wait: '[data-testid="droppen-linked"] tr' },
+      { name: "updates-release-facts", url: `${baseURL}/updates?scenario=desktop-updates&theme=light&lang=en&chrome=0`, wait: '[data-testid="updates-facts"] table tr' },
+    ] as const;
+
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const page = await context.newPage();
+
+    try {
+      for (const target of pages) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(target.url, { waitUntil: "networkidle" });
+        await page.evaluate(() => document.fonts.ready);
+        await expect(page.locator(target.wait).first()).toBeVisible();
+
+        // Replace the first SettingsTableRow value cell with a 72-char unbroken token (no spaces, slashes, or hyphens).
+        await page.evaluate((token) => {
+          const td = document.querySelector("table tbody tr td:nth-child(2)") as HTMLElement | null;
+          if (!td) throw new Error("Missing SettingsTableRow value cell");
+          td.textContent = token;
+        }, UNBROKEN_72_CHAR_TOKEN);
+
+        for (const width of [390, 320] as const) {
+          await page.setViewportSize({ width, height: 844 });
           await page.waitForTimeout(60);
 
-          const check = await page.evaluate(() => {
-            const pathEl = document.querySelector("[data-managed-dir-path]") as HTMLElement | null;
-            if (!pathEl) throw new Error("Missing [data-managed-dir-path]");
-            const fullText = pathEl.textContent ?? "";
-
-            // Walk every character to find exact visual lines.
-            const walker = document.createTreeWalker(pathEl, NodeFilter.SHOW_TEXT);
-            const lines: Array<{ top: number; text: string }> = [];
-            let node: Text | null;
-            while ((node = walker.nextNode() as Text | null)) {
-              const value = node.nodeValue ?? "";
-              for (let i = 0; i < value.length; i++) {
-                const range = document.createRange();
-                range.setStart(node, i);
-                range.setEnd(node, i + 1);
-                const rect = range.getBoundingClientRect();
-                const top = Math.round(rect.top);
-                const prev = lines[lines.length - 1];
-                if (!prev || Math.abs(prev.top - top) > 3) {
-                  lines.push({ top, text: value[i]! });
-                } else {
-                  prev.text += value[i]!;
-                }
-              }
-            }
-
-            // Verify selecting the path produces exact character-for-character text.
-            const sel = window.getSelection()!;
-            const selRange = document.createRange();
-            selRange.selectNodeContents(pathEl);
-            sel.removeAllRanges();
-            sel.addRange(selRange);
-            const selected = sel.toString();
-            sel.removeAllRanges();
-
+          const measured = await page.evaluate(() => {
+            const pageEl = document.querySelector("[data-settings-page]") as HTMLElement | null;
+            const table = document.querySelector("table") as HTMLElement | null;
+            const td = document.querySelector("table tbody tr td:nth-child(2)") as HTMLElement | null;
+            if (!pageEl || !table || !td) throw new Error("Missing settings table elements");
+            const range = document.createRange();
+            range.selectNodeContents(td);
+            const rects = [...range.getClientRects()];
             return {
-              fullText,
-              selected,
-              lines: lines.map((l) => l.text),
-              overflow: document.documentElement.scrollWidth - window.innerWidth,
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              pageOverflow: pageEl.scrollWidth - pageEl.clientWidth,
+              tableOverflow: table.scrollWidth - table.clientWidth,
+              tdRight: Math.round(td.getBoundingClientRect().right),
+              winW: window.innerWidth,
+              wrappedLines: rects.length,
             };
           });
 
-          expect(check.selected, `${lang} @ ${width}px selection copy must equal path verbatim`).toBe(check.fullText);
-          expect(check.lines.join(""), `${lang} @ ${width}px lines reconstruct path`).toBe(check.fullText);
-          expect(check.overflow, `${lang} @ ${width}px no horizontal overflow`).toBeLessThanOrEqual(1);
-          // Every non-final visual line must end with `/`.
-          for (let i = 0; i < check.lines.length - 1; i++) {
-            expect(
-              check.lines[i]!.endsWith("/"),
-              `${lang} @ ${width}px line ${i} broke mid-segment: ${JSON.stringify(check.lines)}`,
-            ).toBe(true);
-          }
-
-          // Also constrain the note box to 160px on mobile to force multi-line wrapping
-          // of the real rendered <BreakablePath>, verifying every forced break stays after `/`
-          // and selection copy remains verbatim.
-          if (width === 390) {
-            const forced = await page.evaluate(() => {
-              const note = document.querySelector("[data-managed-dir-note]") as HTMLElement | null;
-              const pathEl = document.querySelector("[data-managed-dir-path]") as HTMLElement | null;
-              if (!note || !pathEl) throw new Error("Missing managed dir elements");
-              const prevMaxW = note.style.maxWidth;
-              note.style.maxWidth = "160px";
-              const fullText = pathEl.textContent ?? "";
-              const walker = document.createTreeWalker(pathEl, NodeFilter.SHOW_TEXT);
-              const lines: Array<{ top: number; text: string }> = [];
-              let node: Text | null;
-              while ((node = walker.nextNode() as Text | null)) {
-                const value = node.nodeValue ?? "";
-                for (let i = 0; i < value.length; i++) {
-                  const range = document.createRange();
-                  range.setStart(node, i);
-                  range.setEnd(node, i + 1);
-                  const rect = range.getBoundingClientRect();
-                  const top = Math.round(rect.top);
-                  const prev = lines[lines.length - 1];
-                  if (!prev || Math.abs(prev.top - top) > 3) {
-                    lines.push({ top, text: value[i]! });
-                  } else {
-                    prev.text += value[i]!;
-                  }
-                }
-              }
-              const sel = window.getSelection()!;
-              const selRange = document.createRange();
-              selRange.selectNodeContents(pathEl);
-              sel.removeAllRanges();
-              sel.addRange(selRange);
-              const selected = sel.toString();
-              sel.removeAllRanges();
-              note.style.maxWidth = prevMaxW;
-              return { fullText, selected, lines: lines.map((l) => l.text) };
-            });
-
-            expect(forced.lines.length, `${lang} forced narrow container should wrap onto >=2 lines`).toBeGreaterThanOrEqual(2);
-            expect(forced.selected, `${lang} forced wrap selection matches verbatim`).toBe(forced.fullText);
-            for (let i = 0; i < forced.lines.length - 1; i++) {
-              expect(
-                forced.lines[i]!.endsWith("/"),
-                `${lang} forced wrap line ${i} broke mid-segment: ${JSON.stringify(forced.lines)}`,
-              ).toBe(true);
-            }
-          }
+          expect(measured.docOverflow, `${target.name} @ ${width}px docOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.pageOverflow, `${target.name} @ ${width}px pageOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.tableOverflow, `${target.name} @ ${width}px tableOverflow`).toBeLessThanOrEqual(1);
+          expect(measured.tdRight, `${target.name} @ ${width}px td stays inside viewport`).toBeLessThanOrEqual(measured.winW + 1);
+          expect(measured.wrappedLines, `${target.name} @ ${width}px 72-char token wraps cleanly`).toBeGreaterThanOrEqual(2);
         }
-      } finally {
-        await context.close();
       }
+    } finally {
+      await context.close();
     }
   });
 });

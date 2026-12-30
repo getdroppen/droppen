@@ -311,7 +311,7 @@ export function SettingsTableRow({ label, children }: { label: ReactNode; childr
   return (
     <tr>
       <td className="py-2 pr-4 pl-3 align-top font-mono text-2xs whitespace-nowrap text-faint md:pl-4">{label}</td>
-      <td className="py-2 pr-3 font-mono text-xs break-words text-fg md:pr-4 @min-[36rem]/settings:text-right">
+      <td className="py-2 pr-3 font-mono text-xs [overflow-wrap:anywhere] text-fg md:pr-4 @min-[36rem]/settings:text-right">
         {children}
       </td>
     </tr>

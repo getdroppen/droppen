@@ -341,22 +341,23 @@ export function AccountsSection({
               />
             ))}
           </div>
-          <p data-managed-dir-note="" className={cn("mt-2 text-xs leading-5 text-faint", SETTINGS_PROSE_MAX_WIDTH)}>
-            {t(
-              "OAuth and env accounts use Droppen's managed Claude config dir; local login accounts use your own CLI directory on this device.",
-            )}
+          <div data-managed-dir-note="" className="mt-2 flex flex-col gap-1">
+            <p className={cn("text-xs leading-5 text-faint", SETTINGS_PROSE_MAX_WIDTH)}>
+              {t(
+                "OAuth and env accounts use Droppen's managed Claude config dir; local login accounts use your own CLI directory on this device.",
+              )}
+            </p>
             {settings?.claudeManagedDir && (
-              <>
-                {" "}
-                <span className="whitespace-nowrap">· {t("managed config dir")}</span>{" "}
+              <p data-managed-dir-line="" className="text-xs leading-5 text-faint">
+                <span data-managed-dir-label="">{t("managed config dir")}</span>{" "}
                 <BreakablePath
                   data-managed-dir-path=""
                   path={settings.claudeManagedDir}
                   className="font-mono text-2xs text-muted"
                 />
-              </>
+              </p>
             )}
-          </p>
+          </div>
           {setDefault.isError && (
             <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
               {setDefault.error.message}
