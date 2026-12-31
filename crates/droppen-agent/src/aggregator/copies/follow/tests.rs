@@ -1479,10 +1479,8 @@ async fn timer_flush_starts_new_write_window() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn immediate_emit_after_a_long_fetch_currently_leaves_dirty_set() {
-    // Pins current behaviour: a batch sent at once does not clear `dirty`, so
-    // the timer sends the same copy once more. Waits on real HTTP have no
-    // timeout: the paused clock would run past it.
+async fn immediate_emit_after_a_long_fetch_clears_dirty() {
+    // Waits on real HTTP have no timeout: the paused clock would run past it.
     let signer = signing_key(27);
     let key = signer.verifying_key().to_bytes();
     let want = want_for(Kind::Session, "s-dirty-fetch");
@@ -1505,7 +1503,7 @@ async fn immediate_emit_after_a_long_fetch_currently_leaves_dirty_set() {
     assert_eq!(sent, rig.state_update(3, 3_000, feed_state(json!([{"text": "page"}]))));
     tokio::time::advance(SESSION_WRITE_EVERY).await;
     yield_loop().await;
-    assert_eq!(rig.drain_updates(), vec![sent]);
+    assert_eq!(rig.drain_updates(), vec![]);
     rig.stop_and_verify_clean().await;
     server.abort();
 }
@@ -1734,10 +1732,14 @@ async fn non_session_status_over_session_cap_is_still_emitted() {
     rig.stop_and_verify_clean().await;
 }
 
-// --- epilogue dirty flush ---
+// --- link close, stop & failure dirty flush ---
 
-async fn start_dirty_session(name: &str) -> Rig {
-    let (mut rig, mut writer) = Rig::fresh_with_writer(15, Kind::Session, name).await;
+async fn start_dirty_session_with(seed: u8, name: &str, pages: PageSource) -> (Rig, TestWriter) {
+    let signer = signing_key(seed);
+    let key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Session, name);
+    let mut writer = TestWriter::new(signer, want.stream);
+    let mut rig = Rig::start(want, key, TaskOpts::with_pages(pages)).await;
     let (u_sync, _) = rig.sync_initial_feed(&mut writer, "zero", 1_000).await;
     assert_eq!(u_sync, rig.state_update(1, 1_000, feed_state(json!([{"text": "zero"}]))));
 
@@ -1745,11 +1747,15 @@ async fn start_dirty_session(name: &str) -> Rig {
     rig.send_feed(&mut writer, 1, json!([{"text": "unsent"}]), 2_000);
     assert_eq!(rig.recv_gateway().await["headSeq"], 2);
     assert_eq!(rig.drain_updates(), vec![]);
-    rig
+    (rig, writer)
+}
+
+async fn start_dirty_session(name: &str) -> Rig {
+    start_dirty_session_with(15, name, dummy_pages()).await.0
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_flushes_dirty_state_on_link_close() {
+async fn link_close_flushes_dirty_state() {
     let mut rig = start_dirty_session("s-close").await;
     rig.hub.close();
     rig.join(5).await;
@@ -1763,28 +1769,307 @@ async fn epilogue_flushes_dirty_state_on_link_close() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_skips_dirty_flush_on_stop_cancel() {
+async fn clean_link_close_with_head_skips_flush() {
+    let (mut rig, mut writer) = Rig::fresh_with_writer(15, Kind::Session, "s-clean-close").await;
+    let _ = rig.sync_initial_feed(&mut writer, "zero", 1_000).await;
+
+    rig.hub.close();
+    rig.join(5).await;
+    assert_eq!(rig.drain_updates(), vec![]);
+    assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_skips_dirty_flush() {
     let rig = start_dirty_session("s-stop").await;
     // stop_and_verify_clean cancels stop, awaits task, asserts 0 extra updates, StreamUnsub, and channel release.
     rig.stop_and_verify_clean().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_currently_flushes_dirty_state_after_failure() {
-    // Pins current behaviour: exiting the loop on a frame error leaves `dirty`
-    // set and `stop` uncancelled, so the epilogue still emits the pending state
-    // after `Failed`.
+async fn dirty_link_close_with_stop_cancelled_skips_flush() {
+    // Repeat so `select!` hits the `rx.recv() => None` arm with `stop` already
+    // cancelled: it starts at one of three arms, so a run picks `None` one time
+    // in three (~2.3e-6 chance of never picking `None` across 32 runs).
+    for i in 0..32 {
+        let mut rig = start_dirty_session(&format!("s-close-stop-{i}")).await;
+        rig.hub.close();
+        rig.stop.cancel();
+        rig.join(5).await;
+        assert_eq!(rig.drain_updates(), vec![], "iteration {i}");
+        assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failure_skips_dirty_flush() {
     let mut rig = start_dirty_session("s-dirty-refused").await;
     rig.hub.send_refused(rig.ch, "limit");
     rig.join(5).await;
 
     assert_eq!(
         rig.drain_updates(),
-        vec![
-            failed_update(rig.machine_key, rig.want.stream, "refused: limit", false),
-            rig.state_update(2, 2_000, feed_state(json!([{"text": "zero"}, {"text": "unsent"}]))),
-        ]
+        vec![failed_update(rig.machine_key, rig.want.stream, "refused: limit", false)]
     );
     assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
     rig.hub.assert_channel_released(&rig.link, rig.ch).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_half_folded_batch_failure_emits_only_failed() {
+    let (rig, mut writer) = start_dirty_session_with(15, "s-dirty-half-fold", dummy_pages()).await;
+    let (key, stream) = (rig.machine_key, rig.want.stream);
+
+    // Body 0 mutates the fold; body 1 fails `Fold::apply`, leaving a half-folded
+    // slot past the bad batch's head that must never be emitted after `Failed`.
+    let rec1 = writer.append_feed(2, json!([{"text": "half-applied"}]));
+    let rec2 = writer.append_feed(99, json!([]));
+    rig.send_batch(vec![rec1, rec2], &writer.head(3_000));
+
+    let updates = rig.finish_and_verify_unsub().await;
+    assert_failed_matching(&updates, key, stream, |error| assert!(!error.is_empty()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_batch_too_large_emits_too_large_once() {
+    let signer = signing_key(15);
+    let machine_key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Session, "s-dirty-huge");
+    let mut writer = TestWriter::new(signer, want.stream);
+    let _ = writer.append_feed(0, json!([{"text": "seed"}]));
+    let near_state = feed_state(json!([{"text": "a".repeat(MAX_SESSION_BYTES - 500)}])).to_string();
+    assert!(near_state.len() <= MAX_SESSION_BYTES);
+
+    let mut rig = Rig::start(
+        want,
+        machine_key,
+        TaskOpts::resume(writer.head(1_000), near_state, machine_key, Vec::new()),
+    )
+    .await;
+    rig.send_synced(true);
+    assert!(matches!(rig.recv_update().await, ObservedUpdate::State { .. }));
+    let _ = rig.recv_gateway().await;
+
+    // A small batch within the write window leaves `dirty = true`.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rig.send_feed(&mut writer, 1, json!([{"text": "small"}]), 2_000);
+    assert_eq!(rig.recv_gateway().await["headSeq"], 2);
+    assert_eq!(rig.drain_updates(), vec![]);
+
+    // Next batch crosses `MAX_SESSION_BYTES`: must emit `TooLarge` exactly once.
+    rig.send_feed(&mut writer, 2, json!([{"text": "b".repeat(800)}]), 3_000);
+    rig.finish_expect_too_large().await;
+}
+
+// --- dirty + GONE without a cursor ---
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_skips_timer_emit_without_head() {
+    let mut rig = start_dirty_session("s-gone-timer").await;
+    rig.send_gone(10);
+
+    tokio::time::advance(SESSION_WRITE_EVERY + Duration::from_secs(5)).await;
+    yield_loop().await;
+    assert_eq!(rig.drain_updates(), vec![]);
+
+    rig.hub.close();
+    rig.join(5).await;
+    assert_eq!(rig.drain_updates(), vec![]);
+    assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_skips_link_close_flush_without_head() {
+    let mut rig = start_dirty_session("s-gone-close").await;
+    rig.send_gone(10);
+    yield_loop().await;
+
+    rig.hub.close();
+    rig.join(5).await;
+    assert_eq!(rig.drain_updates(), vec![]);
+    assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_reread_via_records_emits_full_copy_with_head() {
+    let (mut rig, writer) = start_dirty_session_with(16, "s-gone-recs", dummy_pages()).await;
+    let (stream, signer) = (rig.want.stream, writer.signer.clone());
+
+    rig.send_gone(10);
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+    assert_eq!(rig.drain_updates(), vec![]);
+
+    let mut rebuilt = TestWriter::new(signer.clone(), stream);
+    let r0 = rebuilt.append_feed(0, json!([{"text": "rebuilt-0"}]));
+    let r1 = rebuilt.append_feed(1, json!([{"text": "rebuilt-1"}]));
+    rig.send_batch(vec![r0, r1], &rebuilt.head(20_000));
+
+    let items = json!([{"text": "rebuilt-0"}, {"text": "rebuilt-1"}]);
+    assert_eq!(rig.recv_update().await, rig.state_update(2, 20_000, feed_state(items.clone())));
+    let gw = rig.recv_gateway().await;
+    assert_eq!(
+        (gw["reset"].as_bool(), gw["headSeq"].as_u64(), gw["bodies"][0]["items"].clone()),
+        (Some(true), Some(2), items)
+    );
+
+    // Re-reading within the write window holds back until the timer fires, then emits with the new head.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rig.send_gone(10);
+    let mut rebuilt2 = TestWriter::new(signer, stream);
+    rig.send_feed(&mut rebuilt2, 0, json!([{"text": "rebuilt-2"}]), 30_000);
+    assert_eq!(rig.recv_gateway().await["reset"], true);
+    assert_eq!(rig.drain_updates(), vec![]);
+
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    assert_eq!(
+        rig.recv_update().await,
+        rig.state_update(1, 30_000, feed_state(json!([{"text": "rebuilt-2"}])))
+    );
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_reread_after_the_window_is_emitted_once() {
+    let (mut rig, writer) = start_dirty_session_with(16, "s-gone-once", dummy_pages()).await;
+    rig.send_gone(10);
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+
+    let mut rebuilt = TestWriter::new(writer.signer.clone(), rig.want.stream);
+    rig.send_feed(&mut rebuilt, 0, json!([{"text": "rebuilt"}]), 20_000);
+    assert_eq!(
+        rig.recv_update().await,
+        rig.state_update(1, 20_000, feed_state(json!([{"text": "rebuilt"}])))
+    );
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_reread_via_checkpoint_emits_full_copy_with_head() {
+    let signer = signing_key(17);
+    let want = want_for(Kind::Session, "s-gone-cp");
+    let mut rebuilt = TestWriter::new(signer, want.stream);
+    for (i, label) in [(0, "cp-0"), (1, "cp-1")] {
+        let _ = rebuilt.append_feed(i, json!([{"text": label}]));
+    }
+    let p0 = rebuilt.seal_page(FMT_FEED_V1, br#"{"fromIndex":0,"items":[{"text":"cp-0"}],"endIndex":1}"#);
+    let p1 = rebuilt.seal_page(FMT_FEED_V1, br#"{"fromIndex":1,"items":[{"text":"cp-1"}],"endIndex":2}"#);
+    let (h0, h1) = (page_hash(&p0), page_hash(&p1));
+    let manifest = rebuilt.manifest(20_000, vec![h0, h1]);
+    let (pages, server) = spawn_page_server(HashMap::from([(h0, PageReply::Bytes(p0)), (h1, PageReply::Bytes(p1))])).await;
+
+    let (mut rig, _) = start_dirty_session_with(17, "s-gone-cp", pages).await;
+    rig.send_gone(10);
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+    assert_eq!(rig.drain_updates(), vec![]);
+
+    rig.send_checkpoint(2, &manifest);
+    // Waits on real HTTP have no timeout: the paused clock would run past it.
+    let sent = observe(rig.rx.recv().await.unwrap());
+    let items = json!([{"text": "cp-0"}, {"text": "cp-1"}]);
+    assert_eq!(sent, rig.state_update(2, 20_000, feed_state(items)));
+    let gw = serde_json::from_str::<Value>(&rig.gw_rx.recv().await.unwrap()).unwrap();
+    assert_eq!((gw["reset"].as_bool(), gw["headSeq"].as_u64()), (Some(true), Some(2)));
+    rig.stop_and_verify_clean().await;
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn dirty_gone_keeps_stored_head_and_floor_in_copies_db() {
+    use droppen_instance::paths::Paths;
+
+    use crate::aggregator::copies::state::Sub;
+
+    let signer = signing_key(18);
+    let machine_key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Session, "s-gone-db");
+    let mut writer = TestWriter::new(signer, want.stream);
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::for_instance(dir.path().to_path_buf(), "gone-db");
+    let (mut c, mut live) = crate::aggregator::copies::tests::live(&paths, &[HOST]);
+    let (link, mut hub) = FakeHub::new();
+    live.link = link.clone();
+    live.hosts[0].machine_key = machine_key;
+    live.hosts[0].first_key = machine_key;
+    live.hosts[0].keys = Keys(vec![(0, MK)]);
+    c.env.live.set_signers(&[(HOST.to_string(), machine_key)]);
+
+    let stop = CancellationToken::new();
+    live.subs.insert(
+        want.stream,
+        Sub {
+            want: want.clone(),
+            stop: stop.clone(),
+        },
+    );
+    let task = tokio::spawn(follow_stream(
+        TaskOpts::fresh().into_task(want.clone(), machine_key, link, live.tx.clone(), c.env.live.clone()),
+        stop.clone(),
+    ));
+    let (ch, _, _) = hub.recv_sub().await;
+
+    // Initial sync writes the copy with `head1` into `copies.db`.
+    let rec0 = writer.append_feed(0, json!([{"text": "zero"}]));
+    let head1 = writer.head(1_000);
+    hub.send_frame(Frame::Recs {
+        ch,
+        stream: want.stream,
+        records: vec![rec0],
+    });
+    hub.send_frame(Frame::Head { ch, head: head1.encode() });
+    hub.send_synced(ch, true);
+
+    let (signer_key, update) = tokio::time::timeout(Duration::from_secs(5), live.rx.recv()).await.unwrap().unwrap();
+    live.on_update_from(&mut c, Some(signer_key), update).ok().unwrap();
+    live.flush(&mut c, false).ok().unwrap();
+
+    let key = (HOST.to_string(), Kind::Session, "s-gone-db".to_string());
+    let row = c.store.as_ref().unwrap().row(HOST, Kind::Session, "s-gone-db").unwrap().unwrap();
+    assert_eq!(row.head.as_ref(), Some(&head1));
+    assert_eq!(live.stored[&key].floor, Some(Floor::of(&head1)));
+
+    // A deferred batch makes the follower dirty; `GONE` then clears its cursor.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let rec1 = writer.append_feed(1, json!([{"text": "unsent"}]));
+    hub.send_frame(Frame::Recs {
+        ch,
+        stream: want.stream,
+        records: vec![rec1],
+    });
+    hub.send_frame(Frame::Head {
+        ch,
+        head: writer.head(2_000).encode(),
+    });
+    yield_loop().await;
+    hub.send_frame(Frame::Gone {
+        ch,
+        stream: want.stream,
+        first_seq: 10,
+    });
+
+    // Neither the 10 s timer nor link close may overwrite `copies.db` with `head = None`.
+    tokio::time::advance(SESSION_WRITE_EVERY + Duration::from_secs(5)).await;
+    yield_loop().await;
+    while let Ok((signer_key, update)) = live.rx.try_recv() {
+        live.on_update_from(&mut c, Some(signer_key), update).ok().unwrap();
+    }
+    live.flush(&mut c, true).ok().unwrap();
+    let row = c.store.as_ref().unwrap().row(HOST, Kind::Session, "s-gone-db").unwrap().unwrap();
+    assert_eq!(row.head.as_ref(), Some(&head1), "timer after GONE must not clear stored head");
+    assert_eq!(live.stored[&key].floor, Some(Floor::of(&head1)));
+
+    hub.close();
+    tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+    while let Ok((signer_key, update)) = live.rx.try_recv() {
+        live.on_update_from(&mut c, Some(signer_key), update).ok().unwrap();
+    }
+    live.flush(&mut c, true).ok().unwrap();
+    let row = c.store.as_ref().unwrap().row(HOST, Kind::Session, "s-gone-db").unwrap().unwrap();
+    assert_eq!(row.head.as_ref(), Some(&head1), "link close after GONE must not clear stored head");
+    assert_eq!(live.stored[&key].floor, Some(Floor::of(&head1)));
 }

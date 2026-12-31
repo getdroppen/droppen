@@ -205,6 +205,14 @@ impl StreamFollower {
         self.last_emit.map_or_else(tokio::time::Instant::now, |at| at + SESSION_WRITE_EVERY)
     }
 
+    /// Whether deferred session changes have a cursor to flush under.
+    ///
+    /// `GONE` clears the follower's cursor while `synced` stays true; flushing
+    /// before a replacement head arrives would drop the stored cursor and floor.
+    fn can_flush_dirty(&self) -> bool {
+        self.dirty && self.follower.head().is_some()
+    }
+
     /// Emit the copy now, changed or not, and start a new write window.
     fn emit_now(&mut self) -> ControlFlow<()> {
         self.dirty = false;
@@ -407,8 +415,7 @@ impl StreamFollower {
             self.dirty = true;
             return ControlFlow::Continue(());
         }
-        self.last_emit = Some(now);
-        self.emit()
+        self.emit_now()
     }
 }
 
@@ -436,9 +443,16 @@ pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
         let frame = tokio::select! {
             frame = rx.recv() => match frame {
                 Some(frame) => frame,
-                None => break,
+                None => {
+                    // Only a link drop flushes deferred state; errors and `too_large`
+                    // leave the loop without emitting half-folded state or a second report.
+                    if stream.can_flush_dirty() && !stop.is_cancelled() {
+                        let _ = stream.emit();
+                    }
+                    break;
+                }
             },
-            () = tokio::time::sleep_until(due), if stream.dirty => {
+            () = tokio::time::sleep_until(due), if stream.can_flush_dirty() => {
                 if stream.emit_now().is_break() {
                     break;
                 }
@@ -449,10 +463,6 @@ pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
         if stream.step(frame, &stop).await.is_break() {
             break;
         }
-    }
-    // Stopped by the link or the copies task: what was folded and not sent goes now.
-    if stream.dirty && !stop.is_cancelled() {
-        let _ = stream.emit();
     }
     let _ = link.send_control(&DeviceToHub::StreamUnsub { ch });
     link.release(ch);
