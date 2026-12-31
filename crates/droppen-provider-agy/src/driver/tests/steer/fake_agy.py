@@ -27,11 +27,14 @@ Files in the session's directory change it for a while:
   refuse_next     refuses the next prompt sent mid-turn (removed once it has)
   slow_answer     ends the prompt before a new one this many ms after it
   deaf_after      closes its input after this many prompts, and goes on
+  full_after      reads nothing after this many prompts, with its input full to
+                  the last byte, until the file `reads_on` is there (Linux)
 """
 import json
 import os
 import sys
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "agy-log.jsonl")
@@ -65,6 +68,18 @@ def read_mark(name, default):
             return fh.read().strip()
     except FileNotFoundError:
         return default
+
+
+def fill_input():
+    """Fill this program's own input with blank lines, as far as it goes."""
+    pipe = os.open("/proc/self/fd/0", os.O_WRONLY | os.O_NONBLOCK)
+    for size in (4096, 1):
+        try:
+            while True:
+                os.write(pipe, b"\n" * size)
+        except BlockingIOError:
+            pass
+    os.close(pipe)
 
 
 class Session:
@@ -286,6 +301,8 @@ def main():
     session = None
     heard = 0
     for raw in sys.stdin:
+        if not raw.strip():
+            continue
         message = json.loads(raw)
         method, req_id, params = message.get("method"), message.get("id"), message.get("params") or {}
         if method is None:
@@ -314,6 +331,11 @@ def main():
                 os.close(0)
                 log("deaf")
                 threading.Event().wait()
+            if heard == int(read_mark("full_after", "0")):
+                fill_input()
+                log("full")
+                while not marked("reads_on"):
+                    time.sleep(0.005)
         elif method == "session/cancel":
             session.cancel()
         elif req_id is not None:

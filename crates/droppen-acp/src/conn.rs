@@ -575,6 +575,12 @@ impl Conn {
         Ok(self.writer.send(&JsonRpcMessage::wrap(cancel)).await?)
     }
 
+    /// Whether the agent can still be sent anything: not once its stdin was
+    /// closed, or a write to it broke off part way.
+    pub async fn takes_input(&self) -> bool {
+        self.writer.0.lock().await.is_some()
+    }
+
     /// Close the agent's stdin: how an ACP agent over stdio is told to exit.
     pub async fn close(&mut self) {
         self.writer.close().await;

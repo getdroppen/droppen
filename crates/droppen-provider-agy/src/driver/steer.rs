@@ -136,14 +136,20 @@ impl Driver {
                 Ok((prompt, place))
             }
             Err(error) => {
-                // agy did not get the whole line, so it has no message; and
-                // with the rest of it missing it can be told nothing more, a
-                // stop included. Its end is the turn's (`handle_closed`).
-                tracing::warn!(session = %self.session_id, %error, "Antigravity takes no more input; ending it");
+                // agy did not get the whole line, so it has no message.
+                tracing::warn!(session = %self.session_id, %error, "Antigravity did not take a message sent into its turn");
                 self.back_in_queue(place);
-                self.runtime.process.kill().await;
+                self.end_if_deaf().await;
                 Err(QueueOutcome::Unreachable)
             }
+        }
+    }
+
+    /// End an agy that takes no more input: it can be told nothing, a stop
+    /// included. Its end is the turn's (`handle_closed`).
+    async fn end_if_deaf(&mut self) {
+        if !self.runtime.conn.takes_input().await {
+            self.runtime.process.kill().await;
         }
     }
 

@@ -223,3 +223,23 @@ async fn nothing_is_steered_into_a_turn_being_stopped() {
     live.assert_delivered_once(&qid, "after the stop");
     live.close().await;
 }
+
+/// A message agy read nothing of is not agy's, and agy can be sent more: it
+/// waits, and is sent when the turn is over.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_message_agy_has_no_room_for_waits_for_its_own_turn() {
+    let bench = Bench::new();
+    let live = bench.start_with("wait:go", &[("full_after", "1")], &SendOptions::default()).await;
+    wait_for("agy's input full", || live.log("full").len() == 1).await;
+    let qid = live.queue("kept whole").await;
+    assert_eq!(live.steer(&qid).await, QueueOutcome::Unreachable);
+    assert_waits(&live, &qid, "kept whole");
+
+    live.mark("reads_on");
+    live.mark("go");
+    live.until_at_rest().await;
+    live.assert_delivered_once(&qid, "kept whole");
+    assert_eq!(live.rows_of("turn_end").len(), 2, "{:?}", live.rows());
+    live.close().await;
+}
