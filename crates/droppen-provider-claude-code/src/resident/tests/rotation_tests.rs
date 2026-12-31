@@ -10,14 +10,14 @@ use droppen_base::time::parse_iso_ms;
 /// The `result` a refused turn ends with, as claude 2.1.266 writes it — the
 /// apostrophe in "You've" dropped, because the line has to fit inside a
 /// single-quoted shell string.
-const SESSION_LIMIT: &str =
+pub(super) const SESSION_LIMIT: &str =
     r#"{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit","api_error_status":429}"#;
 
 /// The Fable weekly refusal, word for word but for the same apostrophe.
 const FABLE_LIMIT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"You have reached your Fable limit. Switch to another model, or manage usage credits at claude.ai/settings/usage?from=cc_cli_limit_message, to continue.","api_error_status":429}"#;
 
 /// An ordinary finished turn.
-const TURN_OK: &str = r#"{"type":"result","subtype":"success","is_error":false}"#;
+pub(super) const TURN_OK: &str = r#"{"type":"result","subtype":"success","is_error":false}"#;
 
 /// A claude refused on its first message — the refused `rate_limit_event`
 /// for `window` and then `result`, the order every recording shows — that
@@ -26,7 +26,7 @@ const TURN_OK: &str = r#"{"type":"result","subtype":"success","is_error":false}"
 /// `$GO`, so a test can queue messages behind it. The counter is not `n`:
 /// `await_go` is a shell function, and shell functions share their
 /// caller's variables.
-fn refused_once(window: &str, resets_at: i64, result: &str, before: &str) -> String {
+pub(super) fn refused_once(window: &str, resets_at: i64, result: &str, before: &str) -> String {
     format!(
         r#"
 turns=0
@@ -51,7 +51,7 @@ done
 /// The `claude` a rotation's respawn finds: it notes its argv and which
 /// token it was given — a fake one, minted by the test — and answers every
 /// message with `answer`.
-fn rotated_claude(answer: &str) -> String {
+pub(super) fn rotated_claude(answer: &str) -> String {
     format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$SPAWNS"
@@ -83,7 +83,7 @@ fn fake_token(label: &str) -> String {
 /// Store `wanted` accounts in `home` — `(label, oauth)`: an OAuth account
 /// is in the pool by default, an env one is not — bind the session to the
 /// first, and describe a process started under it running `model`.
-async fn accounts_in(home: &Path, wanted: &[(&str, bool)], model: Option<&str>) -> (Vec<droppen_accounts::store::Account>, Fingerprint) {
+pub(super) async fn accounts_in(home: &Path, wanted: &[(&str, bool)], model: Option<&str>) -> (Vec<droppen_accounts::store::Account>, Fingerprint) {
     use droppen_accounts::store::{AccountsStore, Credential};
     use droppen_base::env_block::parse_env_block;
     let store = AccountsStore::new(Arc::new(Paths::new(home.to_path_buf())), logins());
@@ -756,6 +756,7 @@ fn journalled(id: &str, text: &str, fingerprint: &Fingerprint, rotation_attempt:
         steered: false,
         rotation_attempt,
         continuation,
+        inherited_permission: false,
     }
 }
 

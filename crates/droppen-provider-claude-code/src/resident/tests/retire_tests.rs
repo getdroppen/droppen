@@ -1162,6 +1162,7 @@ async fn m6_and_l1_stale_archived_respects_queue_and_non_destructive_unarchive_b
                 steered: false,
                 rotation_attempt: 0,
                 continuation: None,
+                inherited_permission: false,
             }],
             transcript: Some(r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-m6-q","name":"AskUserQuestion"}]}}"#.to_string()),
             resident_idle: None,

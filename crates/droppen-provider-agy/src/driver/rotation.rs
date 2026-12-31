@@ -5,10 +5,12 @@ use droppen_accounts::rest;
 use droppen_accounts::rotation;
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
+use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::rotation::{
     build_hold_decision, build_switch_decision, evaluate_hold, record_decision_and_alert, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
     RotationScope, SwitchPlan,
 };
+use droppen_provider::{LivePermission, LivePermissionPolicy};
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
 
@@ -158,7 +160,18 @@ impl Driver {
             tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
             return false;
         }
-        if let Err(error) = self.respawn(Some(plan.to.id.clone()), self.turbo, true, false).await {
+        let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
+        let target_turbo = match self.host.live_permission(
+            Source::Agy,
+            &self.session_id,
+            None,
+            live_mode.as_deref(),
+            LivePermissionPolicy::ApplyNonWidening,
+        ) {
+            LivePermission::Stored(stored) => stored == TURBO_PERMISSION,
+            LivePermission::KeepLive | LivePermission::Explicit(_) => self.turbo,
+        };
+        if let Err(error) = self.respawn(Some(plan.to.id.clone()), target_turbo, true, false).await {
             tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
             let _ = self
                 .host
@@ -204,7 +217,11 @@ impl Driver {
                 files: Vec::new(),
                 model: failed_msg.and_then(|m| m.model.clone()),
                 effort: failed_msg.and_then(|m| m.effort.clone()),
+                // Preserve the interrupted turn's mode for `KeepLive` (e.g.
+                // explicit `plan` with no stored pick), while marking
+                // `explicit_permission: false` so a stored pick governs it.
                 permission: failed_msg.and_then(|m| m.permission.clone()),
+                explicit_permission: false,
                 account: Some(plan.to.id.clone()),
                 pinned_account: false,
                 switches: switches.saturating_add(1),
@@ -264,6 +281,7 @@ impl Driver {
                         model: None,
                         effort: None,
                         permission: None,
+                        explicit_permission: false,
                         account: Some(hold.account.clone()),
                         pinned_account: false,
                         switches: hold.switches,

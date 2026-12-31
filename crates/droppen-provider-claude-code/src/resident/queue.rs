@@ -304,7 +304,11 @@ impl Driver {
         if let Some(hold) = self.take_hold() {
             self.release_hold(hold, None, "a held message was steered");
         }
-        if !self.takes(&self.queue[at].fingerprint) && !self.window_waits_for_background(&self.queue[at].fingerprint).await {
+        let resolved = match self.resolve_turn_permission(&self.queue[at]) {
+            Ok(resolved) => resolved,
+            Err(reason) => return QueueOutcome::Refused { reason },
+        };
+        if !self.takes_resolved(&resolved) && !self.window_waits_for_background(&resolved.fingerprint).await {
             return self.restart_for_steer(at).await;
         }
         // Before the write, so the fold this message may become cannot land in
@@ -401,11 +405,15 @@ impl Driver {
     /// Both carry what differs, because a refusal that does not name the
     /// setting in the way is a mystery rather than a message.
     pub(super) async fn restart_for_steer(&mut self, at: usize) -> QueueOutcome {
-        let differences = self.differences_from_live(&self.queue[at].fingerprint);
+        let resolved = match self.resolve_turn_permission(&self.queue[at]) {
+            Ok(resolved) => resolved,
+            Err(reason) => return QueueOutcome::Refused { reason },
+        };
+        let differences = self.differences_from_live(&resolved.fingerprint);
         if self.turn.is_some() {
             return QueueOutcome::NeedsRestart { differences };
         }
-        let Some(wanted) = self.queue[at].recipe.clone() else {
+        let Some(wanted) = resolved.recipe else {
             return QueueOutcome::NeedsRestart { differences };
         };
         let pending = self.queue.remove(at).expect("the index came from this queue");

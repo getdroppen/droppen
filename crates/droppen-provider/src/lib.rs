@@ -41,7 +41,7 @@ pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_R
 pub use common::{AnswerOutcome, ApplyOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
+pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, LivePermission, LivePermissionPolicy, ProviderRuns, RunEntry, RunHost, RunState};
 pub use operations::{first_ahead_push, Sent};
 pub use options::{
     attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
@@ -201,6 +201,176 @@ mod tests {
         assert_eq!(
             redacted,
             "401 for [redacted] (bare: [redacted]) and env [redacted] plus sk-ant-\u{2026}[redacted]"
+        );
+    }
+
+    #[test]
+    fn live_permission_enforces_stored_picks_per_policy_without_widening() {
+        struct MemPicks(std::sync::Mutex<Option<String>>);
+        impl PermissionPicks for MemPicks {
+            fn fell_back(&self, _source: Source, _id: &str, permission: &str) {
+                *self.0.lock().unwrap() = Some(permission.to_owned());
+            }
+            fn stored_permission(&self, _source: Source, _id: &str) -> Option<String> {
+                self.0.lock().unwrap().clone()
+            }
+            fn clear_stale_picks(&self, _source: Source, _id: &str, stale: &StalePicks) {
+                if stale.permission.is_some() {
+                    *self.0.lock().unwrap() = None;
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let registry = testing::injection_registry(home.path());
+        let picks = Arc::new(MemPicks(std::sync::Mutex::new(None)));
+        registry.host.attach_picks(picks.clone());
+
+        // No stored pick -> keep live under both policies.
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
+                LivePermission::KeepLive
+            );
+        }
+
+        // Explicit permission always wins (except Ignore).
+        *picks.0.lock().unwrap() = Some("plan".into());
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry
+                    .host
+                    .live_permission(Source::Claude, "s1", Some("bypassPermissions"), Some("auto"), policy),
+                LivePermission::Explicit("bypassPermissions".into())
+            );
+        }
+
+        // Ignore (instant chat) always keeps live.
+        assert_eq!(
+            registry
+                .host
+                .live_permission(Source::Claude, "s1", Some("plan"), Some("auto"), LivePermissionPolicy::Ignore),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry
+                .host
+                .live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), LivePermissionPolicy::Ignore),
+            LivePermission::KeepLive
+        );
+
+        // Stored safe tightens dangerous or unknown live process under both policies.
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry
+                    .host
+                    .live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
+                LivePermission::Stored("plan".into())
+            );
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, None, policy),
+                LivePermission::Stored("plan".into())
+            );
+        }
+
+        // Safe -> safe: TightenDangerous keeps live; ApplyNonWidening adopts stored.
+        assert_eq!(
+            registry.host.live_permission(
+                Source::Claude,
+                "s1",
+                None,
+                Some("acceptEdits"),
+                LivePermissionPolicy::TightenDangerous
+            ),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry.host.live_permission(
+                Source::Codex,
+                "s1",
+                None,
+                Some("auto"),
+                LivePermissionPolicy::ApplyNonWidening
+            ),
+            LivePermission::Stored("plan".into())
+        );
+
+        // Stored dangerous NEVER widens a safe or unknown live process.
+        *picks.0.lock().unwrap() = Some("bypassPermissions".into());
+        for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, Some("auto"), policy),
+                LivePermission::KeepLive
+            );
+            assert_eq!(
+                registry.host.live_permission(Source::Claude, "s1", None, None, policy),
+                LivePermission::KeepLive
+            );
+        }
+
+        // Stored dangerous while already dangerous: TightenDangerous keeps live, ApplyNonWidening adopts.
+        assert_eq!(
+            registry.host.live_permission(
+                Source::Claude,
+                "s1",
+                None,
+                Some("bypassPermissions"),
+                LivePermissionPolicy::TightenDangerous
+            ),
+            LivePermission::KeepLive
+        );
+        assert_eq!(
+            registry.host.live_permission(
+                Source::Codex,
+                "s1",
+                None,
+                Some("full-access"),
+                LivePermissionPolicy::ApplyNonWidening
+            ),
+            LivePermission::Stored("bypassPermissions".into())
+        );
+
+        // Stale stored pick while dangerous refuses without clearing pick, records
+        // a Skipped notice (cleared once a supported mode is picked), and dedups
+        // repeated refusals to a single notice.
+        *picks.0.lock().unwrap() = Some("removed-mode".into());
+        for _ in 0..5 {
+            let err = registry
+                .host
+                .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("yolo"))
+                .expect_err("dangerous live process must refuse stale stored pick");
+            assert!(err.contains("yolo") && err.contains("removed-mode"), "{err}");
+        }
+        assert_eq!(
+            picks.0.lock().unwrap().as_deref(),
+            Some("removed-mode"),
+            "stored pick must remain so subsequent messages are also refused"
+        );
+        let notices = registry.host.session_notices(Source::Acp, "s1");
+        assert_eq!(notices.len(), 1, "5 identical dangerous refusals must leave a single notice: {notices:?}");
+        assert!(
+            notices[0].starts_with("Skipped saved permission mode \"removed-mode\"")
+                && notices[0].contains("yolo")
+                && notices[0].contains("was refused")
+                && notices[0].contains("at the time"),
+            "unexpected dangerous refusal notice: {:?}",
+            notices[0]
+        );
+        registry.host.clear_notices(Source::Acp, "s1");
+
+        // Stale stored pick while safe clears pick, records the clear notice, and allows turn.
+        registry
+            .host
+            .reject_or_clear_stale_live_permission(Source::Acp, "s1", "Agent", "removed-mode", Some("plan"))
+            .expect("safe live process clears stale pick");
+        assert_eq!(*picks.0.lock().unwrap(), None);
+        assert!(
+            registry
+                .host
+                .session_notices(Source::Acp, "s1")
+                .iter()
+                .any(|n| n.starts_with("Skipped saved permission mode") && n.contains("removed-mode")),
+            "clearing stale pick while safe must record the Skipped notice"
         );
     }
 }

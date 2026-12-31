@@ -25,7 +25,9 @@ use droppen_acp::runtime::{build_prompt_blocks, Transcript};
 use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::{InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent};
+use droppen_provider::{
+    InjectError, LivePermission, LivePermissionPolicy, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
+};
 use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
@@ -38,6 +40,13 @@ use idle::IdleState;
 use mcp::{AgyRuntime, McpRenewal};
 use rotation::{RotationAction, RotationState};
 use soft_limit::LastWords;
+
+/// Source of a dequeued turn's permission mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnPermissionSource {
+    Message,
+    Stored,
+}
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
@@ -465,7 +474,7 @@ impl Driver {
         if self.fatal.is_some() || self.turn.in_flight.is_some() || self.rotation.hold.is_some() {
             return;
         }
-        let (next, turn_id) = {
+        let (mut next, turn_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(msg) = guard.queue.pop_front() else {
                 return;
@@ -474,6 +483,7 @@ impl Driver {
             guard.turns += 1;
             (msg, guard.turns)
         };
+        let permission_source = self.resolve_queued_permission(&mut next);
         self.host.poke_feed(Source::Agy, &self.session_id);
 
         // Check if session account binding, Turbo flag, or extra MCP servers
@@ -514,7 +524,7 @@ impl Driver {
         self.idle.guard.on_busy();
 
         // Apply model, effort, and permission mode if requested.
-        if let Err(error) = self.configure_turn(&next).await {
+        if let Err(error) = self.configure_turn(&next, permission_source).await {
             self.finish_failed(&next, &error.to_string()).await;
             return;
         }
@@ -587,7 +597,34 @@ impl Driver {
         Ok(true)
     }
 
-    async fn configure_turn(&mut self, msg: &Message) -> Result<(), InjectError> {
+    /// Re-check the stored permission pick at dequeue time for a message without
+    /// an explicit permission, preserving new-message safe→turbo while tightening
+    /// queued messages and never widening a queued message into Turbo.
+    fn resolve_queued_permission(&self, next: &mut Message) -> TurnPermissionSource {
+        if next.explicit_permission {
+            return TurnPermissionSource::Message;
+        }
+        let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
+        match self.host.live_permission(Source::Agy, &self.session_id, None, live_mode.as_deref(), LivePermissionPolicy::ApplyNonWidening) {
+            LivePermission::Stored(stored) => {
+                next.permission = Some(stored);
+                TurnPermissionSource::Stored
+            }
+            LivePermission::KeepLive => {
+                if let Some(enqueued) = next.permission.as_deref() {
+                    if droppen_provider::models::is_dangerous_permission(enqueued)
+                        && !self.host.picks.get().is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued))
+                    {
+                        next.permission = None;
+                    }
+                }
+                TurnPermissionSource::Message
+            }
+            LivePermission::Explicit(_) => TurnPermissionSource::Message,
+        }
+    }
+
+    async fn configure_turn(&mut self, msg: &Message, permission_source: TurnPermissionSource) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
             changed |= self.set_category_option(category::MODEL, "model", model).await?;
@@ -596,8 +633,25 @@ impl Driver {
             changed |= self.set_category_option(category::THOUGHT_LEVEL, "effort", effort).await?;
         }
         if let Some(permission) = msg.permission.as_deref().filter(|p| *p != TURBO_PERMISSION) {
-            let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
-            if has_mode_option {
+            let (has_mode_option, offered) = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mode_option = option_for(&guard.options, category::MODE);
+                let offered = if let Some(option) = mode_option {
+                    option.accepts(permission)
+                } else if let Some(modes) = &guard.modes {
+                    modes.accepts(permission)
+                } else {
+                    false
+                };
+                (mode_option.is_some(), offered)
+            };
+            if permission_source == TurnPermissionSource::Stored && !offered {
+                // Non-turbo picks already exited Turbo via `respawn` in `pump`,
+                // so the live process is safe and we clear the stale pick like
+                // cold resume.
+                self.host
+                    .clear_stale_live_permission(Source::Agy, &self.session_id, "Antigravity", permission);
+            } else if has_mode_option {
                 changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
             } else {
                 changed |= self.set_legacy_mode(permission).await;

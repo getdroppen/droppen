@@ -698,6 +698,7 @@ impl Drop for Placeholder {
 
 fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> Message {
     let picked = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let explicit_permission = picked(&options.permission);
     Message {
         id: options.message_id.clone().unwrap_or_else(new_uuid),
         text: text.to_string(),
@@ -705,7 +706,8 @@ fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> 
         files: options.files.clone(),
         model: picked(&options.model).or_else(|| picked(&options.picks.model)),
         effort: picked(&options.effort).or_else(|| picked(&options.picks.effort)),
-        permission: picked(&options.permission).or_else(|| picked(&options.picks.permission)),
+        explicit_permission: explicit_permission.is_some(),
+        permission: explicit_permission.or_else(|| picked(&options.picks.permission)),
         account,
         pinned_account: false,
         switches: 0,

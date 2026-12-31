@@ -19,7 +19,7 @@ use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
 use crate::decoration::SpawnDecoration;
 #[cfg(any(test, feature = "test-support"))]
 use crate::testing;
-use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds};
+use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks};
 use crate::{drafts, gate, idle_exit, permissions, questions, receipts, runs, shim};
 
 #[cfg(doc)]
@@ -302,6 +302,30 @@ impl InjectionRegistry {
     }
 }
 
+/// Policy for applying a session's stored permission pick on a live process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivePermissionPolicy {
+    /// Never apply stored picks (instant chats).
+    Ignore,
+    /// Only tighten a dangerous or unknown live process to a stored safe mode;
+    /// leave safe-to-safe transitions unchanged (ACP, Claude Code).
+    TightenDangerous,
+    /// Apply any stored pick unless it would widen a safe or unknown live
+    /// process into a dangerous mode (Codex, Antigravity).
+    ApplyNonWidening,
+}
+
+/// Effective permission resolved for a live turn or steer ([`RunHost::live_permission`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LivePermission {
+    /// Keep the running process's current permission mode.
+    KeepLive,
+    /// Permission explicitly specified on the message itself.
+    Explicit(String),
+    /// Permission adopted from the session's stored pick at dequeue or steer time.
+    Stored(String),
+}
+
 impl RunHost {
     /// The host of a registry's runs, the watchdog timed as the environment
     /// asks ([`InjectionRegistry::new`]).
@@ -376,6 +400,92 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Resolve the effective permission mode for a message about to start a
+    /// turn on, or steer into, a live resident process.
+    ///
+    /// - [`LivePermissionPolicy::Ignore`] always keeps live.
+    /// - Explicit message permission always wins; missing stored pick keeps live.
+    /// - [`LivePermissionPolicy::TightenDangerous`] adopts a stored safe mode
+    ///   only when the live mode is dangerous or unknown.
+    /// - [`LivePermissionPolicy::ApplyNonWidening`] adopts any stored pick
+    ///   except dangerous over a non-dangerous (safe or unknown) live mode.
+    pub fn live_permission(
+        &self,
+        source: Source,
+        id: &str,
+        explicit: Option<&str>,
+        live_mode: Option<&str>,
+        policy: LivePermissionPolicy,
+    ) -> LivePermission {
+        if policy == LivePermissionPolicy::Ignore {
+            return LivePermission::KeepLive;
+        }
+        if let Some(explicit) = explicit.map(str::trim).filter(|mode| !mode.is_empty()) {
+            return LivePermission::Explicit(explicit.to_owned());
+        }
+        let Some(stored) = self
+            .picks
+            .get()
+            .and_then(|picks| picks.stored_permission(source, id))
+            .map(|mode| mode.trim().to_owned())
+            .filter(|mode| !mode.is_empty())
+        else {
+            return LivePermission::KeepLive;
+        };
+        let stored_dangerous = crate::models::is_dangerous_permission(&stored);
+        let live_dangerous = live_mode.is_some_and(crate::models::is_dangerous_permission);
+        match policy {
+            LivePermissionPolicy::Ignore => LivePermission::KeepLive,
+            LivePermissionPolicy::TightenDangerous if !stored_dangerous && (live_mode.is_none() || live_dangerous) => {
+                LivePermission::Stored(stored)
+            }
+            LivePermissionPolicy::ApplyNonWidening if !stored_dangerous || live_dangerous => LivePermission::Stored(stored),
+            _ => LivePermission::KeepLive,
+        }
+    }
+
+    /// Clear a stale stored permission pick, log a warning, and record a notice.
+    pub fn clear_stale_live_permission(&self, source: Source, id: &str, provider: &str, picked: &str) {
+        if let Some(picks) = self.picks.get() {
+            picks.clear_stale_picks(source, id, &StalePicks { permission: Some(picked.to_owned()), ..Default::default() });
+        }
+        let label = self.redact(picked);
+        tracing::warn!(?source, session = %id, permission = %label, provider, "skipping stale stored permission");
+        self.record_notice(source, id, format!("Skipped saved permission mode \"{label}\" because {provider} no longer offers it."));
+    }
+
+    /// Handle a stored permission pick that `provider` no longer offers on a
+    /// live session: refuse (keeping the stored pick so later messages are also
+    /// refused, and recording a deduplicated notice cleared once a supported
+    /// mode is picked) when `live_mode` is dangerous; otherwise clear it and
+    /// proceed.
+    pub fn reject_or_clear_stale_live_permission(
+        &self,
+        source: Source,
+        id: &str,
+        provider: &str,
+        picked: &str,
+        live_mode: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(running) = live_mode.filter(|mode| crate::models::is_dangerous_permission(mode)) {
+            let label = self.redact(picked);
+            tracing::warn!(?source, session = %id, permission = %label, running, provider, "refusing turn for stale stored permission on dangerous live process");
+            self.record_notice(
+                source,
+                id,
+                format!(
+                    "Skipped saved permission mode \"{label}\" because {provider} no longer offers it. A message without its own mode was refused because the session was in dangerous mode \"{running}\" at the time; pick a supported mode."
+                ),
+            );
+            let reason = format!(
+                "{provider} is still in dangerous permission mode \"{running}\" and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
+            );
+            return Err(reason);
+        }
+        self.clear_stale_live_permission(source, id, provider, picked);
+        Ok(())
     }
 
     /// Give [`RunHost::redact`] an additional exact-value secret source

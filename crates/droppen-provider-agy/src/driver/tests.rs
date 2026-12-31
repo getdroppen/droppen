@@ -345,7 +345,7 @@ for raw in sys.stdin:
         for block in params.get("prompt", []):
             if isinstance(block, dict) and block.get("type") == "text":
                 prompt_text += block.get("text", "")
-        log({{"cmd": "prompt", "sid": sid, "text": prompt_text, "model": active_model, "mode": active_mode, "pid": os.getpid(), "gemini_dir": gemini_dir}})
+        log({{"cmd": "prompt", "sid": sid, "text": prompt_text, "model": active_model, "mode": active_mode, "turbo": ("--dangerously-skip-permissions" in args), "pid": os.getpid(), "gemini_dir": gemini_dir}})
         is_limited = LIMIT_MARKER is None or (LIMIT_MARKER in gemini_dir)
         if "LIMIT_EOF_NOW" in prompt_text and is_limited:
             sys.stderr.write("You have exhausted your capacity on this model. Your quota will reset after 2h 15m.\n")
@@ -528,6 +528,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         model: None,
         effort: None,
         permission: None,
+        explicit_permission: false,
         account: None,
         pinned_account: false,
         switches: 0,
@@ -541,6 +542,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         model: None,
         effort: None,
         permission: None,
+        explicit_permission: false,
         account: None,
         pinned_account: false,
         switches: 1,
@@ -554,6 +556,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         model: None,
         effort: None,
         permission: None,
+        explicit_permission: false,
         account: None,
         pinned_account: false,
         switches: 0,

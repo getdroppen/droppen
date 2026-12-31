@@ -2,6 +2,9 @@
 
 use std::time::Duration;
 
+use droppen_provider::{LivePermission, LivePermissionPolicy};
+use droppen_sessions::Source;
+
 use crate::protocol::{category, option_for, ConfigOption};
 use crate::sessions::Record;
 
@@ -53,12 +56,46 @@ impl Driver {
                 return Err(unset);
             }
         }
-        if let Some(picked) = message.permission.as_deref() {
-            self.set_permission_mode(&name, picked).await?;
+        let current = current_mode(&self.state.options, self.state.modes.as_ref());
+        match self.runs.host.live_permission(
+            Source::Acp,
+            &self.id,
+            message.permission.as_deref(),
+            current.as_deref(),
+            LivePermissionPolicy::TightenDangerous,
+        ) {
+            LivePermission::KeepLive => {}
+            LivePermission::Explicit(picked) => {
+                self.set_permission_mode(&name, &picked).await?;
+            }
+            LivePermission::Stored(picked) => {
+                self.apply_stored_permission(&name, &picked, current.as_deref()).await?;
+            }
         }
         // Published with the turn's start or its failure, not here: the session
         // reads as starting in between ([`State::preparing`]).
         Ok(())
+    }
+
+    /// Apply a stored permission pick resolved at turn start.
+    ///
+    /// If the agent still offers `picked`, switches via [`Self::set_permission_mode`].
+    /// Otherwise delegates to [`droppen_provider::RunHost::reject_or_clear_stale_live_permission`].
+    async fn apply_stored_permission(&mut self, name: &str, picked: &str, current: Option<&str>) -> Result<(), Unset> {
+        let offered = if let Some(option) = option_for(&self.state.options, category::MODE) {
+            option.accepts(picked)
+        } else if let Some(modes) = &self.state.modes {
+            modes.accepts(picked)
+        } else {
+            false
+        };
+        if offered {
+            return self.set_permission_mode(name, picked).await;
+        }
+        self.runs
+            .host
+            .reject_or_clear_stale_live_permission(Source::Acp, &self.id, name, picked, current)
+            .map_err(Unset::Refused)
     }
 
     /// Set the session's effort to `wanted`, where it differs, on the ladder of

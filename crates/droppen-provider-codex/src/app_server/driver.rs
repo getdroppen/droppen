@@ -5,6 +5,14 @@ use super::*;
 mod dispatch;
 mod idle;
 
+/// Stored-pick permission override for an in-flight `turn/start`, kept off the
+/// queued [`Message`] so a refused RPC re-reads the store on retry.
+pub(super) struct InflightTurnPermission {
+    pub(super) request_id: String,
+    pub(super) permission: String,
+    pub(super) sandbox_policy: Value,
+}
+
 pub(super) struct Driver {
     pub(super) runs: Arc<CodexRuns>,
     pub(super) record: runs::RunRecord<CodexRun>,
@@ -48,6 +56,8 @@ pub(super) struct Driver {
     pub(super) mcp: super::mcp::DriverMcp,
     /// Post-restart approval reconciliation state.
     pub(super) approvals: super::approval::DriverApprovals,
+    /// Stored-pick permission override for the `turn/start` awaiting RPC ack.
+    pub(super) inflight_turn_permission: Option<InflightTurnPermission>,
 }
 
 impl Driver {
@@ -104,6 +114,24 @@ impl Driver {
         }
         let id = format!("{}:{}", if steer { "steer" } else { "start" }, self.state.queue[index].id);
         if !steer {
+            match self.prepare_turn_permission(index) {
+                Ok(override_perm) => {
+                    self.inflight_turn_permission = override_perm.map(|(permission, sandbox_policy)| {
+                        InflightTurnPermission { request_id: id.clone(), permission, sandbox_policy }
+                    });
+                }
+                Err(reason) => {
+                    self.inflight_turn_permission = None;
+                    let dropped = self.state.queue.remove(index);
+                    self.runs.host.note_receipt(Source::Codex, &self.record.session_id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                    self.finish(Some(reason.clone()), false);
+                    if let Some(reply) = self.replies.remove(&dropped.id) {
+                        let _ = reply.send(QueueOutcome::Refused { reason });
+                    }
+                    self.checkpoint();
+                    return Ok(());
+                }
+            }
             self.running();
             // A Stop kept for a message is for that message's start: taken
             // when it starts, and left for it when another starts first.
@@ -193,7 +221,7 @@ impl Driver {
                 break;
             }
             self.maybe_reconcile_permissions().await;
-            if self.link.at() >= self.link.total()
+            while self.link.at() >= self.link.total()
                 && self.state.archive_request.is_none()
                 && self.state.active.is_none()
                 && !self.state.paused
@@ -208,6 +236,7 @@ impl Driver {
                     self.state.paused = true;
                     self.finish(Some(error.to_string()), false);
                     self.checkpoint();
+                    break;
                 }
             }
             if self.state.archived || self.retiring {

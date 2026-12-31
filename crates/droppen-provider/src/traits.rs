@@ -75,6 +75,15 @@ pub trait PermissionPicks: Send + Sync {
         true
     }
 
+    /// The session's currently stored permission pick, if any.
+    ///
+    /// Read synchronously by drivers when a message without an explicit
+    /// permission is about to start a turn or be evaluated for steering.
+    /// Returns `None` when no pick is stored or the store does not track picks.
+    fn stored_permission(&self, _source: Source, _id: &str) -> Option<String> {
+        None
+    }
+
     /// Clear the persisted picks a cold resume skipped as stale, so the next
     /// cold resume does not skip them and say so again (N6). Each is cleared
     /// only while it is still the value `stale` names, the one the resume
