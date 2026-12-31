@@ -1277,3 +1277,64 @@ async fn live_claude_reattached_hold_lift_without_continuation_honors_stored_saf
         harness.respawns()
     );
 }
+
+/// Instant chats never carry a permission mode, so a legacy journalled chat
+/// message that recorded one must still be dropped across a server restart
+/// instead of being kept by `fits_but_for_login` and triggering a respawn loop.
+#[tokio::test]
+async fn live_claude_reattached_legacy_chat_with_permission_is_dropped_without_respawn_loop() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_, bare_a) = accounts_in(home.path(), &[("a@work", true)], None).await;
+    let live_chat = Fingerprint {
+        chat: true,
+        permission: None,
+        ..bare_a.clone()
+    };
+    let legacy_chat_with_perm = Fingerprint {
+        chat: true,
+        permission: Some("acceptEdits".into()),
+        ..bare_a
+    };
+    assert!(
+        !legacy_chat_with_perm.fits_but_for_login(&live_chat),
+        "chat fingerprint carrying a permission mode must not match fits_but_for_login"
+    );
+    let body = format!(
+        "await_go; rm -f \"$GO\"; printf '%s\\n' '{TURN_OK}'\n{}",
+        hold_until_released()
+    );
+    let harness = Harness::build_in(
+        home,
+        &init(None, "default"),
+        &body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            live: Some(live_chat.clone()),
+            recipe: Some(live_chat.clone()),
+            queued: vec![
+                queued_row("q-hold", "in flight chat", live_chat, true, false),
+                queued_row("q-legacy", "legacy chat with mode", legacy_chat_with_perm, false, false),
+            ],
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.plan_claude(&mode_logging_claude());
+    until("in-flight chat working", || harness.state().phase == Phase::Working).await;
+    assert!(
+        harness.queued().is_empty(),
+        "legacy chat message carrying a permission mode must be dropped on reattach"
+    );
+    release_go(&harness);
+    until("chat returned idle", || harness.state().phase == Phase::Idle).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        harness.respawns().is_empty(),
+        "dropping legacy chat message must not trigger any respawn loop: {:?}",
+        harness.respawns()
+    );
+}

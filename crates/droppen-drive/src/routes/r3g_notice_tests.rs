@@ -6,7 +6,7 @@ fn saving_composer_choice_clears_only_matching_setting_notices() {
     let model_notice = "Skipped saved model \"old\" on resume because Gemini no longer offers it.";
     let effort_notice = "Skipped saved effort \"xhigh\" on resume because Codex does not support it for the active model.";
     let perm_notice = "Skipped saved permission mode \"yolo\" on resume because Antigravity no longer offers it.";
-    let dangerous_refusal_notice = "Skipped saved permission mode \"removed-mode\" because Claude Code no longer offers it. The running session is still in dangerous mode \"bypassPermissions\", so messages without an explicit permission mode are refused until you pick a supported mode.";
+    let dangerous_refusal_notice = "Skipped saved permission mode \"removed-mode\" because Claude Code no longer offers it. A message without its own mode was refused because the session was in dangerous mode \"bypassPermissions\" at the time; pick a supported mode.";
     let turbo_notice = "Skipped saved Turbo mode on resume because Plain does not support Turbo.";
     let unverified_notice = "Could not verify saved settings for Fake on resume; starting with the agent's defaults.";
     let ceiling_notice = "Stopped idle agent after waiting 30 minutes for startup child processes (pid 42: node).";

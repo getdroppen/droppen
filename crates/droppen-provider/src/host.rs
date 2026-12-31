@@ -476,7 +476,7 @@ impl RunHost {
                 source,
                 id,
                 format!(
-                    "Skipped saved permission mode \"{label}\" because {provider} no longer offers it. The running session is still in dangerous mode \"{running}\", so messages without an explicit permission mode are refused until you pick a supported mode."
+                    "Skipped saved permission mode \"{label}\" because {provider} no longer offers it. A message without its own mode was refused because the session was in dangerous mode \"{running}\" at the time; pick a supported mode."
                 ),
             );
             let reason = format!(

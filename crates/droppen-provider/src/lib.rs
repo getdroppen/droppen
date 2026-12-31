@@ -351,7 +351,8 @@ mod tests {
         assert!(
             notices[0].starts_with("Skipped saved permission mode \"removed-mode\"")
                 && notices[0].contains("yolo")
-                && notices[0].contains("refused"),
+                && notices[0].contains("was refused")
+                && notices[0].contains("at the time"),
             "unexpected dangerous refusal notice: {:?}",
             notices[0]
         );
