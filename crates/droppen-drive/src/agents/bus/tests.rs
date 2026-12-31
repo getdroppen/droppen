@@ -1028,7 +1028,8 @@ async fn pending_recovery_strips_real_schedule_peer_and_start_session_envelopes(
         notices: Mutex::new(Vec::new()),
     });
 
-    let long_sched_name = "nightly-production-database-health-and-backup-verification-sweep-with-a-very-long-descriptive-name-over-120-chars-1234567890";
+    let long_sched_name =
+        "nightly-production-database-health-and-backup-verification-sweep-with-a-very-long-descriptive-name-over-120-chars-1234567890";
     let run = ScheduledRun {
         schedule_id: "sched-long-1",
         schedule_name: long_sched_name,
@@ -1052,15 +1053,15 @@ async fn pending_recovery_strips_real_schedule_peer_and_start_session_envelopes(
         "start weekly compliance audit",
     );
     let peer_msg = wrap_cross_session_message(
-        "claude/85b333bb-1944-4009-9f5c-01a1f8b2c589",
+        "claude/00000000-0000-4000-8000-000000000001",
         "coordinator-session-with-an-extremely-long-descriptive-name-that-would-otherwise-fill-all-200-preview-chars-1234567890",
         2,
         "please verify the deployment checklist",
     );
     let start_msg = wrap_initial_agent_prompt(
-        "claude/85b333bb-1944-4009-9f5c-01a1f8b2c589",
+        "claude/00000000-0000-4000-8000-000000000001",
         "coordinator-session-with-an-extremely-long-descriptive-name-that-would-otherwise-fill-all-200-preview-chars-1234567890",
-        "claude/85b333bb-1944-4009-9f5c-01a1f8b2c589",
+        "claude/00000000-0000-4000-8000-000000000001",
         Some(&AgentAccount {
             id: Some("acct-12345678".into()),
             name: "PrimaryProductionAccount".into(),
