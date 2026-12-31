@@ -394,8 +394,10 @@ fn agy_restart_during_cold_start_with_four_waiting_reports_all_and_allows_same_i
         (providers, id, q1)
     });
 
-    std::fs::remove_file(env.work.join("hold_load")).expect("release load");
+    // Crash while `hold_load` is still in place so the old agent cannot finish
+    // `session/load` and pop the first waiting message before shutdown.
     let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    std::fs::remove_file(env.work.join("hold_load")).expect("release load");
     assert!(after.injections().host.pending().all().is_empty());
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");

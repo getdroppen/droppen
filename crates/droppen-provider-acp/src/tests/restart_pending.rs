@@ -289,8 +289,10 @@ fn acp_restart_during_cold_start_with_four_waiting_reports_all_and_allows_same_i
         (state, id, dir, q1)
     });
 
-    std::fs::remove_file(dir.join("hold-load")).expect("release load");
+    // Crash while `hold-load` is still in place so the old agent cannot finish
+    // `session/load` and pop the first waiting message before shutdown.
     let (next_rt, after) = crash_and_restart(home.path(), rt, state);
+    std::fs::remove_file(dir.join("hold-load")).expect("release load");
     assert!(after.providers.injections().host.pending().all().is_empty());
     let notices = restart_notices(&after.paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");
