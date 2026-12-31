@@ -337,7 +337,8 @@ impl Driver {
             };
             self.idle_guard.record_startup_children(captured);
         }
-        self.transcript
+        let user_written = self
+            .transcript
             .append(&[Record::User {
                 text: &message.text,
                 images: &message.images,
@@ -385,9 +386,7 @@ impl Driver {
             self.start_turn();
             return Err((message.id, error));
         }
-        self.runs
-            .host
-            .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Sent);
+        self.runs.host.note_sent(Source::Acp, &self.id, &message.id, user_written);
         self.start_turn();
         Ok(())
     }

@@ -669,7 +669,14 @@ fn acp_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         Some(ReceiptStatus::Sent),
         "sent receipt must stay sent"
     );
-    assert!(restart_notices(&after.paths, &sent_id).is_empty());
+    let sent_notices = restart_notices(&after.paths, &sent_id);
+    assert_eq!(
+        sent_notices.len(),
+        1,
+        "leftover sent row must be reported as may have started: {sent_notices:?}"
+    );
+    assert!(sent_notices[0].contains("while preparing a message to send"), "{}", sent_notices[0]);
+    assert!(sent_notices[0].contains("already delivered"), "{}", sent_notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
 
@@ -967,5 +974,62 @@ fn acp_transcript_append_failure_retains_pending_row_and_reports_after_restart()
     assert!(notices[0].contains("acp prompt hits dead agent"), "{}", notices[0]);
     assert!(notices[0].contains("before 1 waiting message was sent"), "{}", notices[0]);
     assert!(notices[0].contains("acp queued behind dead prompt"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn acp_user_append_failure_retains_pending_row_and_reports_may_have_started_after_restart() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let rt = server_runtime();
+    let client_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaad1";
+    let (state, id) = rt.block_on(async {
+        let (state, id, dir) = one_turn(home.path(), "", "initial", &SendOptions::default()).await;
+        let runs = acp_of(&state);
+        until("initial idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
+
+        let transcript_path = acp_store(&state.paths).locate_agent(&id).await.expect("transcript").1;
+        let (reached, release) = droppen_acp::testing::intercept_append(&transcript_path, "user");
+
+        let qid = claim_web_message(&state, client_id, &id);
+        let sent = send(
+            &state,
+            &id,
+            "acp user write fails during shutdown",
+            &SendOptions {
+                message_id: Some(qid.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("accepted");
+        assert!(!sent.queued);
+
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("reached user append")
+            .expect("intercept open");
+        release.send(false).expect("fail user append");
+
+        until("prompt handed off and receipt sent", || {
+            prompts(&dir).iter().any(|p| p == "acp user write fails during shutdown")
+                && receipt_status(&state, &id, client_id) == Some(ReceiptStatus::Sent)
+        })
+        .await;
+        let left: Vec<String> = state.providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert_eq!(left, vec![qid], "failed user append must retain pending row even after Sent");
+        (state, id)
+    });
+
+    let (next_rt, after) = crash_and_restart(home.path(), rt, state);
+    assert!(after.providers.injections().host.pending().all().is_empty());
+    assert_eq!(
+        receipt_status(&after, &id, client_id),
+        Some(ReceiptStatus::Sent),
+        "startup recovery must keep receipt Sent"
+    );
+    let notices = restart_notices(&after.paths, &id);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("while preparing a message to send"), "{}", notices[0]);
+    assert!(notices[0].contains("acp user write fails during shutdown"), "{}", notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }

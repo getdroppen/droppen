@@ -96,7 +96,7 @@ pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn
     let mut by_session: BTreeMap<(Source, String), Vec<_>> = BTreeMap::new();
     let (mut malformed, mut expired) = (0usize, 0usize);
     for (qid, raw) in host.pending().0.kv_scope(scope::PENDING_MESSAGES) {
-        let Ok(entry) = serde_json::from_str::<PendingMessage>(&raw) else {
+        let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) else {
             host.pending().remove(&qid);
             malformed += 1;
             continue;
@@ -108,8 +108,7 @@ pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn
         }
         let receipt = host.receipts().stored_status(&qid);
         if receipt == Some(StoredReceipt::Sent) {
-            host.pending().remove(&qid);
-            continue;
+            entry.taken = true;
         }
         by_session
             .entry((entry.source, entry.session_id.clone()))

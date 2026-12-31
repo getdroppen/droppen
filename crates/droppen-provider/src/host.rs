@@ -571,6 +571,13 @@ impl RunHost {
         self.record_receipt(source, session, qid, status, status != droppen_sessions::delivery::ReceiptStatus::Queued);
     }
 
+    /// Mark `qid` as sent; drop its pending row only when `told` is `true`
+    /// (the user message was written to the transcript), keeping it for
+    /// startup recovery otherwise.
+    pub fn note_sent(&self, source: Source, session: &str, qid: &str, told: bool) {
+        self.record_receipt(source, session, qid, droppen_sessions::delivery::ReceiptStatus::Sent, told);
+    }
+
     /// Mark `qid` as failed; drop its pending row only when `told` is `true`
     /// (written to the transcript or withdrawn), keeping it for recovery otherwise.
     pub fn note_failed(&self, source: Source, session: &str, qid: &str, told: bool) {

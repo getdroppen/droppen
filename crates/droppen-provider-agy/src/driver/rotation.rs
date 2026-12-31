@@ -23,10 +23,12 @@ const HANDOFF_CONTEXT_CHARS: usize = 6_000;
 /// Outcome of attempting automatic account rotation after a rate-limit error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RotationAction {
-    /// Successfully switched accounts and respawned a fresh `agy acp` process.
-    Switched,
-    /// No alternate account was available; entered rate-limit hold on the live process.
-    Held,
+    /// Successfully switched accounts and respawned a fresh `agy acp` process;
+    /// carries whether the transcript notice was written.
+    Switched(bool),
+    /// No alternate account was available; entered rate-limit hold on the live
+    /// process; carries whether the transcript notice was written.
+    Held(bool),
     /// Rotation did not apply or cannot hold (e.g. EOF with no candidate or fatal error).
     NotHandled,
 }
@@ -71,7 +73,7 @@ impl Driver {
         };
         let outcome = match choice {
             Choice::Switch(to_ref) => {
-                if self
+                if let Some(told) = self
                     .execute_account_switch(
                         SwitchPlan {
                             from: &from_ref,
@@ -85,7 +87,7 @@ impl Driver {
                     )
                     .await
                 {
-                    return RotationAction::Switched;
+                    return RotationAction::Switched(told);
                 }
                 if self.fatal.is_some() {
                     return RotationAction::NotHandled;
@@ -97,8 +99,7 @@ impl Driver {
         if !allow_hold {
             return RotationAction::NotHandled;
         }
-        self.enter_hold(from_ref, &hit, switches, outcome).await;
-        RotationAction::Held
+        RotationAction::Held(self.enter_hold(from_ref, &hit, switches, outcome).await)
     }
 
     pub(super) async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
@@ -150,7 +151,7 @@ impl Driver {
             .await;
     }
 
-    async fn execute_account_switch(&mut self, plan: SwitchPlan<'_>, switches: u8, failed_msg: Option<&Message>) -> bool {
+    async fn execute_account_switch(&mut self, plan: SwitchPlan<'_>, switches: u8, failed_msg: Option<&Message>) -> Option<bool> {
         if let Err(error) = self
             .host
             .accounts
@@ -158,7 +159,7 @@ impl Driver {
             .await
         {
             tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
-            return false;
+            return None;
         }
         let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
         let target_turbo = match self.host.live_permission(
@@ -178,11 +179,11 @@ impl Driver {
                 .accounts
                 .bind_session_account(&self.session_id, Some(&plan.from.id), AccountProvider::Agy)
                 .await;
-            return false;
+            return None;
         }
 
         let (decision, notice_text) = build_switch_decision(&self.session_id, plan, 0);
-        self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
+        let told = self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice_text);
 
         {
@@ -230,10 +231,10 @@ impl Driver {
             self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.push_front(cont);
             self.pump().await;
         }
-        true
+        Some(told)
     }
 
-    async fn enter_hold(&mut self, from: AccountRef, hit: &LimitHit, switches: u8, outcome: RotationOutcome) {
+    async fn enter_hold(&mut self, from: AccountRef, hit: &LimitHit, switches: u8, outcome: RotationOutcome) -> bool {
         self.rotation.hold = Some(Hold::from_limit(&from, hit, switches));
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -244,8 +245,9 @@ impl Driver {
         }
         self.host.poke_feed(Source::Agy, &self.session_id);
         let (decision, notice) = build_hold_decision(&self.session_id, &from, hit, outcome);
-        self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
+        let told = self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);
+        told
     }
 
     pub(super) async fn try_release_hold(&mut self) {
@@ -298,7 +300,7 @@ impl Driver {
                 };
                 self.rotation.hold = None;
                 self.set_holding(false);
-                if !self
+                if self
                     .execute_account_switch(
                         SwitchPlan {
                             from: &from_ref,
@@ -311,6 +313,7 @@ impl Driver {
                         None,
                     )
                     .await
+                    .is_none()
                     && self.fatal.is_none()
                 {
                     self.rotation.hold = Some(hold);

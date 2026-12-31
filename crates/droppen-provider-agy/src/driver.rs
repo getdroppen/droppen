@@ -28,7 +28,6 @@ use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::{
     InjectError, LivePermission, LivePermissionPolicy, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
 };
-use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -540,15 +539,17 @@ impl Driver {
         }
 
         // Write user record unless this is an internal rotation continuation.
-        if !next.is_continuation {
+        let user_written = if !next.is_continuation {
             self.append_records(&[Record::User {
                 text: &next.text,
                 images: &next.images,
                 files: &next.files,
             }
             .stamped()])
-                .await;
-        }
+                .await
+        } else {
+            true
+        };
 
         // Build ACP prompt content blocks matching the agent's advertised capabilities.
         let caps = self.runtime.conn.prompt_capabilities();
@@ -575,7 +576,7 @@ impl Driver {
             return;
         }
         if !next.is_continuation {
-            self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Sent);
+            self.host.note_sent(Source::Agy, &self.session_id, &next.id, user_written);
         }
         self.turn.start(next, turn_id);
         self.host.poke_feed(Source::Agy, &self.session_id);
@@ -795,15 +796,17 @@ impl Driver {
                 .await
             {
                 RotationAction::NotHandled => {}
-                action => {
+                RotationAction::Switched(told) => {
                     if let Some(qid) = unsent_qid {
-                        self.host.note_failed(Source::Agy, &self.session_id, qid, true);
+                        self.host.note_failed(Source::Agy, &self.session_id, qid, told);
                     }
-                    return if action == RotationAction::Switched {
-                        TurnEndOutcome::Switched
-                    } else {
-                        TurnEndOutcome::Held
-                    };
+                    return TurnEndOutcome::Switched;
+                }
+                RotationAction::Held(told) => {
+                    if let Some(qid) = unsent_qid {
+                        self.host.note_failed(Source::Agy, &self.session_id, qid, told);
+                    }
+                    return TurnEndOutcome::Held;
                 }
             }
         }

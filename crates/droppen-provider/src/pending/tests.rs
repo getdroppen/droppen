@@ -111,10 +111,12 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
     assert!(updated[0].1.taken);
     assert!(updated[0].1.preview.starts_with('汉'));
 
-    // Queued keeps the row; Sent and Failed both remove it via note_receipt.
+    // Queued keeps the row; note_sent/note_failed only remove it when `told` is true.
     host.note_receipt(Source::Acp, "s1", "q1", ReceiptStatus::Queued);
     assert_eq!(host.pending().all().len(), 1);
-    host.note_receipt(Source::Acp, "s1", "q1", ReceiptStatus::Sent);
+    host.note_sent(Source::Acp, "s1", "q1", false);
+    assert_eq!(host.pending().all().len(), 1, "untold sent must keep pending row");
+    host.note_sent(Source::Acp, "s1", "q1", true);
     assert!(host.pending().all().is_empty());
 
     host.pending().record("q2", Source::Agy, "s2", "cross-session without receipt");
@@ -203,16 +205,18 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     };
     db.kv_set(scope::PENDING_MESSAGES, "expired-row", &serde_json::to_string(&old).expect("json"));
 
-    // First attempt: transcript write fails -> valid rows stay, receipts unchanged; malformed & expired pruned.
+    // First attempt: transcript write fails -> all 5 valid rows (including Sent) stay; malformed & expired pruned.
     runs.write_ok.store(false, Ordering::Release);
     recover(&host, &by_source).await;
-    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 4, "only the 4 unsettled valid rows remain");
+    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 5, "all 5 valid rows remain on write failure");
+    assert_eq!(host.receipts().stored_status(&q_sent), Some(StoredReceipt::Sent));
     assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Queued));
     assert_eq!(host.receipts().stored_status(&q_pending), Some(StoredReceipt::Pending));
     assert_eq!(host.receipts().stored_status(&q_failed), Some(StoredReceipt::Failed));
     assert!(runs.notices().is_empty());
 
-    // Second attempt: transcript write succeeds -> notice written, queued->failed, pending untouched, all rows gone.
+    // Second attempt: transcript write succeeds -> notice written, Sent listed as taken without changing receipt,
+    // queued->failed, pending untouched, all rows gone.
     runs.write_ok.store(true, Ordering::Release);
     recover(&host, &by_source).await;
     assert!(
@@ -231,12 +235,13 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     let notices = runs.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, "s1");
+    assert!(notices[0].1.contains("while preparing a message to send"), "{}", notices[0].1);
+    assert!(notices[0].1.contains("already sent"), "{}", notices[0].1);
     assert!(notices[0].1.contains("before 4 waiting messages were sent"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("unanswered cold web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("already failed untold"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from peer"), "{}", notices[0].1);
-    assert!(!notices[0].1.contains("already sent"), "{}", notices[0].1);
     assert!(!notices[0].1.contains("expired message"), "{}", notices[0].1);
 }
 

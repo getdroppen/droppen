@@ -693,7 +693,14 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         Some(ReceiptStatus::Sent),
         "sent receipt must stay sent"
     );
-    assert!(restart_notices(&paths, &sent_id).is_empty());
+    let sent_notices = restart_notices(&paths, &sent_id);
+    assert_eq!(
+        sent_notices.len(),
+        1,
+        "leftover sent row must be reported as may have started: {sent_notices:?}"
+    );
+    assert!(sent_notices[0].contains("while preparing a message to send"), "{}", sent_notices[0]);
+    assert!(sent_notices[0].contains("already sent agy"), "{}", sent_notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
 
@@ -1187,4 +1194,63 @@ async fn agy_prompt_failure_marks_failed_before_next_respawn_and_preserves_sent_
         receipt_status(&providers, &id, c_b) == Some(ReceiptStatus::Sent) && providers.injections().host.pending().all().is_empty()
     })
     .await;
+}
+
+#[test]
+fn agy_user_append_failure_retains_pending_row_and_reports_may_have_started_after_restart() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbe1";
+    let (providers, id) = rt.block_on(async {
+        let (paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id = start_in(&providers, &env.work, "initial", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id, 1, &env.log).await;
+
+        let transcript_path = agy_store(&paths).locate_flat(&id).await.expect("transcript");
+        let (reached, release) = droppen_acp::testing::intercept_append(&transcript_path, "user");
+
+        let qid = claim_web(&providers, client_id, &id);
+        let sent = send(
+            &providers,
+            &id,
+            "agy user write fails during shutdown",
+            &SendOptions {
+                message_id: Some(qid.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("accepted");
+        assert!(!sent.queued);
+
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("reached user append")
+            .expect("intercept open");
+        release.send(false).expect("fail user append");
+
+        until("prompt handed off and receipt sent", || {
+            env.log_events("prompt")
+                .iter()
+                .any(|e| e["text"].as_str() == Some("agy user write fails during shutdown"))
+                && receipt_status(&providers, &id, client_id) == Some(ReceiptStatus::Sent)
+        })
+        .await;
+        let left: Vec<String> = providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert_eq!(left, vec![qid], "failed user append must retain pending row even after Sent");
+        (providers, id)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    assert_eq!(
+        receipt_status(&after, &id, client_id),
+        Some(ReceiptStatus::Sent),
+        "startup recovery must keep receipt Sent"
+    );
+    let notices = restart_notices(&paths, &id);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("while preparing a message to send"), "{}", notices[0]);
+    assert!(notices[0].contains("agy user write fails during shutdown"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
 }
