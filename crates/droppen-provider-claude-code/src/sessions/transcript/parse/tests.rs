@@ -1215,3 +1215,88 @@ fn incremental_line_reads_match_single_pass_across_every_split_point() {
         assert_items_eq(&resumed, &whole);
     }
 }
+
+#[test]
+fn user_command_output_blocks_leave_delivery_for_user_text() {
+    let (_dir, paths) = temp_paths();
+    let png = paths.uploads_dir().join("u/5.png").to_string_lossy().into_owned();
+    for output in [
+        "<local-command-stdout>done</local-command-stdout>",
+        "<local-command-stdout>  </local-command-stdout>",
+    ] {
+        let id = if output.contains("done") { "sess-out" } else { "sess-blank" };
+        let text = format!("{output}\nwith pic");
+        chat_delivery::record(&paths, Source::Claude, id, "q", &text, std::slice::from_ref(&png), &[]);
+        let (_, items) = parse_values(
+            &paths,
+            id,
+            false,
+            &[json!({
+                "type": "user",
+                "cwd": chats_cwd(&paths).to_string_lossy(),
+                "timestamp": "2099-01-01T00:00:01.000Z",
+                "message": {"content": [{"type": "text", "text": output}, {"type": "text", "text": "with pic"}]},
+            })],
+        );
+        let mut words = make_item(Role::User, ItemKind::Text, "with pic", Some("2099-01-01T00:00:01.000Z"));
+        words.images = Some(vec![png.clone()]);
+        let mut expected = vec![words];
+        if output.contains("done") {
+            expected.insert(0, make_item(Role::System, ItemKind::Text, "done", Some("2099-01-01T00:00:01.000Z")));
+        }
+        assert_items_eq(&items, &expected);
+    }
+}
+
+#[test]
+fn user_document_block_alone_looks_up_delivery_in_coding_session() {
+    let (_dir, paths) = temp_paths();
+    let pdf = paths.uploads_dir().join("u/spec.pdf").to_string_lossy().into_owned();
+    chat_delivery::record(&paths, Source::Claude, "sess-doc", "q", "read this", &[], std::slice::from_ref(&pdf));
+    let (_, items) = parse_values(
+        &paths,
+        "sess-doc",
+        false,
+        &[json!({
+            "type": "user",
+            "cwd": "/work/proj",
+            "timestamp": "2099-01-01T00:00:01.000Z",
+            "message": {"content": [{"type": "document", "source": {}}, {"type": "text", "text": "read this"}]},
+        })],
+    );
+    let mut words = make_item(Role::User, ItemKind::Text, "read this", Some("2099-01-01T00:00:01.000Z"));
+    words.files = Some(vec![FileRef {
+        name: "spec.pdf".into(),
+        path: pdf,
+    }]);
+    assert_items_eq(&items, &[words]);
+}
+
+#[test]
+fn user_compact_summary_blocks_join_with_newlines() {
+    let (_dir, paths) = temp_paths();
+    let (_, items) = parse_values(
+        &paths,
+        "sess-sum",
+        false,
+        &[json!({
+            "type": "user",
+            "isCompactSummary": true,
+            "timestamp": "t1",
+            "message": {"content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}]},
+        })],
+    );
+    assert_items_eq(
+        &items,
+        &[make_tool_item(
+            Role::System,
+            ItemKind::Compact,
+            ToolDisplay {
+                text: "Conversation compacted".into(),
+                detail: Some("one\ntwo".into()),
+                ..ToolDisplay::default()
+            },
+            Some("t1"),
+        )],
+    );
+}
