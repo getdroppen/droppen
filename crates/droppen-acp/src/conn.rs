@@ -6,7 +6,8 @@
 //! before the answer that ends the turn:
 //!
 //! * `session/update` notifications become [`Event::Update`];
-//! * the answer to `session/prompt` becomes [`Event::Prompted`];
+//! * the answer to each `session/prompt` becomes [`Event::Prompted`], under the
+//!   id the prompt was sent with;
 //! * the answers to the other requests go to whoever is awaiting them;
 //! * requests the agent makes of this client go to [`super::client`], each on
 //!   a task of its own, because `terminal/wait_for_exit` is answered only when
@@ -16,7 +17,7 @@
 //! Anything on stdout that is not a JSON object is skipped: it is a plugin
 //! printing to the wrong stream, not the protocol.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,12 +64,21 @@ const REPLAY_KEPT_MAX: usize = 4 * EVENT_CHANNEL_CAPACITY;
 pub enum Event {
     /// A `session/update`.
     Update(SessionNotification),
-    /// The answer to the `session/prompt` in flight: how the turn ended, or the
-    /// agent's error.
-    Prompted(Result<PromptResponse, String>),
+    /// The answer to a `session/prompt`: how it ended, or the agent's error.
+    Prompted {
+        /// The prompt answered, as [`Conn::prompt`] named it.
+        id: PromptId,
+        /// The answer.
+        result: Result<PromptResponse, String>,
+    },
     /// The agent's output ended: it exited, or closed it.
     Closed,
 }
+
+/// The id one `session/prompt` was sent under, which its answer comes back
+/// with: more than one can be in flight on a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptId(String);
 
 /// The agent's stdin, shared by the driver and the tasks answering its
 /// requests; `None` once closed, which is how an agent is told to exit.
@@ -116,13 +126,13 @@ impl Writer {
     }
 }
 
-/// Requests awaiting an answer, by id, and the one `session/prompt` whose
-/// answer is an [`Event`] rather than a reply.
+/// Requests awaiting an answer, by id, and the `session/prompt`s whose answers
+/// are [`Event`]s rather than replies.
 #[derive(Default)]
 struct Pending {
     /// The answer to each: its result, or the error object the agent sent.
     replies: HashMap<String, oneshot::Sender<Result<Value, Value>>>,
-    prompt: Option<String>,
+    prompts: HashSet<String>,
 }
 
 /// A session [`Conn::open`] created or reopened.
@@ -503,16 +513,30 @@ impl Conn {
         }
     }
 
-    /// Start a turn. Its end arrives as [`Event::Prompted`], after its updates.
-    pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<(), InjectError> {
+    /// Send a prompt. Its answer arrives as [`Event::Prompted`] under the id
+    /// returned, after the updates the agent sent before it. One that was not
+    /// sent is not waited for.
+    pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<PromptId, InjectError> {
         let request = self.next_id();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).prompt = Some(request.clone());
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prompts
+            .insert(request.clone());
         let prompt = Request {
-            id: RequestId::Str(request),
+            id: RequestId::Str(request.clone()),
             method: AGENT_METHOD_NAMES.session_prompt.into(),
             params: Some(PromptRequest::new(id.to_owned(), content)),
         };
-        Ok(self.writer.send(&JsonRpcMessage::wrap(prompt)).await?)
+        if let Err(unsent) = self.writer.send(&JsonRpcMessage::wrap(prompt)).await {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .prompts
+                .remove(&request);
+            return Err(unsent.into());
+        }
+        Ok(PromptId(request))
     }
 
     /// Ask the agent to end the turn in flight.
@@ -661,18 +685,17 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
                 };
                 let (prompted, reply) = {
                     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-                    if pending.prompt.as_deref() == Some(id.as_str()) {
-                        pending.prompt = None;
-                        let ended = outcome
+                    if pending.prompts.remove(&id) {
+                        let result = outcome
                             .map_err(|error| error_text(&error))
                             .and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
-                        (Some(ended), None)
+                        (Some(Event::Prompted { id: PromptId(id), result }), None)
                     } else {
                         (None, pending.replies.remove(&id).map(|tx| (tx, outcome)))
                     }
                 };
-                if let Some(ended) = prompted {
-                    if events.send(Event::Prompted(ended)).await.is_err() {
+                if let Some(prompted) = prompted {
+                    if events.send(prompted).await.is_err() {
                         break;
                     }
                 } else if let Some((reply, outcome)) = reply {
@@ -932,3 +955,5 @@ mod tests {
 
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod prompt_tests;
