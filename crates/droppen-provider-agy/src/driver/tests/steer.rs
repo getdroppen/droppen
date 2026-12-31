@@ -27,6 +27,8 @@ mod endings;
 mod races;
 /// Messages that are not steered, and wait as they did.
 mod refused;
+/// A turn agy stops on an error with a steered message still to be read.
+mod stalled;
 
 /// A home with the stand-in agy on it.
 struct Bench {

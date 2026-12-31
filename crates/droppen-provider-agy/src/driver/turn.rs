@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use droppen_acp::conn::PromptId;
 
 use super::soft_limit::LastWords;
+use super::stall::Stall;
 use super::Message;
 
 /// Per-turn in-flight message, monotonic turn id, cancel-escalation clock,
@@ -26,6 +27,7 @@ pub(super) struct TurnState {
     pub(super) interrupted: bool,
     interrupt_since: Option<Instant>,
     pub(super) said: LastWords,
+    pub(super) stall: Stall,
 }
 
 /// A turn that is over.
@@ -34,7 +36,7 @@ pub(super) struct Finished {
     pub(super) message: Message,
     /// What was steered into it, in that order.
     pub(super) steered: Vec<Message>,
-    /// It was asked to stop.
+    /// It was asked to stop: by somebody, not for standing still.
     pub(super) interrupted: bool,
 }
 
@@ -47,6 +49,16 @@ impl TurnState {
         self.turn_id = turn_id;
         self.clear_interrupt();
         self.said.clear();
+        self.stall = Stall::default();
+    }
+
+    /// agy was sent `prompt` while the turn ran.
+    pub(super) fn prompted(&mut self, prompt: PromptId) {
+        self.open.push(prompt);
+        if self.stall.prompted() {
+            // The error is not the last thing the turn says.
+            self.said.clear();
+        }
     }
 
     pub(super) fn mark_cancelled(&mut self) {
@@ -61,7 +73,7 @@ impl TurnState {
 
     pub(super) fn finish(&mut self) -> Option<Finished> {
         let message = self.in_flight.take()?;
-        let interrupted = self.interrupted;
+        let interrupted = self.interrupted && self.stall.failure().is_none();
         self.open.clear();
         self.turn_id = 0;
         self.clear_interrupt();

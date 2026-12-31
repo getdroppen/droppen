@@ -13,6 +13,7 @@ mod idle;
 mod mcp;
 mod rotation;
 mod soft_limit;
+mod stall;
 mod steer;
 mod turn;
 
@@ -181,7 +182,7 @@ impl Driver {
             }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
-            let steer_due = self.steers.due();
+            let quiet_due = self.quiet_due();
             let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();
 
             tokio::select! {
@@ -212,6 +213,7 @@ impl Driver {
                     match event {
                         Some(Event::Update(note)) => {
                             self.turn.said.note(&note.update);
+                            self.turn.stall.note(&note.update);
                             let records = self.translator.update(&note.update);
                             let wrote = !records.is_empty();
                             if wrote {
@@ -249,15 +251,16 @@ impl Driver {
                         tokio::time::sleep_until(deadline.into()).await;
                     }
                 }, if self.turn.in_flight.is_some() && interrupt_deadline.is_some() => {
-                    self.died("Antigravity did not stop after cancel; terminated").await;
+                    let why = self.turn.stall.failure().unwrap_or("Antigravity did not stop after cancel; terminated");
+                    self.died(why).await;
                     break;
                 }
                 _ = async {
-                    if let Some(due) = steer_due {
+                    if let Some(due) = quiet_due {
                         tokio::time::sleep_until(due.into()).await;
                     }
-                }, if steer_due.is_some() => {
-                    self.steer_overdue().await;
+                }, if quiet_due.is_some() => {
+                    self.on_quiet().await;
                 }
                 _ = hold_tick.tick(), if self.rotation.hold.is_some() => {
                     self.try_release_hold().await;
@@ -342,8 +345,11 @@ impl Driver {
                 if !message.is_continuation {
                     self.host.note_waiting(Source::Agy, &self.session_id, &message.id, &message.text);
                 }
-                if placement.interrupt && self.turn.in_flight.is_some() && !self.turn.interrupted {
-                    self.cancel_turn().await;
+                if placement.interrupt && self.turn.in_flight.is_some() {
+                    self.turn.stall.stopped_by_somebody();
+                    if !self.turn.interrupted {
+                        self.cancel_turn().await;
+                    }
                 }
                 // A user sending a message on a different account lifts a hold.
                 if let Some(hold) = &self.rotation.hold {
@@ -400,6 +406,7 @@ impl Driver {
                     if !self.turn.interrupted {
                         self.cancel_turn().await;
                     } else {
+                        self.turn.stall.stopped_by_somebody();
                         self.died("Antigravity stopped by force").await;
                         return false;
                     }
