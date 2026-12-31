@@ -14,6 +14,8 @@ mod cold_reopen;
 mod offline_permission_race;
 /// The permission mode the row reports.
 mod permission_mode;
+/// Crash-recovery of pending messages across restarts.
+mod restart_pending;
 /// The commands a turn waits on, reported as its background tasks.
 mod waiting_commands;
 

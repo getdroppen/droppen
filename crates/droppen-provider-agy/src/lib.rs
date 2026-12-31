@@ -13,6 +13,7 @@ pub mod limits;
 pub mod login;
 mod mcp;
 pub mod models;
+mod placeholder;
 pub mod quota;
 #[cfg(test)]
 mod quota_tests;
@@ -51,8 +52,9 @@ use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::driver::{Cmd, Driver, DriverInit, Handle, Message, State};
+use crate::driver::{Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
+use crate::placeholder::Placeholder;
 
 /// How long Antigravity may take to start and open a session, as any ACP agent.
 pub(crate) const START_TIMEOUT: Duration = droppen_provider::AGENT_START_TIMEOUT;
@@ -667,35 +669,6 @@ struct SpawnDriverArgs {
     placeholder: Placeholder,
 }
 
-/// The place of a session being reopened, in [`AgyRuns::handles`] while its
-/// agent starts: the session reads as starting, the message that reopens it
-/// is first in line, one sent meanwhile waits behind it, an archive finds it
-/// busy, and no second start begins for it. Its driver takes it over
-/// ([`AgyRuns::spawn_driver`]). Dropped before then — the open failed, or was
-/// given up on — it goes, and the messages that waited on it with it, each
-/// then sent again as it would have been.
-struct Placeholder {
-    runs: Arc<AgyRuns>,
-    id: String,
-    handle: Handle,
-    state: Arc<Mutex<State>>,
-    cmds: Option<mpsc::UnboundedReceiver<Cmd>>,
-}
-
-impl Drop for Placeholder {
-    fn drop(&mut self) {
-        if self.cmds.is_none() {
-            return;
-        }
-        let mut handles = self.runs.handles.lock().unwrap_or_else(|e| e.into_inner());
-        if handles.get(&self.id).is_some_and(|handle| handle.shares(&self.state)) {
-            handles.remove(&self.id);
-            drop(handles);
-            self.runs.host.announce(Source::Agy, &self.id);
-        }
-    }
-}
-
 fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> Message {
     let picked = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let explicit_permission = picked(&options.permission);
@@ -755,6 +728,11 @@ impl ProviderRuns for AgyRuns {
             .map(|(id, _)| id.clone())
             .collect()
     }
+
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+        let store = crate::sessions::store(&self.host.paths);
+        Box::pin(async move { droppen_acp::runtime::append_active_error(&store, session_id, message).await })
+    }
 }
 
 /// First-class Antigravity (`agy`) provider implementing [`Provider`] and [`Run`].
@@ -809,6 +787,10 @@ impl Provider for Agy {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn tracks_pending_messages(&self) -> bool {
+        true
     }
 
     fn purge_archived<'a>(

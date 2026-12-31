@@ -147,6 +147,12 @@ impl InjectionRegistry {
     }
 }
 
+/// Run the startup pending-message recovery sweep against `by_source` for
+/// cross-crate tests.
+pub async fn recover_pending(host: &RunHost, by_source: &std::collections::BTreeMap<Source, Arc<dyn ProviderRuns>>) {
+    super::pending::recover(host, by_source).await;
+}
+
 /// Send `sig` to `pid`, as the host does to a run it has proved is its own:
 /// for a test that kills the stand-in it started.
 pub fn signal(pid: u32, sig: libc::c_int) {

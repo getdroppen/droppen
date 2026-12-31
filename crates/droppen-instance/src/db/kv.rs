@@ -114,6 +114,9 @@ pub mod scope {
     /// Voice input's own settings — today one row, `default`: the id of the
     /// speech-to-text provider voice input uses (see `voice_providers`).
     pub const VOICE: &str = "voice";
+    /// Accepted messages for non-shim providers whose receipts have not yet
+    /// settled (`<qid>` -> typed pending-message record).
+    pub const PENDING_MESSAGES: &str = "pending-messages";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

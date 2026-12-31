@@ -384,6 +384,11 @@ impl ProviderRuns for AcpRuns {
             .filter_map(|(key, handle)| handle.alive().then(|| key.rsplit('/').next().map(str::to_owned)).flatten())
             .collect()
     }
+
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+        let store = crate::sessions::store(&self.host.paths);
+        Box::pin(async move { droppen_acp::runtime::append_active_error(&store, session_id, message).await })
+    }
 }
 
 impl Provider for Acp {
@@ -416,6 +421,10 @@ impl Provider for Acp {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn tracks_pending_messages(&self) -> bool {
+        true
     }
 
     fn purge_archived<'a>(
