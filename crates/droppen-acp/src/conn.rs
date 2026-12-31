@@ -165,6 +165,8 @@ pub struct Conn {
     can_close: bool,
     /// Multimodal prompt capabilities advertised by the agent in `initialize`.
     prompt_capabilities: PromptCapabilities,
+    /// The version the agent says it is in `initialize`.
+    agent_version: Option<String>,
     /// What the agent says; see [`Event`].
     pub events: mpsc::Receiver<Event>,
     /// Background stdout reader task; aborted when the connection is dropped.
@@ -216,6 +218,7 @@ impl Conn {
             next: AtomicU64::new(0),
             can_close: false,
             prompt_capabilities: PromptCapabilities::default(),
+            agent_version: None,
             events,
             reader,
             keep_replay: true,
@@ -281,13 +284,20 @@ impl Conn {
             )
             .await?;
         self.can_close = init["agentCapabilities"]["sessionCapabilities"]["close"].is_object();
-        self.prompt_capabilities = InitializeResponse::read(&init).agent_capabilities.prompt_capabilities;
+        let said = InitializeResponse::read(&init);
+        self.prompt_capabilities = said.agent_capabilities.prompt_capabilities;
+        self.agent_version = said.agent_info.and_then(|info| info.version);
         Ok(init)
     }
 
     /// The multimodal prompt capabilities advertised by this agent during `initialize`.
     pub fn prompt_capabilities(&self) -> PromptCapabilities {
         self.prompt_capabilities.clone()
+    }
+
+    /// The version this agent said it is during `initialize`, if it said.
+    pub fn agent_version(&self) -> Option<&str> {
+        self.agent_version.as_deref()
     }
 
     /// Initialize, then create or reopen the session, attaching the host's MCP

@@ -59,15 +59,25 @@ impl PendingMessages {
 
     /// Mark an accepted message as popped from the queue and being prepared.
     pub fn mark_taken(&self, qid: &str) {
-        self.0.commit("mark a pending message taken", |tx| {
+        self.set_taken(qid, true);
+    }
+
+    /// Mark a message that was taken as waiting in the queue again: the agent
+    /// did not get it.
+    pub fn mark_waiting(&self, qid: &str) {
+        self.set_taken(qid, false);
+    }
+
+    fn set_taken(&self, qid: &str, taken: bool) {
+        self.0.commit("mark a pending message", |tx| {
             let Some(raw) = kv_get_in(tx, scope::PENDING_MESSAGES, qid)? else {
                 return Ok(());
             };
             let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) else {
                 return Ok(());
             };
-            if !entry.taken {
-                entry.taken = true;
+            if entry.taken != taken {
+                entry.taken = taken;
                 if let Ok(encoded) = serde_json::to_string(&entry) {
                     kv_set_in(tx, scope::PENDING_MESSAGES, qid, &encoded)?;
                 }
