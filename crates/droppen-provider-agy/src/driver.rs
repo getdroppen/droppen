@@ -363,7 +363,9 @@ impl Driver {
                     let busy = guard.active || starting || self.rotation.hold.is_some();
                     let idx = placement.index(0, guard.queue.len());
                     guard.queue.insert(idx, message);
-                    (busy, busy.then_some(idx + 1))
+                    // Behind one on its way into the turn, as `queued_messages` lists them.
+                    let ahead = usize::from(guard.steering.is_some()) + idx;
+                    (busy, busy.then_some(ahead + 1))
                 };
                 self.host.poke_feed(Source::Agy, &self.session_id);
                 let _ = reply.send(Ok(Sent {
@@ -386,7 +388,7 @@ impl Driver {
                     }
                     self.host.poke_feed(Source::Agy, &self.session_id);
                     QueueOutcome::Done
-                } else if self.is_steering(&qid) {
+                } else if self.was_steered(&qid) {
                     QueueOutcome::AlreadySteered
                 } else {
                     QueueOutcome::Unknown
@@ -672,7 +674,7 @@ impl Driver {
         allow_hold: bool,
         unsent: bool,
     ) -> TurnEndOutcome {
-        self.settle_steer().await;
+        self.end_steering().await;
         let Some(Finished { message, steered, interrupted }) = self.finish_turn() else {
             return TurnEndOutcome::Finished;
         };
@@ -716,6 +718,7 @@ impl Driver {
     async fn finish_turn_ok(&mut self, resp: droppen_acp::protocol::PromptResponse, ended: Ended, allow_pump: bool) -> TurnEndOutcome {
         let stop = resp.stop_reason.as_str();
         self.append_records(&[Record::TurnEnd { stop_reason: stop }.stamped()]).await;
+        self.rotation.forget_requests();
         let interrupted = stop == "cancelled";
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -848,7 +851,7 @@ impl Driver {
         if !flushed.is_empty() {
             self.append_records(&flushed).await;
         }
-        self.settle_steer().await;
+        self.end_steering().await;
         let finished = self.finish_turn();
         self.rotation.hold = None;
         self.set_holding(false);

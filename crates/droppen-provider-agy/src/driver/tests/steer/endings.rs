@@ -130,6 +130,72 @@ async fn a_message_that_cannot_be_written_is_told_as_not_sent() {
     assert_eq!((live.pending(), live.alerts()), (vec![], 1));
 }
 
+/// The turn is stopped while a second message waits to be steered behind one
+/// agy has given no sign of. It was not meant for the next turn: it waits, and
+/// has a turn of its own.
+#[tokio::test]
+async fn a_message_still_to_be_steered_when_the_turn_ends_is_not_steered_into_the_next() {
+    let bench = Bench::new();
+    let live = bench.start_with("wait:go", &[("slow_answer", "60000")], &SendOptions::default()).await;
+    let next = live.queue("wait:next").await;
+    let sent = live.queue("sent").await;
+    let behind = live.queue("behind").await;
+    let (first, second, ()) = tokio::join!(live.steer(&sent), live.steer(&behind), async {
+        wait_for("agy has the first", || live.texts("prompt").len() == 2).await;
+        assert!(bench.agy().run().interrupt(&live.id));
+    });
+    assert_eq!(first, QueueOutcome::Done, "agy may have it");
+    let QueueOutcome::Refused { reason } = second else { panic!("{second:?}") };
+    assert!(reason.contains("the turn in flight ended"), "{reason}");
+
+    wait_for("the next turn", || live.said().contains("(wait:next)")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(live.texts("prompt"), ["wait:go", "sent", "wait:next"]);
+    let waiting = live.resident().expect("resident").queued_messages;
+    assert_eq!(waiting.iter().map(|m| (m.id.as_str(), m.steered)).collect::<Vec<_>>(), [(behind.as_str(), false)]);
+    live.mark("next");
+    live.until_at_rest().await;
+    for (qid, text) in [(&sent, "sent"), (&next, "wait:next"), (&behind, "behind")] {
+        live.assert_delivered_once(qid, text);
+    }
+    assert_eq!(live.rows_of("turn_end"), ["cancelled", "end_turn", "end_turn"]);
+    live.close().await;
+}
+
+/// agy goes, by itself or by force, with one message on its way and another
+/// still to be steered: whoever asked for either is told at once.
+#[tokio::test]
+async fn whoever_waits_to_steer_is_told_when_agy_is_gone() {
+    let bench = Bench::new();
+    let of = |forced: bool| {
+        let bench = &bench;
+        async move {
+            let marks = [("slow_answer", "60000"), ("ignore_cancel", "1")];
+            let live = bench.start_with("wait:go exit", &marks, &SendOptions::default()).await;
+            let sent = live.queue("sent").await;
+            let behind = live.queue("behind").await;
+            let asked = std::time::Instant::now();
+            let (first, second, ()) = tokio::join!(live.steer(&sent), live.steer(&behind), async {
+                wait_for("agy has the first", || live.texts("prompt").len() == 2).await;
+                if forced {
+                    assert!(bench.agy().run().interrupt(&live.id));
+                    assert!(bench.agy().run().interrupt(&live.id));
+                } else {
+                    live.mark("go");
+                }
+            });
+            assert!(asked.elapsed() < Duration::from_secs(4), "not left to wait: {:?}", asked.elapsed());
+            assert_eq!(first, QueueOutcome::Done);
+            assert!(matches!(second, QueueOutcome::Refused { .. }), "forced {forced}: {second:?}");
+            wait_for("the session's agy gone", || live.resident().is_none()).await;
+            assert_eq!((live.user_rows("sent"), live.user_rows("behind")), (1, 0), "{:?}", live.rows());
+            assert_eq!((live.receipt(&sent), live.receipt(&behind)), (Some(StoredReceipt::Sent), Some(StoredReceipt::Failed)));
+            assert_eq!(live.pending(), []);
+        }
+    };
+    tokio::join!(of(false), of(true));
+}
+
 /// What the account a session moves to is asked to finish: every request of
 /// the turn the limit ended, in order, once.
 fn assert_asked_to_complete(prompt: &str, requests: &[&str]) {

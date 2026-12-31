@@ -30,6 +30,7 @@ Files in the session's directory change it for a while:
   ignore_prompts  does nothing about any prompt
   ended           ends what a turn that failed left running
   slow_answer     ends the prompt before a new one this many ms after it
+  fail_earlier    ends it with an error of its own
   deaf_after      closes its input after this many prompts, and goes on
   full_after      reads nothing after this many prompts, with its input full to
                   the last byte, until the file `reads_on` is there (Linux)
@@ -141,7 +142,10 @@ class Session:
         with cond:
             if req_id in self.open:
                 self.open.remove(req_id)
-                self.answer(req_id, "end_turn")
+                if marked("fail_earlier"):
+                    put({"id": req_id, "error": {"code": -32603, "message": "synthetic failure"}})
+                else:
+                    self.answer(req_id, "end_turn")
 
     def prompt(self, req_id, text):
         with cond:
@@ -158,7 +162,7 @@ class Session:
             # A prompt left open by a turn that failed ends now, and what it
             # said is read before this one.
             for stuck in list(self.open):
-                threading.Timer(0.009, self.end_earlier, [stuck]).start()
+                threading.Timer(float(read_mark("slow_answer", "9")) / 1000, self.end_earlier, [stuck]).start()
             self.open.append(req_id)
             self.unread.append(text)
             self.turns += 1

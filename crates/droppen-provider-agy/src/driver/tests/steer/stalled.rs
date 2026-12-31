@@ -76,6 +76,43 @@ async fn a_message_that_waits_is_sent_instead_of_a_word_to_go_on() {
     live.close().await;
 }
 
+/// While the message that waited is on its way, asking for it says it is
+/// steered, and one asked for behind it goes in after it, or waits when the
+/// turn is stopped first.
+#[tokio::test]
+async fn a_message_sent_unasked_counts_as_steered_like_any_other() {
+    let bench = Bench::new();
+    let of = |stopped: bool| {
+        let bench = &bench;
+        async move {
+            let live = bench.start("wait:go fail").await;
+            live.steered("say:steered").await;
+            let first = live.queue("wait:first").await;
+            let behind = live.queue("say:behind").await;
+            live.mark_with("slow_answer", if stopped { "60000" } else { "800" });
+            live.mark("go");
+            wait_for("the first that waits sent", || live.texts("prompt").len() == 3).await;
+            assert_eq!(live.steer(&first).await, QueueOutcome::AlreadySteered);
+            let (outcome, ()) = tokio::join!(live.steer(&behind), async {
+                if stopped {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert!(bench.agy().run().interrupt(&live.id));
+                }
+            });
+            assert_eq!(matches!(outcome, QueueOutcome::Refused { .. }), stopped, "{outcome:?}");
+            assert_eq!(outcome == QueueOutcome::Done, !stopped, "{outcome:?}");
+            live.mark("first");
+            live.until_at_rest().await;
+            assert_eq!(live.sent(), ["wait:go fail", "say:steered", "wait:first", "say:behind"]);
+            live.assert_delivered_once(&first, "wait:first");
+            live.assert_delivered_once(&behind, "say:behind");
+            assert_eq!(live.rows_of("turn_end").len(), 1 + usize::from(stopped), "{:?}", live.rows());
+            live.close().await;
+        }
+    };
+    tokio::join!(of(false), of(true));
+}
+
 /// A message the turn cannot take keeps its place: agy is told to go on.
 #[tokio::test]
 async fn a_message_that_does_not_fit_the_turn_waits_on() {
