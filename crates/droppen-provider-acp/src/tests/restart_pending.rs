@@ -814,3 +814,158 @@ fn acp_no_false_notices_after_all_clean_and_error_endings_with_positive_control(
     assert!(ctrl_notices[0].contains("control waiting message"), "{}", ctrl_notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
+
+#[test]
+fn acp_transcript_append_failure_retains_pending_row_and_reports_after_restart() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let rt = server_runtime();
+    let c_prep = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaac1";
+    let c_prompt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaac2";
+    let c_wait = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaac3";
+    let (state, id) = rt.block_on(async {
+        let state = acp_alone(home.path());
+        configure_fake(
+            &state.paths,
+            home.path(),
+            "fake",
+            "FAKE_AGENT_HOLD_WHILE=session/prompt=hold,session/set_config_option=hold-cfg",
+        );
+        let dir = workdirs(home.path(), &["w-l1"]).remove(0);
+        std::fs::write(dir.join("hold"), b"").expect("hold");
+        std::fs::write(dir.join("hold-cfg"), b"").expect("hold cfg");
+        let runs = acp_of(&state);
+        let id = runs
+            .acp_start(state.providers.gate(), "fake", &dir.to_string_lossy(), "initial", &SendOptions::default())
+            .await
+            .expect("started");
+        until("initial prompt in flight", || was_sent(&dir, "session/prompt")).await;
+
+        let q_prep = claim_web_message(&state, c_prep, &id);
+        let sent_prep = send(
+            &state,
+            &id,
+            "acp preparing on crash",
+            &SendOptions {
+                message_id: Some(q_prep.clone()),
+                model: Some("openrouter:vendor/big".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("prep sent");
+        assert!(sent_prep.queued);
+
+        let q_prompt = claim_web_message(&state, c_prompt, &id);
+        let sent_prompt = send(
+            &state,
+            &id,
+            "acp prompt hits dead agent",
+            &SendOptions {
+                message_id: Some(q_prompt.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("prompt sent");
+        assert!(sent_prompt.queued);
+
+        let q_wait = claim_web_message(&state, c_wait, &id);
+        let sent_wait = send(
+            &state,
+            &id,
+            "acp queued behind dead prompt",
+            &SendOptions {
+                message_id: Some(q_wait.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("wait sent");
+        assert!(sent_wait.queued);
+
+        std::fs::remove_file(dir.join("hold")).expect("release initial turn");
+        until("set_config_option asked", || was_sent(&dir, "session/set_config_option")).await;
+
+        let transcript_path = acp_store(&state.paths).locate_agent(&id).await.expect("transcript").1;
+        let (r1, rel1) = droppen_acp::testing::intercept_append(&transcript_path, "error");
+        let (r2, rel2) = droppen_acp::testing::intercept_append(&transcript_path, "error");
+
+        let pid = std::fs::read_to_string(dir.join("agent-calls.jsonl"))
+            .expect("calls")
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["pid"].as_i64())
+            .next_back()
+            .expect("agent pid") as libc::pid_t;
+        // SAFETY: `pid` is the fake ACP child spawned by this test.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+
+        // First error append: `Unset::Refused` on the preparing message.
+        tokio::time::timeout(Duration::from_secs(10), r1)
+            .await
+            .expect("reached configure error append")
+            .expect("intercept 1 open");
+        assert_eq!(
+            receipt_status(&state, &id, c_prep),
+            Some(ReceiptStatus::Queued),
+            "preparing receipt must not be marked failed before transcript error is written"
+        );
+        let mid1: Vec<String> = state.providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(mid1.contains(&q_prep), "preparing row must remain before append finishes: {mid1:?}");
+        rel1.send(false).expect("release 1");
+
+        // Second error append: `died` after `conn.prompt` fails on `q_prompt`, with `q_wait` still queued.
+        tokio::time::timeout(Duration::from_secs(10), r2)
+            .await
+            .expect("reached died error append")
+            .expect("intercept 2 open");
+        assert_eq!(
+            receipt_status(&state, &id, c_prompt),
+            Some(ReceiptStatus::Queued),
+            "failed-prompt receipt must not be marked failed before died writes transcript error"
+        );
+        assert_eq!(
+            receipt_status(&state, &id, c_wait),
+            Some(ReceiptStatus::Queued),
+            "queued receipt must not be marked failed before died writes transcript error"
+        );
+        let mid2: Vec<String> = state.providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(mid2.contains(&q_prompt), "prompt row must remain before append finishes: {mid2:?}");
+        assert!(mid2.contains(&q_wait), "queued row must remain before append finishes: {mid2:?}");
+        rel2.send(false).expect("release 2");
+
+        until("driver exited", || runs.acp_handle(&id).is_some_and(|h| !h.alive())).await;
+
+        assert_eq!(receipt_status(&state, &id, c_prep), Some(ReceiptStatus::Failed));
+        assert_eq!(receipt_status(&state, &id, c_prompt), Some(ReceiptStatus::Failed));
+        assert_eq!(receipt_status(&state, &id, c_wait), Some(ReceiptStatus::Failed));
+        let left_ids: Vec<String> = state.providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(
+            left_ids.contains(&q_prep),
+            "failed append must retain preparing pending row: {left_ids:?}"
+        );
+        assert!(
+            left_ids.contains(&q_prompt),
+            "failed append must retain failed-prompt pending row: {left_ids:?}"
+        );
+        assert!(left_ids.contains(&q_wait), "failed append must retain queued pending row: {left_ids:?}");
+
+        (state, id)
+    });
+
+    let (next_rt, after) = crash_and_restart(home.path(), rt, state);
+    assert!(after.providers.injections().host.pending().all().is_empty());
+    assert_eq!(receipt_status(&after, &id, c_prep), Some(ReceiptStatus::Failed));
+    assert_eq!(receipt_status(&after, &id, c_prompt), Some(ReceiptStatus::Failed));
+    assert_eq!(receipt_status(&after, &id, c_wait), Some(ReceiptStatus::Failed));
+    let notices = restart_notices(&after.paths, &id);
+    assert_eq!(notices.len(), 1, "startup recovery must report untold failed rows: {notices:?}");
+    assert!(notices[0].contains("while preparing 2 messages"), "{}", notices[0]);
+    assert!(notices[0].contains("acp preparing on crash"), "{}", notices[0]);
+    assert!(notices[0].contains("acp prompt hits dead agent"), "{}", notices[0]);
+    assert!(notices[0].contains("before 1 waiting message was sent"), "{}", notices[0]);
+    assert!(notices[0].contains("acp queued behind dead prompt"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}

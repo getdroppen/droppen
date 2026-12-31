@@ -291,7 +291,11 @@ impl Receipts {
     pub fn stored_status(&self, qid: &str) -> Option<StoredReceipt> {
         let status = self
             .db
-            .read(|c| c.prepare_cached("SELECT status FROM client_messages WHERE qid = ?1")?.query_row([qid], |r| r.get::<_, String>(0)).optional())
+            .read(|c| {
+                c.prepare_cached("SELECT status FROM client_messages WHERE qid = ?1")?
+                    .query_row([qid], |r| r.get::<_, String>(0))
+                    .optional()
+            })
             .ok()
             .flatten()?;
         match status.as_str() {

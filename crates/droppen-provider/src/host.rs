@@ -568,8 +568,18 @@ impl RunHost {
     /// poke of the session's feed for one somebody did, so the receipt reaches
     /// the page without waiting for the next poll.
     pub fn note_receipt(&self, source: Source, session: &str, qid: &str, status: droppen_sessions::delivery::ReceiptStatus) {
+        self.record_receipt(source, session, qid, status, status != droppen_sessions::delivery::ReceiptStatus::Queued);
+    }
+
+    /// Mark `qid` as failed; drop its pending row only when `told` is `true`
+    /// (written to the transcript or withdrawn), keeping it for recovery otherwise.
+    pub fn note_failed(&self, source: Source, session: &str, qid: &str, told: bool) {
+        self.record_receipt(source, session, qid, droppen_sessions::delivery::ReceiptStatus::Failed, told);
+    }
+
+    fn record_receipt(&self, source: Source, session: &str, qid: &str, status: droppen_sessions::delivery::ReceiptStatus, clear_pending: bool) {
         let changed = self.receipts.mark(qid, status, session, receipts::now_ms());
-        if status != droppen_sessions::delivery::ReceiptStatus::Queued {
+        if clear_pending {
             self.pending.remove(qid);
         }
         if changed {
@@ -756,10 +766,8 @@ pub trait ProviderRuns: Send + Sync {
         Vec::new()
     }
 
-    /// Append an offline restart-recovery error to an active session's
-    /// transcript without creating missing files or modifying archived ones.
-    /// Returns `true` when written or when no active transcript exists; returns
-    /// `false` on I/O failure so pending rows remain for the next startup.
+    /// Append an offline restart-recovery error to an active transcript without
+    /// creating missing or editing archived files. Returns `false` on I/O failure.
     fn record_lost_messages<'a>(&'a self, _session_id: &'a str, _message: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(std::future::ready(true))
     }

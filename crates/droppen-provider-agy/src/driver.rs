@@ -112,6 +112,9 @@ struct Ended {
     message: Message,
     /// It was asked to stop.
     interrupted: bool,
+    /// The prompt was never handed off to the agent (`conn.prompt` failed), so
+    /// its receipt has not been marked `Sent` yet.
+    unsent: bool,
     /// The model it ran on.
     model: Option<String>,
     /// When it ended.
@@ -324,7 +327,7 @@ impl Driver {
             } else {
                 self.host.redact(&err)
             };
-            if self.handle_turn_end_inner(Err(msg), false, false).await == TurnEndOutcome::Switched {
+            if self.handle_turn_end_inner(Err(msg), false, false, false).await == TurnEndOutcome::Switched {
                 return true;
             }
             self.rotation.hold = None;
@@ -406,7 +409,7 @@ impl Driver {
                 };
                 let outcome = if let Some(msg) = dropped {
                     if !msg.is_continuation {
-                        self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
+                        self.host.note_failed(Source::Agy, &self.session_id, &msg.id, true);
                     }
                     self.host.poke_feed(Source::Agy, &self.session_id);
                     QueueOutcome::Done
@@ -567,12 +570,8 @@ impl Driver {
         }
 
         if let Err(error) = self.runtime.conn.prompt(&self.agent_session_id, content).await {
-            let failed_qid = (!next.is_continuation).then(|| next.id.clone());
             self.turn.start(next, turn_id);
-            Box::pin(self.handle_turn_end(Err(error.to_string()))).await;
-            if let Some(qid) = failed_qid {
-                self.host.note_receipt(Source::Agy, &self.session_id, &qid, ReceiptStatus::Failed);
-            }
+            let _ = Box::pin(self.handle_turn_end_inner(Err(error.to_string()), true, true, true)).await;
             return;
         }
         if !next.is_continuation {
@@ -682,7 +681,7 @@ impl Driver {
     }
 
     async fn handle_turn_end(&mut self, result: Result<droppen_acp::protocol::PromptResponse, String>) {
-        let _ = self.handle_turn_end_inner(result, true, true).await;
+        let _ = self.handle_turn_end_inner(result, true, true, false).await;
     }
 
     async fn handle_turn_end_inner(
@@ -690,6 +689,7 @@ impl Driver {
         result: Result<droppen_acp::protocol::PromptResponse, String>,
         allow_pump: bool,
         allow_hold: bool,
+        unsent: bool,
     ) -> TurnEndOutcome {
         let Some((message, interrupted)) = self.finish_turn() else {
             return TurnEndOutcome::Finished;
@@ -704,6 +704,7 @@ impl Driver {
         let ended = Ended {
             message,
             interrupted,
+            unsent,
             model: self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model(),
             at: iso8601(SystemTime::now()),
         };
@@ -762,9 +763,11 @@ impl Driver {
         let Ended {
             message: finished_msg,
             interrupted: was_interrupted,
+            unsent,
             model: current_model,
             at: finished_at,
         } = ended;
+        let unsent_qid = (unsent && !finished_msg.is_continuation).then_some(finished_msg.id.as_str());
         let error = self.host.redact(&raw_error);
         let verdict = classify_agy_error(&error, current_model.as_deref());
         let switches = finished_msg.switches;
@@ -791,9 +794,17 @@ impl Driver {
                 .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg), allow_hold)
                 .await
             {
-                RotationAction::Switched => return TurnEndOutcome::Switched,
-                RotationAction::Held => return TurnEndOutcome::Held,
                 RotationAction::NotHandled => {}
+                action => {
+                    if let Some(qid) = unsent_qid {
+                        self.host.note_failed(Source::Agy, &self.session_id, qid, true);
+                    }
+                    return if action == RotationAction::Switched {
+                        TurnEndOutcome::Switched
+                    } else {
+                        TurnEndOutcome::Held
+                    };
+                }
             }
         }
 
@@ -802,8 +813,9 @@ impl Driver {
         // tracking observes `queued == 0`.
         let dropped = if allow_pump { Vec::new() } else { self.drain_queued_messages() };
         // A banner is in the transcript already, as what the turn said.
-        if !said {
-            self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        let told = said || self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        if let Some(qid) = unsent_qid {
+            self.host.note_failed(Source::Agy, &self.session_id, qid, told);
         }
         if !allow_pump {
             let _ = self.append_dropped_queue_error(&dropped, &error).await;
@@ -825,9 +837,9 @@ impl Driver {
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
-        self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        let told = self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         if !msg.is_continuation {
-            self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
+            self.host.note_failed(Source::Agy, &self.session_id, &msg.id, told);
         }
         let finished_at = iso8601(SystemTime::now());
         {
@@ -862,8 +874,9 @@ impl Driver {
         self.set_holding(false);
 
         if let Some((_, was_interrupted)) = finished {
-            // Drain queued messages and mark their receipts Failed FIRST so
-            // `state.queued == 0` when `notify_turn` fires.
+            // Drain queued messages first so `state.queued == 0` when
+            // `notify_turn` fires; receipts are marked Failed after writing
+            // the transcript errors below.
             let dropped = self.drain_queued_messages();
             self.append_records(&[Record::Error { message: &message }.stamped()]).await;
             let _ = self.append_dropped_queue_error(&dropped, &message).await;
@@ -945,8 +958,8 @@ impl Driver {
             });
     }
 
-    async fn append_records(&mut self, records: &[Value]) {
-        self.transcript.append(records).await;
+    async fn append_records(&mut self, records: &[Value]) -> bool {
+        self.transcript.append(records).await
     }
 
     fn notify_turn(&self, outcome: InjectionRunState, error: Option<String>, interrupted: bool) {

@@ -327,11 +327,10 @@ impl Driver {
         let summary = self.host.redact(&format!(
             "{user_count} queued message(s) were not sent because Antigravity stopped: {reason}"
         ));
-        self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
+        let told = self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
         for msg in dropped {
             if !msg.is_continuation {
-                self.host
-                    .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                self.host.note_failed(Source::Agy, &self.session_id, &msg.id, told);
             }
         }
         Some(summary)

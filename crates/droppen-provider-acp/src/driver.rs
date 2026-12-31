@@ -152,8 +152,8 @@ impl Driver {
                 self.state.preparing = true;
                 self.idle_guard.on_busy();
                 self.publish();
-                if let Err(error) = self.submit(message).await {
-                    self.died(&error.to_string()).await;
+                if let Err((qid, error)) = self.submit(message).await {
+                    self.died(&error.to_string(), Some(&qid)).await;
                     return;
                 }
                 idle_since = Instant::now();
@@ -182,7 +182,7 @@ impl Driver {
                     }
                     Some(Event::Prompted(result)) => self.prompted(result).await,
                     Some(Event::Closed) | None => {
-                        self.died(&format!("{} exited", self.agent.name)).await;
+                        self.died(&format!("{} exited", self.agent.name), None).await;
                         return;
                     }
                 },
@@ -202,7 +202,7 @@ impl Driver {
                     }
                     Some(cmd) => {
                         if let Err(error) = self.command(cmd).await {
-                            self.died(&error.to_string()).await;
+                            self.died(&error.to_string(), None).await;
                             return;
                         }
                     }
@@ -231,7 +231,7 @@ impl Driver {
                         tokio::time::sleep_until(deadline.into()).await;
                     }
                 }, if self.state.active && interrupt_deadline.is_some() => {
-                    self.died(&format!("{} did not stop after cancel; terminated", self.agent.name)).await;
+                    self.died(&format!("{} did not stop after cancel; terminated", self.agent.name), None).await;
                     return;
                 }
                 _ = async {
@@ -309,9 +309,7 @@ impl Driver {
                 }
                 let dropped = self.state.queue.remove(index).expect("an index the queue just gave");
                 self.publish();
-                self.runs
-                    .host
-                    .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                self.runs.host.note_failed(Source::Acp, &self.id, &dropped.id, true);
                 let _ = reply.send(QueueOutcome::Done);
             }
             // Acted on at the top of the loop.
@@ -331,7 +329,7 @@ impl Driver {
         self.conn.cancel(&self.agent_session).await
     }
 
-    async fn submit(&mut self, message: Message) -> Result<(), InjectError> {
+    async fn submit(&mut self, message: Message) -> Result<(), (String, InjectError)> {
         if self.idle_guard.needs_startup_capture() {
             let captured = match self.process.pid() {
                 Some(pid) => droppen_provider::children::capture_startup_children(&self.runs.process_cache, pid).await,
@@ -353,10 +351,8 @@ impl Driver {
             return match unset {
                 Unset::Refused(reason) => {
                     let said = self.redact(&reason);
-                    self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
-                    self.runs
-                        .host
-                        .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                    let told = self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+                    self.runs.host.note_failed(Source::Acp, &self.id, &message.id, told);
                     self.start_turn();
                     self.end_turn(Some(said), false);
                     Ok(())
@@ -364,11 +360,8 @@ impl Driver {
                 // Said once, by `died`, which this ends in: the turn it ends
                 // with the end of the agent's stderr, and the queue behind it.
                 Unset::Silent(reason) => {
-                    self.runs
-                        .host
-                        .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                     self.start_turn();
-                    Err(InjectError::message(reason))
+                    Err((message.id, InjectError::message(reason)))
                 }
             };
         }
@@ -378,10 +371,8 @@ impl Driver {
             Ok(content) => content,
             Err(reason) => {
                 let said = self.redact(&reason);
-                self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
-                self.runs
-                    .host
-                    .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                let told = self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+                self.runs.host.note_failed(Source::Acp, &self.id, &message.id, told);
                 self.start_turn();
                 self.end_turn(Some(said), false);
                 return Ok(());
@@ -389,13 +380,10 @@ impl Driver {
         };
         if let Err(error) = self.conn.prompt(&self.agent_session, content).await {
             // The prompt did not reach the agent, so the turn never started:
-            // the message failed, and `died`, which this ends in, says so
-            // once, as for a switch it never answered.
-            self.runs
-                .host
-                .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+            // `died`, which this ends in, writes the error first and then
+            // marks this message (and the queue behind it) failed.
             self.start_turn();
-            return Err(error);
+            return Err((message.id, error));
         }
         self.runs
             .host
@@ -495,7 +483,7 @@ impl Driver {
 
     /// The process went away, or stopped answering: say so, and fail what
     /// was waiting for it.
-    async fn died(&mut self, reason: &str) {
+    async fn died(&mut self, reason: &str, failed_qid: Option<&str>) {
         // What the process ran ends with it.
         self.state.commands.clear();
         self.cancel_permissions();
@@ -509,14 +497,15 @@ impl Driver {
         });
         tracing::warn!(session = %self.id, agent = %self.agent.id, error = %message, "the agent process for this session is gone");
         let mut records = self.translator.flush();
-        if self.state.active || !self.state.queue.is_empty() {
+        if self.state.active || !self.state.queue.is_empty() || failed_qid.is_some() {
             records.push(Record::Error { message: &message }.stamped());
         }
-        self.transcript.append(&records).await;
+        let told = self.transcript.append(&records).await;
+        if let Some(qid) = failed_qid {
+            self.runs.host.note_failed(Source::Acp, &self.id, qid, told);
+        }
         for dropped in std::mem::take(&mut self.state.queue) {
-            self.runs
-                .host
-                .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+            self.runs.host.note_failed(Source::Acp, &self.id, &dropped.id, told);
         }
         if self.state.active {
             let interrupted = self.interrupted;

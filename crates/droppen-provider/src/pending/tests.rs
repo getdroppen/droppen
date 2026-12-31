@@ -118,7 +118,9 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
     assert!(host.pending().all().is_empty());
 
     host.pending().record("q2", Source::Agy, "s2", "cross-session without receipt");
-    host.note_receipt(Source::Agy, "s2", "q2", ReceiptStatus::Failed);
+    host.note_failed(Source::Agy, "s2", "q2", false);
+    assert_eq!(host.pending().all().len(), 1, "untold failure must keep pending row");
+    host.note_failed(Source::Agy, "s2", "q2", true);
     assert!(host.pending().all().is_empty());
 }
 
@@ -173,6 +175,10 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     let c_pending = "33333333-3333-4333-8333-333333333333";
     let q_pending = claim_pending(&host, c_pending, Source::Acp, "s1");
     host.pending().record(&q_pending, Source::Acp, "s1", "unanswered cold web");
+    let c_failed = "44444444-4444-4444-8444-444444444444";
+    let q_failed = claim_receipt(&host, c_failed, Source::Acp, "s1");
+    host.pending().record(&q_failed, Source::Acp, "s1", "already failed untold");
+    host.note_failed(Source::Acp, "s1", &q_failed, false);
     host.pending().record("q-cross", Source::Acp, "s1", "queued from peer");
 
     // Seed malformed rows (bad JSON, unknown source, missing receivedMs) and an expired row.
@@ -200,9 +206,10 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     // First attempt: transcript write fails -> valid rows stay, receipts unchanged; malformed & expired pruned.
     runs.write_ok.store(false, Ordering::Release);
     recover(&host, &by_source).await;
-    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 3, "only the 3 unsettled valid rows remain");
+    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 4, "only the 4 unsettled valid rows remain");
     assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Queued));
     assert_eq!(host.receipts().stored_status(&q_pending), Some(StoredReceipt::Pending));
+    assert_eq!(host.receipts().stored_status(&q_failed), Some(StoredReceipt::Failed));
     assert!(runs.notices().is_empty());
 
     // Second attempt: transcript write succeeds -> notice written, queued->failed, pending untouched, all rows gone.
@@ -214,6 +221,7 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     );
     assert_eq!(host.receipts().stored_status(&q_sent), Some(StoredReceipt::Sent));
     assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Failed));
+    assert_eq!(host.receipts().stored_status(&q_failed), Some(StoredReceipt::Failed));
     assert_eq!(
         host.receipts().stored_status(&q_pending),
         Some(StoredReceipt::Pending),
@@ -223,10 +231,128 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     let notices = runs.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, "s1");
-    assert!(notices[0].1.contains("before 3 waiting messages were sent"), "{}", notices[0].1);
+    assert!(notices[0].1.contains("before 4 waiting messages were sent"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("unanswered cold web"), "{}", notices[0].1);
+    assert!(notices[0].1.contains("already failed untold"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from peer"), "{}", notices[0].1);
     assert!(!notices[0].1.contains("already sent"), "{}", notices[0].1);
     assert!(!notices[0].1.contains("expired message"), "{}", notices[0].1);
+}
+
+struct StubModels;
+
+impl crate::models::Models for StubModels {
+    fn list<'a>(&'a self, _query: &'a crate::models::ModelsQuery) -> BoxFuture<'a, Result<crate::models::ModelList, String>> {
+        Box::pin(std::future::ready(Err("stub".into())))
+    }
+}
+
+struct PanicProvider {
+    runs: Arc<RecordingRuns>,
+    models: StubModels,
+}
+
+impl crate::registry::Run for PanicProvider {
+    fn send<'a>(&'a self, _gate: &'a crate::SpawnGate, _to: crate::SendTo<'a>) -> BoxFuture<'a, Result<crate::Sent, crate::InjectError>> {
+        Box::pin(async { panic!("boom inside send") })
+    }
+
+    fn start<'a>(&'a self, _gate: &'a crate::SpawnGate, _at: crate::StartAt<'a>) -> BoxFuture<'a, Result<String, crate::InjectError>> {
+        Box::pin(std::future::ready(Err(crate::InjectError::Internal("unused".into()))))
+    }
+
+    fn injection(&self, _id: &str) -> Option<droppen_sessions::Injection> {
+        None
+    }
+
+    fn resident(&self, _id: &str) -> Option<crate::ResidentState> {
+        None
+    }
+
+    fn schedule_busy(&self, _id: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn drop_queued<'a>(&'a self, _id: &'a str, _qid: &'a str) -> BoxFuture<'a, crate::QueueOutcome> {
+        Box::pin(std::future::ready(crate::QueueOutcome::Unknown))
+    }
+
+    fn steer_queued<'a>(&'a self, _id: &'a str, _qid: &'a str) -> BoxFuture<'a, crate::QueueOutcome> {
+        Box::pin(std::future::ready(crate::QueueOutcome::Unknown))
+    }
+
+    fn interrupt(&self, _id: &str) -> bool {
+        false
+    }
+
+    fn archive<'a>(&'a self, _gate: &'a crate::SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<crate::ArchiveCleanup, String>> {
+        Box::pin(std::future::ready(Err("unused".into())))
+    }
+}
+
+impl crate::Provider for PanicProvider {
+    fn source(&self) -> Source {
+        Source::Acp
+    }
+
+    fn capabilities(&self) -> crate::Capabilities {
+        crate::Capabilities::default()
+    }
+
+    fn run(&self) -> &dyn crate::Run {
+        self
+    }
+
+    fn runs(&self) -> Arc<dyn ProviderRuns> {
+        self.runs.clone()
+    }
+
+    fn models(&self) -> &dyn crate::models::Models {
+        &self.models
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn tracks_pending_messages(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn send_to_session_rethrows_panic_and_keeps_pending_row() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let injections = injection_registry(home.path());
+    let registry = crate::ProviderRegistry::new(injections.clone(), |reg, inj| {
+        let runs = RecordingRuns::new(Source::Acp, inj.host.clone());
+        reg.register(Arc::new(PanicProvider { runs, models: StubModels }));
+    });
+    let reg = registry.clone();
+    let handle = tokio::spawn(async move {
+        reg.send_to_session(
+            Source::Acp,
+            "s-panic",
+            None,
+            "panic payload",
+            &crate::SendOptions {
+                message_id: Some("q-panic".into()),
+                ..crate::SendOptions::default()
+            },
+        )
+        .await
+    });
+    let err = handle.await.expect_err("send_to_session must propagate task panic via resume_unwind");
+    assert!(err.is_panic(), "expected panic join error, got: {err:?}");
+    let payload = err.into_panic();
+    let msg = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(msg.contains("boom inside send"), "unexpected panic message: {msg:?}");
+    let rows = injections.host.pending().all();
+    assert_eq!(rows.len(), 1, "panic must leave pending row intact: {rows:?}");
+    assert_eq!(rows[0].0, "q-panic");
 }

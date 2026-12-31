@@ -947,3 +947,240 @@ async fn agy_rotation_continuation_is_never_persisted_as_pending() {
         "internal rotation continuations must never leave pending rows"
     );
 }
+
+#[test]
+fn agy_transcript_append_failure_retains_pending_row_and_reports_after_restart() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let c_prep = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbc1";
+    let c_wait = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbc2";
+    let (providers, id) = rt.block_on(async {
+        let (paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        std::fs::write(env.work.join("hold_config"), b"").expect("hold_config");
+        let id = start_in(&providers, &env.work, "HOLD_TURN initial", &SendOptions::default()).await;
+        until("initial hold active", || {
+            !env.log_events("prompt").is_empty()
+                && agy(&providers)
+                    .run()
+                    .resident(&id)
+                    .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+
+        let q_prep = claim_web(&providers, c_prep, &id);
+        let sent_prep = send(
+            &providers,
+            &id,
+            "agy preparing on crash",
+            &SendOptions {
+                message_id: Some(q_prep.clone()),
+                model: Some("claude-sonnet-4-6".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("prep sent");
+        assert!(sent_prep.queued);
+
+        let q_wait = claim_web(&providers, c_wait, &id);
+        let sent_wait = send(
+            &providers,
+            &id,
+            "agy queued behind preparing",
+            &SendOptions {
+                message_id: Some(q_wait.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("wait sent");
+        assert!(sent_wait.queued);
+
+        std::fs::write(env.work.join("release_turn"), b"").expect("release_turn");
+        until("set_config_option asked", || !env.log_events("set_config_option").is_empty()).await;
+
+        let transcript_path = agy_store(&paths).locate_flat(&id).await.expect("transcript");
+        let (r1, rel1) = droppen_acp::testing::intercept_append(&transcript_path, "error");
+        let (r2, rel2) = droppen_acp::testing::intercept_append(&transcript_path, "error");
+
+        let pid = env.log_events("open").last().and_then(|e| e["pid"].as_i64()).expect("agy pid") as libc::pid_t;
+        // SAFETY: `pid` is the fake `agy acp` child spawned by this test.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+
+        // First error append: `finish_failed` for the preparing message.
+        tokio::time::timeout(Duration::from_secs(10), r1)
+            .await
+            .expect("reached finish_failed append")
+            .expect("intercept 1 open");
+        assert_eq!(
+            receipt_status(&providers, &id, c_prep),
+            Some(ReceiptStatus::Queued),
+            "preparing receipt must not be marked failed before transcript error is written"
+        );
+        let mid1: Vec<String> = providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(mid1.contains(&q_prep), "preparing row must remain before append finishes: {mid1:?}");
+        rel1.send(false).expect("release 1");
+
+        // Second error append: `append_dropped_queue_error` for the queued message.
+        tokio::time::timeout(Duration::from_secs(10), r2)
+            .await
+            .expect("reached dropped-queue append")
+            .expect("intercept 2 open");
+        assert_eq!(
+            receipt_status(&providers, &id, c_wait),
+            Some(ReceiptStatus::Queued),
+            "queued receipt must not be marked failed before transcript error is written"
+        );
+        let mid2: Vec<String> = providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(mid2.contains(&q_wait), "queued row must remain before append finishes: {mid2:?}");
+        rel2.send(false).expect("release 2");
+
+        until("agy driver exited", || agy(&providers).run().resident(&id).is_none()).await;
+
+        assert_eq!(receipt_status(&providers, &id, c_prep), Some(ReceiptStatus::Failed));
+        assert_eq!(receipt_status(&providers, &id, c_wait), Some(ReceiptStatus::Failed));
+        let left: Vec<String> = providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+        assert!(left.contains(&q_prep), "failed append must retain preparing pending row: {left:?}");
+        assert!(left.contains(&q_wait), "failed append must retain queued pending row: {left:?}");
+
+        (providers, id)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    assert_eq!(receipt_status(&after, &id, c_prep), Some(ReceiptStatus::Failed));
+    assert_eq!(receipt_status(&after, &id, c_wait), Some(ReceiptStatus::Failed));
+    let notices = restart_notices(&paths, &id);
+    assert_eq!(notices.len(), 1, "startup recovery must report untold failed rows: {notices:?}");
+    assert!(notices[0].contains("while preparing a message"), "{}", notices[0]);
+    assert!(notices[0].contains("agy preparing on crash"), "{}", notices[0]);
+    assert!(notices[0].contains("before 1 waiting message was sent"), "{}", notices[0]);
+    assert!(notices[0].contains("agy queued behind preparing"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agy_prompt_failure_marks_failed_before_next_respawn_and_preserves_sent_turns() {
+    let env = AgyEnv::new(None);
+    let (paths, _accounts, providers) = setup_agy_providers(env.home.path());
+    let id = start_in(&providers, &env.work, "initial", &SendOptions::default()).await;
+    wait_turn_done(&providers, &id, 1, &env.log).await;
+
+    // Part 1: a turn already handed to `conn.prompt` (`Sent`) that later ends in
+    // an error must stay `Sent` and never be flipped to `Failed`.
+    let c_sent = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbd0";
+    let q_sent = claim_web(&providers, c_sent, &id);
+    send(
+        &providers,
+        &id,
+        "FAIL_SENT_TURN",
+        &SendOptions {
+            message_id: Some(q_sent),
+            ..SendOptions::default()
+        },
+    )
+    .await
+    .expect("sent failing turn");
+    until("sent failing turn finished", || {
+        env.log_events("prompt").len() >= 2
+            && agy(&providers)
+                .run()
+                .resident(&id)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+    })
+    .await;
+    assert_eq!(
+        receipt_status(&providers, &id, c_sent),
+        Some(ReceiptStatus::Sent),
+        "an already-sent turn ending in error must remain Sent"
+    );
+    assert!(providers.injections().host.pending().all().is_empty());
+
+    // Part 2: when `conn.prompt` itself fails because the child already died,
+    // message A is marked Failed right after its error is written — before B's
+    // slow respawn (`session/load`) finishes.
+    send(&providers, &id, "HOLD_TURN", &SendOptions::default()).await.expect("hold");
+    until("hold turn active", || {
+        env.log_events("prompt").len() >= 3
+            && agy(&providers)
+                .run()
+                .resident(&id)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+    })
+    .await;
+
+    let c_a = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbd1";
+    let q_a = claim_web(&providers, c_a, &id);
+    let sent_a = send(
+        &providers,
+        &id,
+        "message A hits dead stdin",
+        &SendOptions {
+            message_id: Some(q_a.clone()),
+            ..SendOptions::default()
+        },
+    )
+    .await
+    .expect("queue A");
+    assert!(sent_a.queued);
+
+    let c_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbd2";
+    let q_b = claim_web(&providers, c_b, &id);
+    let sent_b = send(
+        &providers,
+        &id,
+        "message B needs slow respawn",
+        &SendOptions {
+            message_id: Some(q_b.clone()),
+            permission: Some("turbo".into()),
+            ..SendOptions::default()
+        },
+    )
+    .await
+    .expect("queue B");
+    assert!(sent_b.queued);
+
+    std::fs::write(env.work.join("hold_load"), b"").expect("hold_load");
+    let transcript_path = agy_store(&paths).locate_flat(&id).await.expect("transcript");
+    let (user_reached, user_release) = droppen_acp::testing::intercept_append(&transcript_path, "user");
+
+    std::fs::write(env.work.join("release_turn"), b"").expect("release_turn");
+    tokio::time::timeout(Duration::from_secs(10), user_reached)
+        .await
+        .expect("reached user append for A")
+        .expect("user intercept open");
+
+    let pid = env.log_events("open").last().and_then(|e| e["pid"].as_i64()).expect("agy pid") as libc::pid_t;
+    // SAFETY: `pid` is the fake `agy acp` child spawned by this test.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    user_release.send(true).expect("release user append");
+
+    // Wait until B's respawn has reached `session/load` and is blocked on `hold_load`.
+    until("B respawn started session/load", || {
+        env.log_events("open").iter().any(|e| e["method"] == "session/load")
+    })
+    .await;
+
+    assert_eq!(
+        receipt_status(&providers, &id, c_a),
+        Some(ReceiptStatus::Failed),
+        "A's receipt must flip to Failed before B's respawn finishes"
+    );
+    let pending_ids: Vec<String> = providers.injections().host.pending().all().into_iter().map(|(q, _)| q).collect();
+    assert!(!pending_ids.contains(&q_a), "A's pending row must already be cleared: {pending_ids:?}");
+    assert!(
+        pending_ids.contains(&q_b),
+        "B's pending row must remain while respawning: {pending_ids:?}"
+    );
+
+    std::fs::remove_file(env.work.join("hold_load")).expect("release load");
+    until("B completed on respawned process", || {
+        receipt_status(&providers, &id, c_b) == Some(ReceiptStatus::Sent) && providers.injections().host.pending().all().is_empty()
+    })
+    .await;
+}

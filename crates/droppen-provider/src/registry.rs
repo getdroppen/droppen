@@ -515,14 +515,23 @@ impl ProviderRegistry {
         let (id, cwd, text) = (id.to_owned(), cwd.map(str::to_owned), text.to_owned());
         host.pending().record(&qid, source, &id, &text);
         let task = tokio::spawn(async move {
-            let to = SendTo { id: &id, cwd: cwd.as_deref(), text: &text, options: &owned };
+            let to = SendTo {
+                id: &id,
+                cwd: cwd.as_deref(),
+                text: &text,
+                options: &owned,
+            };
             let result = provider.run().send(&gate, to).await;
             if result.is_err() {
                 host.pending().remove(&qid);
             }
             result
         });
-        task.await.unwrap_or_else(|_| Err(InjectError::Internal("send task ended unexpectedly".into())))
+        match task.await {
+            Ok(result) => result,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => Err(InjectError::Internal("send task ended unexpectedly".into())),
+        }
     }
 
     /// Start a brand-new session in `cwd` and resolve once its canonical id is known.

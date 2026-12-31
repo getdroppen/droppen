@@ -222,6 +222,17 @@ if args and args[0] == "acp":
                 }}
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
+            elif "FAIL_SENT_TURN" in prompt_text:
+                err = {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {{
+                        "code": -32000,
+                        "message": "simulated turn failure after prompt"
+                    }}
+                }}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
             else:
                 if "HOLD_TURN" in prompt_text:
                     import time

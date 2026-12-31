@@ -6,7 +6,6 @@ use std::sync::Arc;
 use droppen_base::text::clip;
 use droppen_base::time::now_ms;
 use droppen_instance::db::{kv_get_in, kv_set_in, scope, Db};
-use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::Source;
 use serde::{Deserialize, Serialize};
 
@@ -60,16 +59,14 @@ impl PendingMessages {
     /// Mark an accepted message as popped from the queue and being prepared.
     pub fn mark_taken(&self, qid: &str) {
         self.0.commit("mark a pending message taken", |tx| {
-            let Some(raw) = kv_get_in(tx, scope::PENDING_MESSAGES, qid)? else {
-                return Ok(());
-            };
-            let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) else {
-                return Ok(());
-            };
-            if !entry.taken {
-                entry.taken = true;
-                if let Ok(encoded) = serde_json::to_string(&entry) {
-                    kv_set_in(tx, scope::PENDING_MESSAGES, qid, &encoded)?;
+            if let Some(raw) = kv_get_in(tx, scope::PENDING_MESSAGES, qid)? {
+                if let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) {
+                    if !entry.taken {
+                        entry.taken = true;
+                        if let Ok(encoded) = serde_json::to_string(&entry) {
+                            kv_set_in(tx, scope::PENDING_MESSAGES, qid, &encoded)?;
+                        }
+                    }
                 }
             }
             Ok(())
@@ -94,7 +91,7 @@ impl PendingMessages {
 /// Report and fail any unsettled non-shim messages left by a prior server exit.
 pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn ProviderRuns>>) {
     let cutoff = now_ms().saturating_sub(KEEP_FOR_MS);
-    let mut by_session: BTreeMap<(Source, String), Vec<(String, PendingMessage, Option<StoredReceipt>)>> = BTreeMap::new();
+    let mut by_session: BTreeMap<(Source, String), Vec<_>> = BTreeMap::new();
     let (mut malformed, mut expired) = (0usize, 0usize);
     for (qid, raw) in host.pending().0.kv_scope(scope::PENDING_MESSAGES) {
         let Ok(entry) = serde_json::from_str::<PendingMessage>(&raw) else {
@@ -135,7 +132,7 @@ pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn
         }
         for (qid, _, receipt) in &items {
             if *receipt == Some(StoredReceipt::Queued) {
-                host.note_receipt(source, &session_id, qid, ReceiptStatus::Failed);
+                host.note_failed(source, &session_id, qid, true);
             } else {
                 host.pending().remove(qid);
             }
