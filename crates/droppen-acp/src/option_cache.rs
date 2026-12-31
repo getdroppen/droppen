@@ -166,7 +166,8 @@ mod tests {
 
     #[tokio::test]
     async fn empty_probe_expires_after_ttl_and_errors_are_not_cached() {
-        let cache = OptionCache::with_empty_ttl(Duration::from_millis(30));
+        // Long TTL proves errors are not cached and empty probes stay cached within TTL without racing the wall clock.
+        let cache = OptionCache::with_empty_ttl(Duration::from_secs(60));
         let calls = AtomicUsize::new(0);
 
         let err: Result<Offered, &str> = cache
@@ -197,17 +198,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(cache.get("empty").is_some());
 
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert!(cache.get("empty").is_none());
-        let _ = cache
+        // Short TTL proves an empty probe expires after its TTL and triggers a fresh probe.
+        let expiring = OptionCache::with_empty_ttl(Duration::from_millis(5));
+        let expiring_calls = AtomicUsize::new(0);
+        let first_expiring: Offered = expiring
             .get_or_probe("empty", || async {
-                calls.fetch_add(1, Ordering::SeqCst);
+                expiring_calls.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, ()>(Offered::default())
             })
             .await
             .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(first_expiring.is_empty());
+        assert!(first_expiring.found_nothing.is_some());
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(expiring.get("empty").is_none());
+        let _ = expiring
+            .get_or_probe("empty", || async {
+                expiring_calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, ()>(Offered::default())
+            })
+            .await
+            .unwrap();
+        assert_eq!(expiring_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
