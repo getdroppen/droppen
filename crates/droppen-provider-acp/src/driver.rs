@@ -254,7 +254,7 @@ impl Driver {
     async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Deliver(message, placement, reply, counted) => {
-                self.runs.host.pending().record(&message.id, Source::Acp, &self.id, &message.text);
+                self.runs.host.note_waiting(Source::Acp, &self.id, &message.id, &message.text);
                 let queued = self.state.active || !self.state.queue.is_empty();
                 // The queue holds only what waits: the message a turn runs is
                 // off it, so its head is the next message taken.

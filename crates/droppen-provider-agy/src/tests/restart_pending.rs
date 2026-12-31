@@ -582,8 +582,7 @@ fn agy_restart_readonly_retains_row_and_truncated_line_prepends_newline() {
         providers
             .injections()
             .host
-            .pending()
-            .record(&q_trunc, Source::Agy, &id_trunc, "agy after truncated line");
+            .note_waiting(Source::Agy, &id_trunc, &q_trunc, "agy after truncated line");
 
         let id_ro = start_in(&providers, &env.work, "ro init", &SendOptions::default()).await;
         wait_turn_done(&providers, &id_ro, 2, &env.log).await;
@@ -594,11 +593,7 @@ fn agy_restart_readonly_retains_row_and_truncated_line_prepends_newline() {
         let ro_blocks_write = std::fs::OpenOptions::new().append(true).open(&ro_file).is_err();
         if ro_blocks_write {
             let q_ro = claim_web(&providers, c_ro, &id_ro);
-            providers
-                .injections()
-                .host
-                .pending()
-                .record(&q_ro, Source::Agy, &id_ro, "agy while readonly");
+            providers.injections().host.note_waiting(Source::Agy, &id_ro, &q_ro, "agy while readonly");
         }
         (providers, id_trunc, id_ro, ro_file, ro_blocks_write)
     });
@@ -651,15 +646,13 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         providers
             .injections()
             .host
-            .pending()
-            .record(&q_arch, Source::Agy, &archived_id, "stale archived agy");
+            .note_waiting(Source::Agy, &archived_id, &q_arch, "stale archived agy");
 
         let q_miss = claim_web(&providers, c_miss, missing_id);
         providers
             .injections()
             .host
-            .pending()
-            .record(&q_miss, Source::Agy, missing_id, "stale deleted agy");
+            .note_waiting(Source::Agy, missing_id, &q_miss, "stale deleted agy");
 
         let sent_id = start_in(&providers, &env.work, "sent session", &SendOptions::default()).await;
         wait_turn_done(&providers, &sent_id, 2, &env.log).await;
@@ -672,8 +665,7 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         providers
             .injections()
             .host
-            .pending()
-            .record(&q_sent, Source::Agy, &sent_id, "already sent agy");
+            .note_waiting(Source::Agy, &sent_id, &q_sent, "already sent agy");
         (providers, archived_id, sent_id, archived_path, active_path, archived_bytes_before)
     });
 

@@ -43,13 +43,13 @@ impl PendingMessages {
         Self(db)
     }
 
-    /// Record an accepted message before answering the caller (idempotent per `qid`).
-    pub fn record(&self, qid: &str, source: Source, session_id: &str, text: &str) {
+    /// Record an accepted message's already-prepared preview (idempotent per `qid`).
+    pub(crate) fn record(&self, qid: &str, source: Source, session_id: &str, preview: String) {
         let entry = PendingMessage {
             source,
             session_id: session_id.to_owned(),
             received_ms: now_ms(),
-            preview: clip(text, PREVIEW_CAP),
+            preview,
             taken: false,
         };
         if let Ok(encoded) = serde_json::to_string(&entry) {
@@ -91,6 +91,19 @@ impl PendingMessages {
     }
 }
 
+/// Build a safe, concise preview for a waiting message: strip any
+/// `<cross-session-message>` envelope, redact secrets over the full body,
+/// collapse whitespace, and clip to [`PREVIEW_CAP`].
+pub(crate) fn build_preview(host: &RunHost, text: &str) -> String {
+    let body = droppen_sessions::util::cross_session_body(text);
+    // Redact the full body before clipping: stored credentials without a fixed
+    // prefix only match intact, so clipping first would cut across a secret at
+    // the 200-char boundary and store its prefix unredacted.
+    let redacted = host.redact(body);
+    let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip(&collapsed, PREVIEW_CAP)
+}
+
 /// Report and fail any unsettled non-shim messages left by a prior server exit.
 pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn ProviderRuns>>) {
     let cutoff = now_ms().saturating_sub(KEEP_FOR_MS);
@@ -129,7 +142,7 @@ pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn
         };
         items.sort_by(|(aq, a, _), (bq, b, _)| a.received_ms.cmp(&b.received_ms).then_with(|| aq.cmp(bq)));
         let entries: Vec<&PendingMessage> = items.iter().map(|(_, m, _)| m).collect();
-        if !runs.record_lost_messages(&session_id, &format_recovery_message(host, &entries)).await {
+        if !runs.record_lost_messages(&session_id, &format_recovery_message(&entries)).await {
             continue;
         }
         for (qid, _, receipt) in &items {
@@ -143,16 +156,16 @@ pub(crate) async fn recover(host: &RunHost, by_source: &BTreeMap<Source, Arc<dyn
     }
 }
 
-pub(crate) fn format_recovery_message(host: &RunHost, items: &[&PendingMessage]) -> String {
+pub(crate) fn format_recovery_message(items: &[&PendingMessage]) -> String {
     let (taken, waiting): (Vec<_>, Vec<_>) = items.iter().copied().partition(|m| m.taken);
-    [format_section(host, &taken, true), format_section(host, &waiting, false)]
+    [format_section(&taken, true), format_section(&waiting, false)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-fn format_section(host: &RunHost, items: &[&PendingMessage], taken: bool) -> Option<String> {
+fn format_section(items: &[&PendingMessage], taken: bool) -> Option<String> {
     let n = items.len();
     let mut out = match (taken, n) {
         (_, 0) => return None,
@@ -164,9 +177,7 @@ fn format_section(host: &RunHost, items: &[&PendingMessage], taken: bool) -> Opt
         (false, n) => format!("After a restart, Droppen found {n} messages that were never sent. Send them again if you still need them:"),
     };
     for item in items.iter().take(MAX_LISTED) {
-        let collapsed = item.preview.split_whitespace().collect::<Vec<_>>().join(" ");
-        let redacted = host.redact(&collapsed);
-        let preview = if redacted.is_empty() { "(empty message)" } else { &redacted };
+        let preview = if item.preview.is_empty() { "(empty message)" } else { &item.preview };
         out.push_str(&format!("\n- {}: {preview}", format_received_utc(item.received_ms)));
     }
     if let Some(extra) = n.checked_sub(MAX_LISTED).filter(|&e| e > 0) {

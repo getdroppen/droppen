@@ -368,7 +368,7 @@ impl Driver {
         match cmd {
             Cmd::Send { message, placement, reply } => {
                 if !message.is_continuation {
-                    self.host.pending().record(&message.id, Source::Agy, &self.session_id, &message.text);
+                    self.host.note_waiting(Source::Agy, &self.session_id, &message.id, &message.text);
                 }
                 if placement.interrupt && self.turn.in_flight.is_some() && !self.turn.interrupted {
                     self.cancel_turn().await;

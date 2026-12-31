@@ -513,7 +513,7 @@ impl ProviderRegistry {
         let qid = owned.message_id.get_or_insert_with(crate::common::new_uuid).clone();
         let (host, gate) = (self.injections.host.clone(), self.gate.clone());
         let (id, cwd, text) = (id.to_owned(), cwd.map(str::to_owned), text.to_owned());
-        host.pending().record(&qid, source, &id, &text);
+        host.note_waiting(source, &id, &qid, &text);
         let task = tokio::spawn(async move {
             let to = SendTo {
                 id: &id,

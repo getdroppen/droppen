@@ -537,8 +537,7 @@ fn acp_restart_readonly_retains_row_and_truncated_line_prepends_newline() {
             .providers
             .injections()
             .host
-            .pending()
-            .record(&q_trunc, Source::Acp, &id_trunc, "after truncated line");
+            .note_waiting(Source::Acp, &id_trunc, &q_trunc, "after truncated line");
 
         let id_ro = runs
             .acp_start(gate, "fake", &dirs[1].to_string_lossy(), "init", &SendOptions::default())
@@ -556,8 +555,7 @@ fn acp_restart_readonly_retains_row_and_truncated_line_prepends_newline() {
                 .providers
                 .injections()
                 .host
-                .pending()
-                .record(&q_ro, Source::Acp, &id_ro, "while readonly");
+                .note_waiting(Source::Acp, &id_ro, &q_ro, "while readonly");
         }
         (state, id_trunc, id_ro, ro_file, ro_blocks_write)
     });
@@ -614,16 +612,14 @@ fn acp_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
             .providers
             .injections()
             .host
-            .pending()
-            .record(&q_arch, Source::Acp, &archived_id, "stale archived msg");
+            .note_waiting(Source::Acp, &archived_id, &q_arch, "stale archived msg");
 
         let q_miss = claim_web_message(&state, c_miss, missing_id);
         state
             .providers
             .injections()
             .host
-            .pending()
-            .record(&q_miss, Source::Acp, missing_id, "stale deleted msg");
+            .note_waiting(Source::Acp, missing_id, &q_miss, "stale deleted msg");
 
         let dir2 = workdirs(home.path(), &["work2"]).remove(0);
         let sent_id = runs
@@ -648,8 +644,7 @@ fn acp_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
             .providers
             .injections()
             .host
-            .pending()
-            .record(&q_sent, Source::Acp, &sent_id, "already delivered");
+            .note_waiting(Source::Acp, &sent_id, &q_sent, "already delivered");
         (state, archived_id, sent_id, archived_path, active_path, archived_bytes_before)
     });
 

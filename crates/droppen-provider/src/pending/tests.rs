@@ -8,7 +8,7 @@ use droppen_sessions::Source;
 use futures_util::future::BoxFuture;
 
 use crate::host::{DriverStatesBuilder, ProviderRuns, RunHost};
-use crate::pending::{format_recovery_message, recover, PendingMessage};
+use crate::pending::{build_preview, format_recovery_message, recover, PendingMessage};
 use crate::receipts::{Claim, Kind, StoredReceipt, KEEP_FOR_MS};
 use crate::testing::injection_registry;
 
@@ -92,7 +92,7 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
     let host = injection_registry(home.path()).host.clone();
     let long = "汉".repeat(250);
 
-    host.pending().record("q1", Source::Acp, "s1", &long);
+    host.note_waiting(Source::Acp, "s1", "q1", &long);
     let rows = host.pending().all();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "q1");
@@ -105,7 +105,7 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
     // Re-recording the same qid preserves the original timestamp and taken state.
     let first_ts = rows[0].1.received_ms;
     host.pending().mark_taken("q1");
-    host.pending().record("q1", Source::Acp, "s1", "overwrite attempt");
+    host.note_waiting(Source::Acp, "s1", "q1", "overwrite attempt");
     let updated = host.pending().all();
     assert_eq!(updated[0].1.received_ms, first_ts);
     assert!(updated[0].1.taken);
@@ -119,7 +119,7 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
     host.note_sent(Source::Acp, "s1", "q1", true);
     assert!(host.pending().all().is_empty());
 
-    host.pending().record("q2", Source::Agy, "s2", "cross-session without receipt");
+    host.note_waiting(Source::Agy, "s2", "q2", "cross-session without receipt");
     host.note_failed(Source::Agy, "s2", "q2", false);
     assert_eq!(host.pending().all().len(), 1, "untold failure must keep pending row");
     host.note_failed(Source::Agy, "s2", "q2", true);
@@ -137,7 +137,7 @@ fn recovery_message_caps_lists_at_five_separates_taken_and_redacts_secrets() {
         source: Source::Acp,
         session_id: "s1".into(),
         received_ms: ts_ms,
-        preview: format!("preparing\nwith {secret}"),
+        preview: build_preview(&host, &format!("preparing\nwith {secret}")),
         taken: true,
     }];
     for i in 1..=7 {
@@ -150,7 +150,7 @@ fn recovery_message_caps_lists_at_five_separates_taken_and_redacts_secrets() {
         });
     }
     let refs: Vec<&PendingMessage> = items.iter().collect();
-    let text = format_recovery_message(&host, &refs);
+    let text = format_recovery_message(&refs);
     assert!(
         text.contains("After a restart, Droppen found 1 message that may have already started. Check what was done before sending it again:"),
         "{text}"
@@ -176,20 +176,20 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     let c_sent = "11111111-1111-4111-8111-111111111111";
     let q_sent = claim_receipt(&host, c_sent, Source::Acp, "s1");
     host.receipts().mark(&q_sent, ReceiptStatus::Sent, "s1", crate::receipts::now_ms());
-    host.pending().record(&q_sent, Source::Acp, "s1", "already sent");
+    host.note_waiting(Source::Acp, "s1", &q_sent, "already sent");
 
     let c_wait = "22222222-2222-4222-8222-222222222222";
     let q_wait = claim_receipt(&host, c_wait, Source::Acp, "s1");
-    host.pending().record(&q_wait, Source::Acp, "s1", "queued from web");
+    host.note_waiting(Source::Acp, "s1", &q_wait, "queued from web");
 
     let c_pending = "33333333-3333-4333-8333-333333333333";
     let q_pending = claim_pending(&host, c_pending, Source::Acp, "s1");
-    host.pending().record(&q_pending, Source::Acp, "s1", "unanswered cold web");
+    host.note_waiting(Source::Acp, "s1", &q_pending, "unanswered cold web");
     let c_failed = "44444444-4444-4444-8444-444444444444";
     let q_failed = claim_receipt(&host, c_failed, Source::Acp, "s1");
-    host.pending().record(&q_failed, Source::Acp, "s1", "already failed untold");
+    host.note_waiting(Source::Acp, "s1", &q_failed, "already failed untold");
     host.note_failed(Source::Acp, "s1", &q_failed, false);
-    host.pending().record("q-cross", Source::Acp, "s1", "queued from peer");
+    host.note_waiting(Source::Acp, "s1", "q-cross", "queued from peer");
 
     // Seed malformed rows (bad JSON, unknown source, missing receivedMs) and an expired row.
     let db = droppen_instance::db::at(host.paths.instance_db());
@@ -399,4 +399,79 @@ async fn send_to_session_rethrows_panic_and_keeps_pending_row() {
     let rows = injections.host.pending().all();
     assert_eq!(rows.len(), 1, "panic must leave pending row intact: {rows:?}");
     assert_eq!(rows[0].0, "q-panic");
+}
+
+#[tokio::test]
+async fn note_waiting_redacts_opaque_secret_across_clip_boundary_and_strips_envelopes() {
+    use droppen_accounts::store::{AccountProvider, Credential};
+    use droppen_base::env_block::parse_env_block;
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let host = injection_registry(home.path()).host.clone();
+    let runs = RecordingRuns::new(Source::Acp, host.clone());
+    let mut by_source: BTreeMap<Source, Arc<dyn ProviderRuns>> = BTreeMap::new();
+    by_source.insert(Source::Acp, runs.clone());
+
+    // 36-char opaque stored credential with no `sk-` prefix.
+    let secret = "Qx9mP2vL8nK4wR7jT5yB1cF6hD3zA0eG9uW2";
+    assert_eq!(secret.len(), 36);
+    host.accounts
+        .create(
+            "OpaqueGateway",
+            AccountProvider::Claude,
+            Credential::Env(parse_env_block(&format!("ANTHROPIC_AUTH_TOKEN={secret}")).expect("env block")),
+        )
+        .await
+        .expect("create account");
+
+    // 1. Secret straddling the 200-char clip boundary (starts at offset 181).
+    let boundary_msg = format!("{} {secret} trailing words", "a".repeat(180));
+    host.note_waiting(Source::Acp, "s-sec", "q-boundary", &boundary_msg);
+    // 2. Control: secret in the middle of the message.
+    host.note_waiting(Source::Acp, "s-sec", "q-middle", &format!("middle {secret} end"));
+    // 3. Long cross-session envelope (>200 chars header) must be stripped to body.
+    let long_envelope = format!(
+        "<cross-session-message from=\"acp/peer\" from-name=\"{}\" hop=\"1\">\n\nactual peer body\n</cross-session-message>",
+        "very-long-session-name-".repeat(12)
+    );
+    host.note_waiting(Source::Acp, "s-env", "q-env", &long_envelope);
+    // 4. Ordinary plain text and an unclosed envelope stay intact.
+    host.note_waiting(Source::Acp, "s-env", "q-plain", "ordinary message text");
+    host.note_waiting(
+        Source::Acp,
+        "s-env",
+        "q-unclosed",
+        "<cross-session-message from=\"peer\" from-name=\"unclosed\"",
+    );
+
+    // Check raw DB rows: no 8-char contiguous slice of the secret may appear anywhere.
+    let db = droppen_instance::db::at(host.paths.instance_db());
+    let raw_rows = db.kv_scope(scope::PENDING_MESSAGES);
+    for (k, raw) in &raw_rows {
+        for win in secret.as_bytes().windows(8) {
+            let chunk = std::str::from_utf8(win).expect("ascii");
+            assert!(!raw.contains(chunk), "raw DB row {k} leaked secret slice {chunk:?}: {raw}");
+        }
+    }
+
+    recover(&host, &by_source).await;
+    let notices = runs.notices();
+    let sec_notice = notices.iter().find(|(s, _)| s == "s-sec").map(|(_, n)| n.as_str()).expect("sec notice");
+    for win in secret.as_bytes().windows(8) {
+        let chunk = std::str::from_utf8(win).expect("ascii");
+        assert!(!sec_notice.contains(chunk), "recovery notice leaked secret slice {chunk:?}: {sec_notice}");
+    }
+    assert!(sec_notice.contains("[redacted]"), "{sec_notice}");
+
+    let env_notice = notices.iter().find(|(s, _)| s == "s-env").map(|(_, n)| n.as_str()).expect("env notice");
+    assert!(env_notice.contains("UTC: actual peer body"), "{env_notice}");
+    assert!(env_notice.contains("UTC: ordinary message text"), "{env_notice}");
+    assert!(
+        env_notice.contains("UTC: <cross-session-message from=\"peer\" from-name=\"unclosed\""),
+        "{env_notice}"
+    );
+    assert!(
+        !env_notice.contains("very-long-session-name-"),
+        "closed envelope header must be stripped: {env_notice}"
+    );
 }

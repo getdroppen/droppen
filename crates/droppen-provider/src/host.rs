@@ -571,6 +571,14 @@ impl RunHost {
         self.record_receipt(source, session, qid, status, status != droppen_sessions::delivery::ReceiptStatus::Queued);
     }
 
+    /// Record an unsettled non-shim message for crash recovery (idempotent per
+    /// `qid`), stripping any cross-session envelope, redacting secrets over the
+    /// full body before clipping, and collapsing whitespace.
+    pub fn note_waiting(&self, source: Source, session: &str, qid: &str, text: &str) {
+        let preview = pending::build_preview(self, text);
+        self.pending.record(qid, source, session, preview);
+    }
+
     /// Mark `qid` as sent; drop its pending row only when `told` is `true`
     /// (the user message was written to the transcript), keeping it for
     /// startup recovery otherwise.
