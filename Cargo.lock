@@ -1611,6 +1611,7 @@ dependencies = [
  "futures-util",
  "gotcha",
  "libc",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

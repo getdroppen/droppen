@@ -36,6 +36,42 @@ pub(super) enum RotationAction {
 pub(super) struct RotationState {
     pub(super) hold: Option<Hold>,
     ahead_noted: Option<String>,
+    /// What the last turn that hit a limit was asked to do, in the order it
+    /// was asked, for the continuation that finishes it on another account.
+    requests: Vec<String>,
+}
+
+impl RotationState {
+    /// Keep what a turn was asked: `opening`, then what was steered into it.
+    /// One that opened on a continuation was asked what that goes on with.
+    pub(super) fn keep_requests(&mut self, opening: &Message, steered: &[Message]) {
+        if !opening.is_continuation {
+            self.requests.clear();
+        }
+        let asked = std::iter::once(opening).filter(|m| !m.is_continuation).chain(steered);
+        self.requests
+            .extend(asked.map(|m| m.text.trim().to_owned()).filter(|text| !text.is_empty()));
+    }
+
+    /// A turn answered: none of them is left to finish.
+    pub(super) fn forget_requests(&mut self) {
+        self.requests.clear();
+    }
+
+    /// The part of a continuation that repeats those requests.
+    fn requests_to_complete(&self) -> String {
+        match self.requests.as_slice() {
+            [] => String::new(),
+            [only] => format!("\n\nLast user request to complete:\n{only}"),
+            several => {
+                let mut said = "\n\nLast user requests to complete, in the order they were sent (a later one may change an earlier one):".to_owned();
+                for (at, request) in several.iter().enumerate() {
+                    said.push_str(&format!("\n\n{}. {request}", at + 1));
+                }
+                said
+            }
+        }
+    }
 }
 
 impl Driver {
@@ -204,11 +240,8 @@ impl Driver {
                 prompt.push_str("\n\nRecent conversation context before account switch:\n");
                 prompt.push_str(&recap);
             }
-            if let Some(failed) = failed_msg {
-                if !failed.is_continuation && !failed.text.trim().is_empty() {
-                    prompt.push_str("\n\nLast user request to complete:\n");
-                    prompt.push_str(failed.text.trim());
-                }
+            if failed_msg.is_some() {
+                prompt.push_str(&self.rotation.requests_to_complete());
             }
             let cont = Message {
                 id: droppen_provider::common::new_uuid(),

@@ -1292,3 +1292,5 @@ async fn interrupt_deadline_terminates_unresponsive_agent_and_notifies_with_empt
 mod permission_mode;
 /// A spent quota reported as a turn's answer.
 mod soft_refusal;
+/// Messages sent into the turn in flight.
+mod steer;

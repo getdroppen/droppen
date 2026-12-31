@@ -182,6 +182,8 @@ pub struct Conn {
     can_close: bool,
     /// Multimodal prompt capabilities advertised by the agent in `initialize`.
     prompt_capabilities: PromptCapabilities,
+    /// The version the agent says it is in `initialize`.
+    agent_version: Option<String>,
     /// What the agent says; see [`Event`].
     pub events: mpsc::Receiver<Event>,
     /// Background stdout reader task; aborted when the connection is dropped.
@@ -233,6 +235,7 @@ impl Conn {
             next: AtomicU64::new(0),
             can_close: false,
             prompt_capabilities: PromptCapabilities::default(),
+            agent_version: None,
             events,
             reader,
             keep_replay: true,
@@ -298,13 +301,20 @@ impl Conn {
             )
             .await?;
         self.can_close = init["agentCapabilities"]["sessionCapabilities"]["close"].is_object();
-        self.prompt_capabilities = InitializeResponse::read(&init).agent_capabilities.prompt_capabilities;
+        let said = InitializeResponse::read(&init);
+        self.prompt_capabilities = said.agent_capabilities.prompt_capabilities;
+        self.agent_version = said.agent_info.and_then(|info| info.version);
         Ok(init)
     }
 
     /// The multimodal prompt capabilities advertised by this agent during `initialize`.
     pub fn prompt_capabilities(&self) -> PromptCapabilities {
         self.prompt_capabilities.clone()
+    }
+
+    /// The version this agent said it is during `initialize`, if it said.
+    pub fn agent_version(&self) -> Option<&str> {
+        self.agent_version.as_deref()
     }
 
     /// Initialize, then create or reopen the session, attaching the host's MCP
@@ -563,6 +573,12 @@ impl Conn {
             params: Some(CancelNotification::new(id.to_owned())),
         };
         Ok(self.writer.send(&JsonRpcMessage::wrap(cancel)).await?)
+    }
+
+    /// Whether the agent can still be sent anything: not once its stdin was
+    /// closed, or a write to it broke off part way.
+    pub async fn takes_input(&self) -> bool {
+        self.writer.0.lock().await.is_some()
     }
 
     /// Close the agent's stdin: how an ACP agent over stdio is told to exit.
