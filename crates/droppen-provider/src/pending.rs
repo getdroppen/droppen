@@ -59,14 +59,16 @@ impl PendingMessages {
     /// Mark an accepted message as popped from the queue and being prepared.
     pub fn mark_taken(&self, qid: &str) {
         self.0.commit("mark a pending message taken", |tx| {
-            if let Some(raw) = kv_get_in(tx, scope::PENDING_MESSAGES, qid)? {
-                if let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) {
-                    if !entry.taken {
-                        entry.taken = true;
-                        if let Ok(encoded) = serde_json::to_string(&entry) {
-                            kv_set_in(tx, scope::PENDING_MESSAGES, qid, &encoded)?;
-                        }
-                    }
+            let Some(raw) = kv_get_in(tx, scope::PENDING_MESSAGES, qid)? else {
+                return Ok(());
+            };
+            let Ok(mut entry) = serde_json::from_str::<PendingMessage>(&raw) else {
+                return Ok(());
+            };
+            if !entry.taken {
+                entry.taken = true;
+                if let Ok(encoded) = serde_json::to_string(&entry) {
+                    kv_set_in(tx, scope::PENDING_MESSAGES, qid, &encoded)?;
                 }
             }
             Ok(())

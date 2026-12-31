@@ -322,8 +322,10 @@ impl Transcript {
 
     /// Append records. They are in the file when this returns `true`: the feed
     /// is poked, or the session seen gone, right after, and whoever reads the
-    /// transcript then must find them. A failed write is logged and returns
-    /// `false` so callers know the transcript was not updated.
+    /// transcript then must find them. A failed write is logged and the turn
+    /// goes on: losing a line of the view is better than stopping the work it
+    /// describes — and this returns `false` so callers know the transcript was
+    /// not updated.
     pub async fn append(&mut self, records: &[Value]) -> bool {
         if records.is_empty() {
             return true;
