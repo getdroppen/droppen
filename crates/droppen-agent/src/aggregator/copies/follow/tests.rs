@@ -1479,10 +1479,8 @@ async fn timer_flush_starts_new_write_window() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn immediate_emit_after_a_long_fetch_currently_leaves_dirty_set() {
-    // Pins current behaviour: a batch sent at once does not clear `dirty`, so
-    // the timer sends the same copy once more. Waits on real HTTP have no
-    // timeout: the paused clock would run past it.
+async fn immediate_emit_after_a_long_fetch_clears_dirty() {
+    // Waits on real HTTP have no timeout: the paused clock would run past it.
     let signer = signing_key(27);
     let key = signer.verifying_key().to_bytes();
     let want = want_for(Kind::Session, "s-dirty-fetch");
@@ -1505,7 +1503,7 @@ async fn immediate_emit_after_a_long_fetch_currently_leaves_dirty_set() {
     assert_eq!(sent, rig.state_update(3, 3_000, feed_state(json!([{"text": "page"}]))));
     tokio::time::advance(SESSION_WRITE_EVERY).await;
     yield_loop().await;
-    assert_eq!(rig.drain_updates(), vec![sent]);
+    assert_eq!(rig.drain_updates(), vec![]);
     rig.stop_and_verify_clean().await;
     server.abort();
 }
@@ -1734,7 +1732,7 @@ async fn non_session_status_over_session_cap_is_still_emitted() {
     rig.stop_and_verify_clean().await;
 }
 
-// --- epilogue dirty flush ---
+// --- link close, stop & failure dirty flush ---
 
 async fn start_dirty_session_with(seed: u8, name: &str, pages: PageSource) -> (Rig, TestWriter) {
     let signer = signing_key(seed);
@@ -1757,7 +1755,7 @@ async fn start_dirty_session(name: &str) -> Rig {
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_flushes_dirty_state_on_link_close() {
+async fn link_close_flushes_dirty_state() {
     let mut rig = start_dirty_session("s-close").await;
     rig.hub.close();
     rig.join(5).await;
@@ -1782,7 +1780,7 @@ async fn clean_link_close_with_head_skips_flush() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_skips_dirty_flush_on_stop_cancel() {
+async fn stop_skips_dirty_flush() {
     let rig = start_dirty_session("s-stop").await;
     // stop_and_verify_clean cancels stop, awaits task, asserts 0 extra updates, StreamUnsub, and channel release.
     rig.stop_and_verify_clean().await;
@@ -1791,7 +1789,8 @@ async fn epilogue_skips_dirty_flush_on_stop_cancel() {
 #[tokio::test(start_paused = true)]
 async fn dirty_link_close_with_stop_cancelled_skips_flush() {
     // Repeat so `select!` hits the `rx.recv() => None` arm with `stop` already
-    // cancelled (probability of never picking `None` across 32 runs is 2^-32).
+    // cancelled: it starts at one of three arms, so a run picks `None` one time
+    // in three (~2.3e-6 chance of never picking `None` across 32 runs).
     for i in 0..32 {
         let mut rig = start_dirty_session(&format!("s-close-stop-{i}")).await;
         rig.hub.close();
@@ -1803,7 +1802,7 @@ async fn dirty_link_close_with_stop_cancelled_skips_flush() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn epilogue_skips_dirty_flush_after_failure() {
+async fn failure_skips_dirty_flush() {
     let mut rig = start_dirty_session("s-dirty-refused").await;
     rig.hub.send_refused(rig.ch, "limit");
     rig.join(5).await;
@@ -1931,6 +1930,24 @@ async fn dirty_gone_reread_via_records_emits_full_copy_with_head() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn dirty_gone_reread_after_the_window_is_emitted_once() {
+    let (mut rig, writer) = start_dirty_session_with(16, "s-gone-once", dummy_pages()).await;
+    rig.send_gone(10);
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+
+    let mut rebuilt = TestWriter::new(writer.signer.clone(), rig.want.stream);
+    rig.send_feed(&mut rebuilt, 0, json!([{"text": "rebuilt"}]), 20_000);
+    assert_eq!(
+        rig.recv_update().await,
+        rig.state_update(1, 20_000, feed_state(json!([{"text": "rebuilt"}])))
+    );
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn dirty_gone_reread_via_checkpoint_emits_full_copy_with_head() {
     let signer = signing_key(17);
     let want = want_for(Kind::Session, "s-gone-cp");
@@ -1963,26 +1980,9 @@ async fn dirty_gone_reread_via_checkpoint_emits_full_copy_with_head() {
 
 #[tokio::test(start_paused = true)]
 async fn dirty_gone_keeps_stored_head_and_floor_in_copies_db() {
-    use std::collections::{BTreeMap, HashSet};
-
-    use droppen_base::backoff::Backoff;
     use droppen_instance::paths::Paths;
-    use droppen_proto::chain::{ChainState, DeviceV3, Flags};
-    use droppen_proto::identity::MachineIdentity;
-    use tokio::sync::watch;
 
-    use crate::aggregator::copies::live::Live;
-    use crate::aggregator::copies::state::{Copies, Sub};
-    use crate::aggregator::copies::{Env, Host, BACKOFF_MAX, BACKOFF_MIN, STABLE_AFTER};
-    use crate::aggregator::store::CopyStore;
-    use crate::aggregator::{Enrollment, TestSwitch, View};
-
-    struct Unenrolled;
-    impl Enrollment for Unenrolled {
-        fn view(&self) -> Option<View> {
-            None
-        }
-    }
+    use crate::aggregator::copies::state::Sub;
 
     let signer = signing_key(18);
     let machine_key = signer.verifying_key().to_bytes();
@@ -1991,78 +1991,14 @@ async fn dirty_gone_keeps_stored_head_and_floor_in_copies_db() {
 
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::for_instance(dir.path().to_path_buf(), "gone-db");
-    let ak = signing_key(1);
-    let admin = signing_key(2);
-    let genesis = droppen_proto::chain::genesis3_draft(
-        "a-1",
-        ak.verifying_key().to_bytes(),
-        DeviceV3 {
-            id: "d-a".into(),
-            sign_key: admin.verifying_key().to_bytes(),
-            dh_key: [3; 32],
-            flags: Flags { host: false, admin: true },
-        },
-        None,
-        1,
-    )
-    .sign(&ak);
-    let chain = ChainState::genesis(&genesis, None).unwrap();
-    let env = Env {
-        paths: paths.clone(),
-        identity: Arc::new(MachineIdentity::from_seed(&[9; 32])),
-        enrollment: Arc::new(Unenrolled),
-        switch: TestSwitch::on(),
-        chain: watch::channel(0).1,
-        keys: watch::channel(None).1,
-        nudge: Arc::default(),
-        cancel: CancellationToken::new(),
-        status: Arc::default(),
-        live: make_live(machine_key),
-        resync: None,
-        may_sign_in: None,
-    };
-    let mut c = Copies {
-        store: Some(CopyStore::open(&paths, "a-1", "m-me", Box::new(|| true)).unwrap()),
-        interest: env.live.interest(),
-        env,
-        backoff: Backoff::new(BACKOFF_MIN, BACKOFF_MAX, STABLE_AFTER),
-        quiet_until: None,
-        parked: None,
-        session: None,
-        failures: HashMap::new(),
-        too_large: HashSet::new(),
-        http: None,
-    };
+    let (mut c, mut live) = crate::aggregator::copies::tests::live(&paths, &[HOST]);
     let (link, mut hub) = FakeHub::new();
-    let (tx, rx) = mpsc::unbounded_channel();
-    let mut live = Live {
-        view: View {
-            hub: "ws://127.0.0.1:1".into(),
-            account: "a-1".into(),
-            me: "m-me".into(),
-            chain,
-        },
-        hosts: vec![Host {
-            id: HOST.into(),
-            machine_key,
-            retired: Vec::new(),
-            first_key: machine_key,
-            keys: Keys(vec![(0, MK)]),
-        }],
-        link: link.clone(),
-        pages: dummy_pages(),
-        tx: tx.clone(),
-        rx,
-        subs: HashMap::new(),
-        exists: HashMap::new(),
-        stored: HashMap::new(),
-        indexes: BTreeMap::new(),
-        pending: HashMap::new(),
-        written: HashMap::new(),
-        touches: HashMap::new(),
-        online: BTreeMap::new(),
-        reported: None,
-    };
+    live.link = link.clone();
+    live.hosts[0].machine_key = machine_key;
+    live.hosts[0].first_key = machine_key;
+    live.hosts[0].keys = Keys(vec![(0, MK)]);
+    c.env.live.set_signers(&[(HOST.to_string(), machine_key)]);
+
     let stop = CancellationToken::new();
     live.subs.insert(
         want.stream,
@@ -2072,7 +2008,7 @@ async fn dirty_gone_keeps_stored_head_and_floor_in_copies_db() {
         },
     );
     let task = tokio::spawn(follow_stream(
-        TaskOpts::fresh().into_task(want.clone(), machine_key, link, tx, c.env.live.clone()),
+        TaskOpts::fresh().into_task(want.clone(), machine_key, link, live.tx.clone(), c.env.live.clone()),
         stop.clone(),
     ));
     let (ch, _, _) = hub.recv_sub().await;

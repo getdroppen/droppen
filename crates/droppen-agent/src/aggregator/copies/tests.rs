@@ -80,7 +80,7 @@ fn a_session_too_large_to_keep_is_stopped_while_it_is_folded() {
 }
 
 /// A connection's state for tests: a store under `paths`, following `hosts`.
-fn live(paths: &Paths, hosts: &[&str]) -> (Copies, Live) {
+pub(super) fn live(paths: &Paths, hosts: &[&str]) -> (Copies, Live) {
     use droppen_proto::chain::{ChainState, DeviceV3, Flags};
     let ak = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
     let admin = ed25519_dalek::SigningKey::from_bytes(&[2; 32]);

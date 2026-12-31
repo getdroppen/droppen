@@ -415,8 +415,7 @@ impl StreamFollower {
             self.dirty = true;
             return ControlFlow::Continue(());
         }
-        self.last_emit = Some(now);
-        self.emit()
+        self.emit_now()
     }
 }
 
