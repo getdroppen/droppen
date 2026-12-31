@@ -129,6 +129,19 @@ pub struct Receipts {
     prune_gate: droppen_instance::db::PruneGate,
 }
 
+/// Stored lifecycle state of a `client_messages` row looked up by `qid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredReceipt {
+    /// Claimed by an in-flight request that never answered.
+    Pending,
+    /// Accepted and queued.
+    Queued,
+    /// Handed off to the agent.
+    Sent,
+    /// Settled as failed.
+    Failed,
+}
+
 impl Receipts {
     /// The store over an open instance database.
     pub fn new(db: Arc<Db>) -> Self {
@@ -274,13 +287,20 @@ impl Receipts {
         }
     }
 
-    /// Whether `qid` already has a `sent` receipt recorded.
-    pub fn is_sent(&self, qid: &str) -> bool {
-        self.db
+    /// Stored lifecycle state for `qid` in `client_messages`, if any.
+    pub fn stored_status(&self, qid: &str) -> Option<StoredReceipt> {
+        let status = self
+            .db
             .read(|c| c.prepare_cached("SELECT status FROM client_messages WHERE qid = ?1")?.query_row([qid], |r| r.get::<_, String>(0)).optional())
             .ok()
-            .flatten()
-            .is_some_and(|status| status == "sent")
+            .flatten()?;
+        match status.as_str() {
+            "pending" => Some(StoredReceipt::Pending),
+            "queued" => Some(StoredReceipt::Queued),
+            "sent" => Some(StoredReceipt::Sent),
+            "failed" => Some(StoredReceipt::Failed),
+            _ => None,
+        }
     }
 
     /// The receipts a session's state carries: the last [`RECENT_MS`] of

@@ -79,7 +79,7 @@ impl AcpRuns {
         self.host.step("agent placeholder", Source::Acp, Some(&id));
         permit.ungate();
         let open = self.acp_open(&permit, &agent, &id, None, Some(cwd), &[]).await?;
-        self.acp_attach(starting, agent, &id, open, None);
+        self.acp_attach(starting, agent, &id, open);
         delivery.taken(&name).await?;
         Ok(id)
     }
@@ -197,8 +197,6 @@ impl AcpRuns {
             let (_, file) = self.locate_active_acp(id).await?;
             let outcome = Self::resolve_cold_picks(offer, apply_stored, options, &mut message);
             self.check_picks(offer, &message)?;
-            let cold_qid = message.id.clone();
-            self.host.pending().record(&cold_qid, Source::Acp, id, &message.text);
             let (starting, delivery) = self.acp_starting(&agent, id, message);
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Acp, Some(id));
@@ -209,7 +207,7 @@ impl AcpRuns {
             // meanwhile, and takes the messages sent to the session.
             let handle = starting.handle.clone();
             let stale = outcome.stale(&options.picks);
-            tokio::spawn(self.clone().acp_reopen(permit.detach(), starting, agent, file, outcome.notices, stale, cold_qid));
+            tokio::spawn(self.clone().acp_reopen(permit.detach(), starting, agent, file, outcome.notices, stale));
             return delivery.taken(&name).await.map_err(|exited| handle.failure().unwrap_or(exited));
         }
         Err(InjectError::message("ACP agent exited before it took the message"))
@@ -453,7 +451,6 @@ impl AcpRuns {
         file: PathBuf,
         notices: Vec<String>,
         stale: StalePicks,
-        cold_qid: String,
     ) {
         // Dropped before `starting` should this unwind, so the placeholder
         // says what became of it before its messages go.
@@ -463,7 +460,6 @@ impl AcpRuns {
         };
         let id = starting.id.clone();
         if let Err(error) = tokio::fs::metadata(&file).await.map_err(Self::recorded_transcript_error) {
-            self.host.note_receipt(Source::Acp, &id, &cold_qid, droppen_sessions::delivery::ReceiptStatus::Failed);
             starting.handle.fail(error);
             unwinding.attached();
             return;
@@ -484,14 +480,11 @@ impl AcpRuns {
                         picks.clear_stale_picks(Source::Acp, &id, &stale);
                     }
                 }
-                self.acp_attach(starting, agent, &id, open, Some(cold_qid));
+                self.acp_attach(starting, agent, &id, open);
                 unwinding.attached();
             }
             // Said first: `starting`, dropped after it, drops the messages.
-            Err(error) => {
-                self.host.note_receipt(Source::Acp, &id, &cold_qid, droppen_sessions::delivery::ReceiptStatus::Failed);
-                starting.handle.fail(error);
-            }
+            Err(error) => starting.handle.fail(error),
         }
     }
 
@@ -618,7 +611,7 @@ impl AcpRuns {
     /// `starting` put in the map. The messages on their way are in its channel
     /// already, so the driver takes them first; one whose agent was edited
     /// meanwhile is retiring, and ends once it has run them.
-    pub(super) fn acp_attach(self: &Arc<Self>, mut starting: Starting, agent: AcpAgent, id: &str, open: Open, cold_qid: Option<String>) {
+    pub(super) fn acp_attach(self: &Arc<Self>, mut starting: Starting, agent: AcpAgent, id: &str, open: Open) {
         let rx = starting.rx.take().expect("a session is attached once");
         let (in_flight, retire) = starting.handle.counters();
         let Open {
@@ -663,7 +656,6 @@ impl AcpRuns {
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
             mcp_lease: lease,
             mcp_refresh: starting.handle.mcp_refresh(),
-            cold_qid,
         };
         tokio::spawn(driver.run());
     }

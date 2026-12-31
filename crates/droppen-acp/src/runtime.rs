@@ -16,7 +16,7 @@ use droppen_provider::chat_attachments::{
     read_chat_image, read_chat_text_file, ChatAttachmentError, MAX_IMAGE_TOTAL_BYTES,
 };
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Child;
 
 use crate::protocol::PromptCapabilities;
@@ -403,16 +403,38 @@ impl Transcript {
 }
 
 /// Append an `error` record to an existing active transcript without creating
-/// missing files or modifying archived ones.
-pub async fn append_active_error(store: &crate::store::TranscriptStore, session_id: &str, message: &str) {
-    let Some((_, path)) = store.locate(session_id).await else { return };
-    match Transcript::open_existing(&path).await {
-        Ok(mut transcript) => transcript.append(&[crate::transcript::Record::Error { message }.stamped()]).await,
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+/// missing files or modifying archived ones. Returns `true` when written or
+/// when no active transcript exists; returns `false` on I/O failure.
+pub async fn append_active_error(store: &crate::store::TranscriptStore, session_id: &str, message: &str) -> bool {
+    let Some((_, path)) = store.locate(session_id).await else { return true };
+    let mut file = match tokio::fs::OpenOptions::new().read(true).append(true).open(&path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
             tracing::warn!(session = %session_id, %error, "cannot open active transcript for restart notice");
+            return false;
         }
-        Err(_) => {}
+    };
+    let line = format!("{}\n", crate::transcript::Record::Error { message }.stamped());
+    let written: std::io::Result<()> = async {
+        let len = file.metadata().await?.len();
+        if len > 0 {
+            let mut last = [0u8; 1];
+            file.seek(std::io::SeekFrom::Start(len - 1)).await?;
+            file.read_exact(&mut last).await?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n").await?;
+            }
+        }
+        file.write_all(line.as_bytes()).await?;
+        file.flush().await
     }
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(session = %session_id, %error, "cannot write active transcript restart notice");
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

@@ -758,8 +758,10 @@ pub trait ProviderRuns: Send + Sync {
 
     /// Append an offline restart-recovery error to an active session's
     /// transcript without creating missing files or modifying archived ones.
-    fn record_lost_messages<'a>(&'a self, _session_id: &'a str, _message: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(std::future::ready(()))
+    /// Returns `true` when written or when no active transcript exists; returns
+    /// `false` on I/O failure so pending rows remain for the next startup.
+    fn record_lost_messages<'a>(&'a self, _session_id: &'a str, _message: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(true))
     }
 }
 

@@ -277,6 +277,10 @@ if args and args[0] == "acp":
                 resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}}
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
+                exit_once = os.path.join(os.getcwd(), "exit_after_load_once")
+                if os.path.exists(exit_once):
+                    os.remove(exit_once)
+                    os._exit(1)
         elif method == "session/load":
             params = msg.get("params", {{}})
             sid = params.get("sessionId", "")
@@ -327,6 +331,10 @@ if args and args[0] == "acp":
                 }}
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
+                exit_once = os.path.join(os.getcwd(), "exit_after_load_once")
+                if os.path.exists(exit_once):
+                    os.remove(exit_once)
+                    os._exit(1)
         elif method == "session/set_config_option":
             params = msg.get("params", {{}})
             log({{"cmd": "set_config_option", "sid": params.get("sessionId", ""), "configId": params.get("configId", ""), "value": params.get("value", "")}})

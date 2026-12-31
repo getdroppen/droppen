@@ -2,7 +2,7 @@
 //! messages, plus zero-false-positive verification across all normal/error/
 //! account-switch/archive endings.
 
-use droppen_provider::receipts::{Claim, Kind};
+use droppen_provider::receipts::{Claim, Kind, StoredReceipt};
 use droppen_provider::QueueOutcome;
 use droppen_sessions::delivery::ReceiptStatus;
 
@@ -71,18 +71,7 @@ async fn send(
     text: &str,
     options: &SendOptions,
 ) -> Result<droppen_provider::Sent, droppen_provider::InjectError> {
-    agy(providers)
-        .run()
-        .send(
-            providers.gate(),
-            SendTo {
-                id,
-                cwd: None,
-                text,
-                options,
-            },
-        )
-        .await
+    providers.send_to_session(Source::Agy, id, None, text, options).await
 }
 
 fn claim_web(providers: &ProviderRegistry, client_id: &str, session_id: &str) -> String {
@@ -131,10 +120,11 @@ fn restart_notices(paths: &Paths, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Shut down `rt` abruptly while `old` still holds handles (so drivers never
-/// observe channel-close teardown), drop `old`, boot a fresh runtime over the
-/// same `home`, and run `adopt_all`.
-fn crash_and_restart(home: &Path, rt: tokio::runtime::Runtime, old: Arc<ProviderRegistry>) -> (tokio::runtime::Runtime, Arc<Paths>, Arc<ProviderRegistry>) {
+fn crash_and_restart(
+    home: &Path,
+    rt: tokio::runtime::Runtime,
+    old: Arc<ProviderRegistry>,
+) -> (tokio::runtime::Runtime, Arc<Paths>, Arc<ProviderRegistry>) {
     rt.shutdown_timeout(Duration::from_secs(5));
     drop(old);
     let next_rt = server_runtime();
@@ -209,6 +199,56 @@ fn agy_restart_with_two_waiting_messages_reports_and_fails_receipt_and_no_receip
 }
 
 #[test]
+fn agy_graceful_shutdown_channel_close_preserves_pending_for_startup_recovery() {
+    // Exercise the real `cmds.recv() => None` (`host_dropped`) path by dropping
+    // `ProviderRegistry` while `rt` is still alive so the driver observes the
+    // closed command channel before shutdown completes.
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let web_client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb20";
+    let (id, qid) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id = start_in(&providers, &env.work, "HOLD_TURN active", &SendOptions::default()).await;
+        until("first prompt sent", || env.log_events("prompt").len() == 1).await;
+
+        let qid = claim_web(&providers, web_client_id, &id);
+        send(
+            &providers,
+            &id,
+            "queued across graceful channel close",
+            &SendOptions {
+                message_id: Some(qid.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("queued");
+        assert_eq!(providers.injections().host.pending().all().len(), 1);
+        let host = providers.injections().host.clone();
+        drop(providers);
+        // Give the driver task time to observe `cmds.recv() => None` and exit.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(host.pending().all().len(), 1, "channel-close shutdown must not delete pending rows");
+        assert_eq!(host.receipts().stored_status(&qid), Some(StoredReceipt::Queued));
+        (id, qid)
+    });
+    rt.shutdown_timeout(Duration::from_secs(5));
+
+    let next_rt = server_runtime();
+    let (paths, after) = next_rt.block_on(async {
+        let (paths, _accounts, fresh) = setup_agy_providers(env.home.path());
+        fresh.adopt_all().await;
+        (paths, fresh)
+    });
+    assert!(after.injections().host.pending().all().is_empty());
+    assert_eq!(after.injections().host.receipts().stored_status(&qid), Some(StoredReceipt::Failed));
+    let notices = restart_notices(&paths, &id);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("queued across graceful channel close"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
 fn agy_restart_while_preparing_model_switch_warns_may_have_started() {
     let env = AgyEnv::new(None);
     let rt = server_runtime();
@@ -252,11 +292,47 @@ fn agy_restart_while_preparing_model_switch_warns_may_have_started() {
 }
 
 #[test]
-fn agy_restart_during_cold_start_session_load_reports_and_fails() {
+fn agy_new_session_first_message_is_recorded_until_sent() {
     let env = AgyEnv::new(None);
     let rt = server_runtime();
-    let web_client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
     let (providers, id) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        std::fs::write(env.work.join("hold_config"), b"1").expect("hold config");
+        let id = providers
+            .start_new_session(
+                Source::Agy,
+                &env.work.to_string_lossy(),
+                "brand new agy first message",
+                &SendOptions {
+                    model: Some("claude-sonnet-4-6".into()),
+                    ..SendOptions::default()
+                },
+            )
+            .await
+            .expect("started");
+        until("set_config_option in flight", || !env.log_events("set_config_option").is_empty()).await;
+        let pending = providers.injections().host.pending().all();
+        assert_eq!(pending.len(), 1, "new session first message must be recorded by driver");
+        assert!(pending[0].1.taken);
+        (providers, id)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    let notices = restart_notices(&paths, &id);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("brand new agy first message"), "{}", notices[0]);
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_restart_during_cold_start_with_four_waiting_reports_all_and_allows_same_id_retry() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let c1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
+    let c2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb21";
+    let c3 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb22";
+    let (providers, id, q1) = rt.block_on(async {
         let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
         let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
         wait_turn_done(&providers, &id, 1, &env.log).await;
@@ -264,15 +340,169 @@ fn agy_restart_during_cold_start_session_load_reports_and_fails() {
         until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
 
         std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
-        let web_qid = claim_pending(&providers, web_client_id, &id);
-        let (providers_c, id_c) = (providers.clone(), id.clone());
-        tokio::spawn(async move {
+        let q1 = claim_pending(&providers, c1, &id);
+        let q2 = claim_pending(&providers, c2, &id);
+        let q3 = claim_pending(&providers, c3, &id);
+        let msgs = [
+            (Some(q1.clone()), "agy cold web one"),
+            (Some(q2), "agy cold web two"),
+            (Some(q3), "agy cold web three"),
+            (None, "agy cold peer four"),
+        ];
+        for (idx, (qid, text)) in msgs.into_iter().enumerate() {
+            let (providers_c, id_c) = (providers.clone(), id.clone());
+            tokio::spawn(async move {
+                let _ = send(
+                    &providers_c,
+                    &id_c,
+                    text,
+                    &SendOptions {
+                        message_id: qid,
+                        ..SendOptions::default()
+                    },
+                )
+                .await;
+            });
+            if idx == 0 {
+                until("session/load started", || {
+                    read_open_events(&env.log).iter().any(|e| e["method"] == "session/load")
+                })
+                .await;
+            }
+        }
+        until("all 4 pending recorded", || providers.injections().host.pending().all().len() == 4).await;
+        (providers, id, q1)
+    });
+
+    std::fs::remove_file(env.work.join("hold_load")).expect("release load");
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    let notices = restart_notices(&paths, &id);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("before 4 waiting messages were sent"), "{}", notices[0]);
+    for text in ["agy cold web one", "agy cold web two", "agy cold web three", "agy cold peer four"] {
+        assert!(notices[0].contains(text), "missing {text:?} in {}", notices[0]);
+    }
+    let receipts = after.injections().host.receipts();
+    let lookup = receipts
+        .lookup(Source::Agy, &id, &[c1.into(), c2.into(), c3.into()], droppen_provider::receipts::now_ms())
+        .expect("lookup");
+    assert!(
+        lookup.receipts.is_empty(),
+        "pending claims must not flip to failed: {:?}",
+        lookup.receipts
+    );
+    assert_eq!(lookup.unknown.len(), 3, "pending claims stay unknown: {:?}", lookup.unknown);
+
+    next_rt.block_on(async {
+        let now = droppen_provider::receipts::now_ms();
+        let flight = match receipts.claim(c1, Kind::Message, Source::Agy, Some(&id), now).expect("claim") {
+            Claim::InFlight(f) => f,
+            other => panic!("expected stale in-flight claim, got {other:?}"),
+        };
+        assert!(flight.stale && flight.status == "pending");
+        assert!(receipts.take_over(c1, flight.created_ms, now).expect("take_over"));
+        send(
+            &after,
+            &id,
+            "agy cold web one",
+            &SendOptions {
+                message_id: Some(q1.clone()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("retry succeeded");
+        wait_turn_done(&after, &id, 2, &env.log).await;
+        assert_eq!(receipts.stored_status(&q1), Some(StoredReceipt::Sent));
+        assert!(after.injections().host.pending().all().is_empty());
+    });
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_load_exit_once_retries_on_fresh_process_with_sent_receipt() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let (providers, id, qid) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id, 1, &env.log).await;
+
+        let mut verified_qid = None;
+        for attempt in 0..24u8 {
+            if let Some(handle) = agy(&providers).runs.handle_for_test(&id) {
+                handle.shutdown().await;
+            }
+            until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
+
+            let loads_before = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
+            let prompts_before = env.log_events("prompt").len();
+            let hold = agy(&providers).runs.hold_driver_starts();
+            std::fs::write(env.work.join("exit_after_load_once"), b"1").expect("exit once");
+            let client_id = format!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbc{attempt:02x}");
+            let qid = claim_pending(&providers, &client_id, &id);
+            let opts = SendOptions {
+                message_id: Some(qid.clone()),
+                ..SendOptions::default()
+            };
+            let (p_c, i_c) = (providers.clone(), id.clone());
+            let task = tokio::spawn(async move { send(&p_c, &i_c, "survives load exit once", &opts).await });
+            until("driver started", || hold.waiting() >= 1).await;
+            // Let the first agent's exit arrive on `conn.events` before releasing
+            // both the exiting driver and its fresh retry driver.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            hold.release();
+            hold.release();
+            let _ = task.await.expect("join");
+            let loads_after = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
+            if loads_after >= loads_before + 2 {
+                wait_turn_done(&providers, &id, prompts_before + 1, &env.log).await;
+                assert_eq!(
+                    providers.injections().host.receipts().stored_status(&qid),
+                    Some(StoredReceipt::Sent),
+                    "retry on fresh process must settle Sent, never Failed"
+                );
+                assert!(providers.injections().host.pending().all().is_empty());
+                verified_qid = Some(qid);
+                break;
+            }
+            // Cmd::Send beat Event::Closed on this attempt; let the exited process settle and try again.
+            until("exited driver gone", || agy(&providers).run().resident(&id).is_none()).await;
+        }
+        let qid = verified_qid.expect("hit Event::Closed before Cmd::Send retry path within 24 attempts");
+        (providers, id, qid)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert_eq!(after.injections().host.receipts().stored_status(&qid), Some(StoredReceipt::Sent));
+    assert!(after.injections().host.pending().all().is_empty());
+    assert!(restart_notices(&paths, &id).is_empty());
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_cold_start_caller_disconnect_still_finishes_and_clears_pending() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb24";
+    let (providers, id, qid) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id, 1, &env.log).await;
+        agy(&providers).runs.handle_for_test(&id).expect("handle").shutdown().await;
+        until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
+
+        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
+        let qid = claim_pending(&providers, client_id, &id);
+        let (providers_c, id_c, qid_c) = (providers.clone(), id.clone(), qid.clone());
+        let caller = tokio::spawn(async move {
             let _ = send(
                 &providers_c,
                 &id_c,
-                "agy cold start message during load",
+                "agy caller disconnected mid load",
                 &SendOptions {
-                    message_id: Some(web_qid),
+                    message_id: Some(qid_c),
                     ..SendOptions::default()
                 },
             )
@@ -282,20 +512,116 @@ fn agy_restart_during_cold_start_session_load_reports_and_fails() {
             read_open_events(&env.log).iter().any(|e| e["method"] == "session/load")
         })
         .await;
-        let pending = providers.injections().host.pending().all();
-        assert_eq!(pending.len(), 1);
-        assert!(!pending[0].1.taken);
-        (providers, id)
+        caller.abort();
+        assert!(caller.await.expect_err("aborted").is_cancelled());
+
+        std::fs::remove_file(env.work.join("hold_load")).expect("release load");
+        wait_turn_done(&providers, &id, 2, &env.log).await;
+        assert_eq!(providers.injections().host.receipts().stored_status(&qid), Some(StoredReceipt::Sent));
+        assert!(providers.injections().host.pending().all().is_empty());
+        (providers, id, qid)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert_eq!(after.injections().host.receipts().stored_status(&qid), Some(StoredReceipt::Sent));
+    assert!(restart_notices(&paths, &id).is_empty());
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_reopen_failure_and_refused_send_leave_zero_pending_and_no_false_notice() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let (providers, id_err, id_arch) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id_err = start_in(&providers, &env.work, "init err", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_err, 1, &env.log).await;
+        agy(&providers).runs.handle_for_test(&id_err).expect("handle").shutdown().await;
+        until("err exited", || agy(&providers).run().resident(&id_err).is_none()).await;
+
+        let id_arch = start_in(&providers, &env.work, "init arch", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_arch, 2, &env.log).await;
+        agy(&providers).run().archive(providers.gate(), &id_arch).await.expect("archived");
+
+        std::fs::write(env.work.join("fail_load_internal"), b"1").expect("fail load");
+        assert!(send(&providers, &id_err, "reopen fails", &SendOptions::default()).await.is_err());
+        assert!(send(&providers, &id_arch, "refused archived", &SendOptions::default()).await.is_err());
+        assert!(send(&providers, "missing-agy-session", "refused missing", &SendOptions::default())
+            .await
+            .is_err());
+        assert!(providers.injections().host.pending().all().is_empty());
+        (providers, id_err, id_arch)
     });
 
     let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
     assert!(after.injections().host.pending().all().is_empty());
-    assert_eq!(receipt_status(&after, &id, web_client_id), Some(ReceiptStatus::Failed));
-    let notices = restart_notices(&paths, &id);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("before 1 waiting message was sent"), "{}", notices[0]);
-    assert!(notices[0].contains("agy cold start message during load"), "{}", notices[0]);
+    assert!(restart_notices(&paths, &id_err).is_empty());
+    assert!(restart_notices(&paths, &id_arch).is_empty());
     next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_restart_readonly_retains_row_and_truncated_line_prepends_newline() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let c_trunc = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb25";
+    let c_ro = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb26";
+    let (providers, id_trunc, id_ro, ro_file, ro_blocks_write) = rt.block_on(async {
+        let (paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id_trunc = start_in(&providers, &env.work, "trunc init", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_trunc, 1, &env.log).await;
+        let trunc_file = agy_store(&paths).flat_file(&id_trunc).expect("trunc file");
+        let mut raw = std::fs::read(&trunc_file).expect("read");
+        raw.extend_from_slice(br#"{"type":"assistant","text":"cut off without newline"#);
+        std::fs::write(&trunc_file, raw).expect("write truncated");
+        let q_trunc = claim_web(&providers, c_trunc, &id_trunc);
+        providers
+            .injections()
+            .host
+            .pending()
+            .record(&q_trunc, Source::Agy, &id_trunc, "agy after truncated line");
+
+        let id_ro = start_in(&providers, &env.work, "ro init", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_ro, 2, &env.log).await;
+        let ro_file = agy_store(&paths).flat_file(&id_ro).expect("ro file");
+        let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).expect("chmod ro");
+        let ro_blocks_write = std::fs::OpenOptions::new().append(true).open(&ro_file).is_err();
+        if ro_blocks_write {
+            let q_ro = claim_web(&providers, c_ro, &id_ro);
+            providers
+                .injections()
+                .host
+                .pending()
+                .record(&q_ro, Source::Agy, &id_ro, "agy while readonly");
+        }
+        (providers, id_trunc, id_ro, ro_file, ro_blocks_write)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    let trunc_notices = restart_notices(&paths, &id_trunc);
+    assert_eq!(trunc_notices.len(), 1, "leading newline must keep notice valid JSON: {trunc_notices:?}");
+    assert!(trunc_notices[0].contains("agy after truncated line"), "{}", trunc_notices[0]);
+    assert_eq!(receipt_status(&after, &id_trunc, c_trunc), Some(ReceiptStatus::Failed));
+
+    if ro_blocks_write {
+        assert_eq!(after.injections().host.pending().all().len(), 1, "read-only failure keeps row");
+        assert_eq!(receipt_status(&after, &id_ro, c_ro), Some(ReceiptStatus::Queued));
+        assert!(restart_notices(&paths, &id_ro).is_empty());
+
+        let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&ro_file, perms).expect("chmod rw");
+        let (third_rt, third_paths, third) = crash_and_restart(env.home.path(), next_rt, after);
+        assert!(third.injections().host.pending().all().is_empty());
+        assert_eq!(receipt_status(&third, &id_ro, c_ro), Some(ReceiptStatus::Failed));
+        assert_eq!(restart_notices(&third_paths, &id_ro).len(), 1);
+        third_rt.shutdown_timeout(Duration::from_secs(5));
+    } else {
+        next_rt.shutdown_timeout(Duration::from_secs(5));
+    }
 }
 
 #[test]
@@ -318,10 +644,18 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         let archived_bytes_before = std::fs::read(&archived_path).expect("read archived");
 
         let q_arch = claim_web(&providers, c_arch, &archived_id);
-        providers.injections().host.pending().record(&q_arch, Source::Agy, &archived_id, "stale archived agy");
+        providers
+            .injections()
+            .host
+            .pending()
+            .record(&q_arch, Source::Agy, &archived_id, "stale archived agy");
 
         let q_miss = claim_web(&providers, c_miss, missing_id);
-        providers.injections().host.pending().record(&q_miss, Source::Agy, missing_id, "stale deleted agy");
+        providers
+            .injections()
+            .host
+            .pending()
+            .record(&q_miss, Source::Agy, missing_id, "stale deleted agy");
 
         let sent_id = start_in(&providers, &env.work, "sent session", &SendOptions::default()).await;
         wait_turn_done(&providers, &sent_id, 2, &env.log).await;
@@ -331,7 +665,11 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
             .host
             .receipts()
             .mark(&q_sent, ReceiptStatus::Sent, &sent_id, droppen_provider::receipts::now_ms());
-        providers.injections().host.pending().record(&q_sent, Source::Agy, &sent_id, "already sent agy");
+        providers
+            .injections()
+            .host
+            .pending()
+            .record(&q_sent, Source::Agy, &sent_id, "already sent agy");
         (providers, archived_id, sent_id, archived_path, active_path, archived_bytes_before)
     });
 
@@ -342,11 +680,15 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         archived_bytes_before,
         "archived transcript must be byte-for-byte unchanged"
     );
-    assert!(!active_path.exists(), "must never recreate active transcript beside archived one");
+    assert!(!active_path.exists(), "must never recreate an active transcript beside an archived one");
     assert!(next_rt.block_on(agy_store(&paths).locate_flat(missing_id)).is_none());
     assert_eq!(receipt_status(&after, &archived_id, c_arch), Some(ReceiptStatus::Failed));
     assert_eq!(receipt_status(&after, missing_id, c_miss), Some(ReceiptStatus::Failed));
-    assert_eq!(receipt_status(&after, &sent_id, c_sent), Some(ReceiptStatus::Sent), "sent receipt must stay sent");
+    assert_eq!(
+        receipt_status(&after, &sent_id, c_sent),
+        Some(ReceiptStatus::Sent),
+        "sent receipt must stay sent"
+    );
     assert!(restart_notices(&paths, &sent_id).is_empty());
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
@@ -357,90 +699,207 @@ fn agy_no_false_notices_after_all_clean_and_error_endings_with_positive_control(
     let rt = server_runtime();
     let (providers, clean_ids, del_file, id_ctrl) = rt.block_on(async {
         let (paths, accounts, providers) = setup_agy_providers(env.home.path());
-        let mk = |name: &str| {
-            let dir = env.home.path().join(name);
-            std::fs::create_dir_all(&dir).expect("dir");
-            dir
+        let mk_dir = |name: &str| {
+            let d = env.home.path().join(name);
+            std::fs::create_dir_all(&d).expect("dir");
+            d
         };
-        let d_normal = mk("d-normal");
-        let d_withdraw = mk("d-withdraw");
-        let d_stop = mk("d-stop");
-        let d_exit = mk("d-exit");
-        let d_switch_fail = mk("d-switch-fail");
-        let d_farch = mk("d-farch");
-        let d_del = mk("d-del");
-        let d_ctrl = mk("d-ctrl");
+        let d_normal = mk_dir("w-normal");
+        let d_withdraw = mk_dir("w-withdraw");
+        let d_stop = mk_dir("w-stop");
+        let d_exit = mk_dir("w-exit");
+        let d_switch_fail = mk_dir("w-switch-fail");
+        let d_farch = mk_dir("w-farch");
+        let d_del = mk_dir("w-del");
+        let d_ctrl = mk_dir("w-ctrl");
 
-        // 1. Normal completion.
-        let id_normal = start_in(&providers, &d_normal, "normal", &SendOptions::default()).await;
-        until("normal idle", || agy(&providers).run().resident(&id_normal).is_some_and(|s| s.phase == droppen_provider::Phase::Idle)).await;
+        let id_normal = start_in(&providers, &d_normal, "normal turn", &SendOptions::default()).await;
+        until("normal idle", || {
+            agy(&providers)
+                .run()
+                .resident(&id_normal)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+        })
+        .await;
 
-        // 2. Withdraw queued message.
-        let id_withdraw = start_in(&providers, &d_withdraw, "HOLD_TURN busy", &SendOptions::default()).await;
-        until("withdraw active", || agy(&providers).run().resident(&id_withdraw).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
-        send(&providers, &id_withdraw, "drop me", &SendOptions { message_id: Some("aq-wd".into()), ..SendOptions::default() }).await.expect("q");
+        let id_withdraw = start_in(&providers, &d_withdraw, "HOLD_TURN wd", &SendOptions::default()).await;
+        until("wd active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_withdraw)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+        send(
+            &providers,
+            &id_withdraw,
+            "drop me",
+            &SendOptions {
+                message_id: Some("aq-wd".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("q");
         assert_eq!(agy(&providers).run().drop_queued(&id_withdraw, "aq-wd").await, QueueOutcome::Done);
         std::fs::write(d_withdraw.join("release_turn"), b"1").expect("release");
-        until("withdraw idle", || agy(&providers).run().resident(&id_withdraw).is_some_and(|s| s.phase == droppen_provider::Phase::Idle)).await;
+        until("wd idle", || {
+            agy(&providers)
+                .run()
+                .resident(&id_withdraw)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+        })
+        .await;
 
-        // 3. Double-stop force kill with queued message.
         let id_stop = start_in(&providers, &d_stop, "HOLD_TURN stop", &SendOptions::default()).await;
-        until("stop active", || agy(&providers).run().resident(&id_stop).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
-        send(&providers, &id_stop, "queued before double stop", &SendOptions { message_id: Some("aq-stop".into()), ..SendOptions::default() }).await.expect("q");
+        until("stop active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_stop)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+        send(
+            &providers,
+            &id_stop,
+            "queued before double stop",
+            &SendOptions {
+                message_id: Some("aq-stop".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("q");
         assert!(agy(&providers).run().interrupt(&id_stop));
         assert!(agy(&providers).run().interrupt(&id_stop));
-        until("stop exited", || agy(&providers).run().resident(&id_stop).is_none()).await;
+        until("stop driver exited", || agy(&providers).run().resident(&id_stop).is_none()).await;
 
-        // 4. Agent exits mid-turn with queued message.
         let id_exit = start_in(&providers, &d_exit, "HOLD_TURN exit", &SendOptions::default()).await;
-        until("exit active", || agy(&providers).run().resident(&id_exit).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
-        send(&providers, &id_exit, "queued before exit", &SendOptions { message_id: Some("aq-exit".into()), ..SendOptions::default() }).await.expect("q");
-        std::fs::write(d_exit.join("exit_turn"), b"1").expect("exit");
-        until("exit gone", || agy(&providers).run().resident(&id_exit).is_none()).await;
+        until("exit active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_exit)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+        send(
+            &providers,
+            &id_exit,
+            "queued before exit",
+            &SendOptions {
+                message_id: Some("aq-exit".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("q");
+        std::fs::write(d_exit.join("exit_turn"), b"1").expect("exit turn");
+        until("exit driver exited", || agy(&providers).run().resident(&id_exit).is_none()).await;
 
-        // 5. Account switch respawn failure in pump with queued message behind it.
-        let bad_acc = accounts.create("Bad Switch", AccountProvider::Agy, Credential::NativeLogin).await.expect("acc");
-        let id_switch = start_in(&providers, &d_switch_fail, "HOLD_TURN sw", &SendOptions::default()).await;
-        until("switch active", || agy(&providers).run().resident(&id_switch).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
+        let acct_a = accounts.create("Acct A", AccountProvider::Agy, Credential::NativeLogin).await.expect("a");
+        let acct_b = accounts.create("Acct B", AccountProvider::Agy, Credential::NativeLogin).await.expect("b");
+        let id_switch = start_in(
+            &providers,
+            &d_switch_fail,
+            "HOLD_TURN sw",
+            &SendOptions {
+                account: AccountChoice::Account(acct_a.id),
+                ..SendOptions::default()
+            },
+        )
+        .await;
+        until("sw active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_switch)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
         std::fs::write(d_switch_fail.join("fail_spawn"), b"1").expect("fail spawn");
         send(
             &providers,
             &id_switch,
             "switch account fails",
             &SendOptions {
-                account: AccountChoice::Account(bad_acc.id),
                 message_id: Some("aq-sw1".into()),
+                account: AccountChoice::Account(acct_b.id),
                 ..SendOptions::default()
             },
         )
         .await
         .expect("q1");
-        send(&providers, &id_switch, "behind failed switch", &SendOptions { message_id: Some("aq-sw2".into()), ..SendOptions::default() }).await.expect("q2");
+        send(
+            &providers,
+            &id_switch,
+            "behind failed switch",
+            &SendOptions {
+                message_id: Some("aq-sw2".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("q2");
         std::fs::write(d_switch_fail.join("release_turn"), b"1").expect("release");
         until("switch driver exited", || agy(&providers).run().resident(&id_switch).is_none()).await;
 
-        // 6. Force archive (interrupt + drop queued + archive).
         let id_farch = start_in(&providers, &d_farch, "HOLD_TURN farch", &SendOptions::default()).await;
-        until("farch active", || agy(&providers).run().resident(&id_farch).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
-        send(&providers, &id_farch, "queued before farch", &SendOptions { message_id: Some("aq-fa".into()), ..SendOptions::default() }).await.expect("q");
+        until("farch active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_farch)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+        send(
+            &providers,
+            &id_farch,
+            "queued before farch",
+            &SendOptions {
+                message_id: Some("aq-fa".into()),
+                ..SendOptions::default()
+            },
+        )
+        .await
+        .expect("q");
         assert!(agy(&providers).run().interrupt(&id_farch));
         assert_eq!(agy(&providers).run().drop_queued(&id_farch, "aq-fa").await, QueueOutcome::Done);
         std::fs::write(d_farch.join("release_turn"), b"1").expect("release");
-        until("farch idle", || agy(&providers).run().resident(&id_farch).is_some_and(|s| s.phase == droppen_provider::Phase::Idle)).await;
+        until("farch idle", || {
+            agy(&providers)
+                .run()
+                .resident(&id_farch)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+        })
+        .await;
         agy(&providers).run().archive(providers.gate(), &id_farch).await.expect("archived");
 
-        // 7. Deleted transcript after clean turn.
         let id_del = start_in(&providers, &d_del, "delete me", &SendOptions::default()).await;
-        until("del idle", || agy(&providers).run().resident(&id_del).is_some_and(|s| s.phase == droppen_provider::Phase::Idle)).await;
+        until("del idle", || {
+            agy(&providers)
+                .run()
+                .resident(&id_del)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+        })
+        .await;
         let del_file = agy_store(&paths).locate_flat(&id_del).await.expect("del file");
         std::fs::remove_file(&del_file).expect("delete transcript");
 
-        assert!(providers.injections().host.pending().all().is_empty(), "all settled paths must leave 0 pending rows");
+        assert!(
+            providers.injections().host.pending().all().is_empty(),
+            "all settled paths must leave 0 pending rows"
+        );
 
-        // Positive control: one session with a waiting message that MUST produce a restart notice.
         let id_ctrl = start_in(&providers, &d_ctrl, "HOLD_TURN ctrl", &SendOptions::default()).await;
-        until("ctrl active", || agy(&providers).run().resident(&id_ctrl).is_some_and(|s| s.phase == droppen_provider::Phase::Working)).await;
-        send(&providers, &id_ctrl, "agy control waiting message", &SendOptions::default()).await.expect("ctrl q");
+        until("ctrl active", || {
+            agy(&providers)
+                .run()
+                .resident(&id_ctrl)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        })
+        .await;
+        send(&providers, &id_ctrl, "agy control waiting message", &SendOptions::default())
+            .await
+            .expect("ctrl q");
 
         (providers, vec![id_normal, id_withdraw, id_stop, id_exit, id_switch], del_file, id_ctrl)
     });
@@ -487,189 +946,4 @@ async fn agy_rotation_continuation_is_never_persisted_as_pending() {
         providers.injections().host.pending().all().is_empty(),
         "internal rotation continuations must never leave pending rows"
     );
-}
-
-#[test]
-fn agy_cold_start_caller_abort_clears_pending_and_fails_receipt() {
-    let env = AgyEnv::new(None);
-    let rt = server_runtime();
-    let web_client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb10";
-    let (providers, id) = rt.block_on(async {
-        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
-        let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
-        wait_turn_done(&providers, &id, 1, &env.log).await;
-        agy(&providers).runs.handle_for_test(&id).expect("handle").shutdown().await;
-        until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
-
-        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
-        let web_qid = claim_pending(&providers, web_client_id, &id);
-        let (providers_c, id_c) = (providers.clone(), id.clone());
-        let send_task = tokio::spawn(async move {
-            let _ = send(
-                &providers_c,
-                &id_c,
-                "agy aborted cold start message",
-                &SendOptions {
-                    message_id: Some(web_qid),
-                    ..SendOptions::default()
-                },
-            )
-            .await;
-        });
-        until("session/load started", || {
-            read_open_events(&env.log).iter().any(|e| e["method"] == "session/load")
-        })
-        .await;
-        assert_eq!(providers.injections().host.pending().all().len(), 1);
-
-        send_task.abort();
-        assert!(send_task.await.expect_err("aborted").is_cancelled());
-        assert!(agy(&providers).run().resident(&id).is_none(), "placeholder removed on abort");
-        until("pending cleared after abort", || providers.injections().host.pending().all().is_empty()).await;
-        (providers, id)
-    });
-
-    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
-    assert!(after.injections().host.pending().all().is_empty());
-    assert_eq!(receipt_status(&after, &id, web_client_id), Some(ReceiptStatus::Failed));
-    assert!(
-        restart_notices(&paths, &id).is_empty(),
-        "aborted cold start must not produce a false restart notice"
-    );
-    next_rt.shutdown_timeout(Duration::from_secs(5));
-}
-
-#[test]
-fn agy_cold_start_second_message_sender_abort_settles_cleanly() {
-    let env = AgyEnv::new(None);
-    let rt = server_runtime();
-    let c1_ok = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb11";
-    let c2_ok = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb12";
-    let c1_abort = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb13";
-    let c2_abort = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb14";
-    let (providers, id_ok, id_abort) = rt.block_on(async {
-        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
-
-        // Case A: load succeeds after the second sender aborts; the second
-        // message is already in the placeholder channel, runs after the first,
-        // settles Sent, and leaves 0 pending rows.
-        let id_ok = start_in(&providers, &env.work, "ok first turn", &SendOptions::default()).await;
-        wait_turn_done(&providers, &id_ok, 1, &env.log).await;
-        agy(&providers).runs.handle_for_test(&id_ok).expect("handle").shutdown().await;
-        until("ok exited", || agy(&providers).run().resident(&id_ok).is_none()).await;
-
-        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
-        let q1 = claim_pending(&providers, c1_ok, &id_ok);
-        let q2 = claim_pending(&providers, c2_ok, &id_ok);
-        let (p1, i1) = (providers.clone(), id_ok.clone());
-        let first = tokio::spawn(async move {
-            send(
-                &p1,
-                &i1,
-                "cold first ok",
-                &SendOptions {
-                    message_id: Some(q1),
-                    ..SendOptions::default()
-                },
-            )
-            .await
-        });
-        until("first session/load", || {
-            read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count() == 1
-        })
-        .await;
-        let handed_before = providers.injections().host.steps().len();
-        let (p2, i2) = (providers.clone(), id_ok.clone());
-        let second = tokio::spawn(async move {
-            send(
-                &p2,
-                &i2,
-                "cold second aborted ok",
-                &SendOptions {
-                    message_id: Some(q2),
-                    ..SendOptions::default()
-                },
-            )
-            .await
-        });
-        until("second handed over", || {
-            providers.injections().host.steps()[handed_before..]
-                .iter()
-                .any(|s| s.what == "agent message handed over")
-        })
-        .await;
-        assert_eq!(providers.injections().host.pending().all().len(), 1, "second is not recorded until driver takes it");
-        second.abort();
-        assert!(second.await.expect_err("second aborted").is_cancelled());
-
-        std::fs::remove_file(env.work.join("hold_load")).expect("release load");
-        first.await.expect("join").expect("first taken");
-        wait_turn_done(&providers, &id_ok, 3, &env.log).await;
-        assert!(providers.injections().host.pending().all().is_empty());
-
-        // Case B: both senders abort during session/load; placeholder drops the
-        // second message before the driver sees it, leaving 0 pending rows and
-        // marking only the first message failed (second remains unknown/unaccepted).
-        let id_abort = start_in(&providers, &env.work, "abort first turn", &SendOptions::default()).await;
-        wait_turn_done(&providers, &id_abort, 4, &env.log).await;
-        agy(&providers).runs.handle_for_test(&id_abort).expect("handle").shutdown().await;
-        until("abort exited", || agy(&providers).run().resident(&id_abort).is_none()).await;
-
-        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
-        let qa1 = claim_pending(&providers, c1_abort, &id_abort);
-        let qa2 = claim_pending(&providers, c2_abort, &id_abort);
-        let (pa1, ia1) = (providers.clone(), id_abort.clone());
-        let first_a = tokio::spawn(async move {
-            let _ = send(
-                &pa1,
-                &ia1,
-                "cold first aborted",
-                &SendOptions {
-                    message_id: Some(qa1),
-                    ..SendOptions::default()
-                },
-            )
-            .await;
-        });
-        until("second session/load", || {
-            read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count() == 2
-        })
-        .await;
-        let handed_before_b = providers.injections().host.steps().len();
-        let (pa2, ia2) = (providers.clone(), id_abort.clone());
-        let second_a = tokio::spawn(async move {
-            let _ = send(
-                &pa2,
-                &ia2,
-                "cold second dropped",
-                &SendOptions {
-                    message_id: Some(qa2),
-                    ..SendOptions::default()
-                },
-            )
-            .await;
-        });
-        until("second_a handed over", || {
-            providers.injections().host.steps()[handed_before_b..]
-                .iter()
-                .any(|s| s.what == "agent message handed over")
-        })
-        .await;
-        second_a.abort();
-        assert!(second_a.await.expect_err("second_a aborted").is_cancelled());
-        first_a.abort();
-        assert!(first_a.await.expect_err("first_a aborted").is_cancelled());
-        until("pending cleared after abort_b", || providers.injections().host.pending().all().is_empty()).await;
-        (providers, id_ok, id_abort)
-    });
-
-    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
-    assert!(after.injections().host.pending().all().is_empty());
-    assert_eq!(receipt_status(&after, &id_ok, c1_ok), Some(ReceiptStatus::Sent));
-    assert_eq!(receipt_status(&after, &id_ok, c2_ok), Some(ReceiptStatus::Sent));
-    assert_eq!(receipt_status(&after, &id_abort, c1_abort), Some(ReceiptStatus::Failed));
-    assert_eq!(receipt_status(&after, &id_abort, c2_abort), None, "unaccepted second claim stays unknown");
-    assert!(restart_notices(&paths, &id_ok).is_empty());
-    assert!(restart_notices(&paths, &id_abort).is_empty());
-    next_rt.shutdown_timeout(Duration::from_secs(5));
 }

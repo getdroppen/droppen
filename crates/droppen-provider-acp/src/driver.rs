@@ -73,9 +73,6 @@ pub(super) struct Driver {
     pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
     /// Its handle's [`Handle::refresh_mcp`].
     pub(super) mcp_refresh: Arc<AtomicBool>,
-    /// Queue id of the cold-start message persisted before `session/load`,
-    /// cleared once received via `Cmd::Deliver`.
-    pub(super) cold_qid: Option<String>,
 }
 
 impl Driver {
@@ -257,9 +254,6 @@ impl Driver {
     async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Deliver(message, placement, reply, counted) => {
-                if self.cold_qid.as_deref() == Some(message.id.as_str()) {
-                    self.cold_qid = None;
-                }
                 self.runs.host.pending().record(&message.id, Source::Acp, &self.id, &message.text);
                 let queued = self.state.active || !self.state.queue.is_empty();
                 // The queue holds only what waits: the message a turn runs is
@@ -356,13 +350,13 @@ impl Driver {
         if let Err(unset) = self.configure(&message).await {
             // The turn never starts: the session would have run on a model or
             // at an effort nobody asked for.
-            self.runs
-                .host
-                .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
             return match unset {
                 Unset::Refused(reason) => {
                     let said = self.redact(&reason);
                     self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
+                    self.runs
+                        .host
+                        .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                     self.start_turn();
                     self.end_turn(Some(said), false);
                     Ok(())
@@ -370,6 +364,9 @@ impl Driver {
                 // Said once, by `died`, which this ends in: the turn it ends
                 // with the end of the agent's stderr, and the queue behind it.
                 Unset::Silent(reason) => {
+                    self.runs
+                        .host
+                        .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                     self.start_turn();
                     Err(InjectError::message(reason))
                 }
@@ -380,11 +377,11 @@ impl Driver {
         let content = match build_prompt_blocks(&self.runs.host.paths, &message.text, &message.images, &message.files, &caps).await {
             Ok(content) => content,
             Err(reason) => {
+                let said = self.redact(&reason);
+                self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
                 self.runs
                     .host
                     .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
-                let said = self.redact(&reason);
-                self.transcript.append(&[Record::Error { message: &said }.stamped()]).await;
                 self.start_turn();
                 self.end_turn(Some(said), false);
                 return Ok(());
@@ -516,10 +513,10 @@ impl Driver {
             records.push(Record::Error { message: &message }.stamped());
         }
         self.transcript.append(&records).await;
-        for qid in std::mem::take(&mut self.state.queue).into_iter().map(|m| m.id).chain(self.cold_qid.take()) {
+        for dropped in std::mem::take(&mut self.state.queue) {
             self.runs
                 .host
-                .note_receipt(Source::Acp, &self.id, &qid, droppen_sessions::delivery::ReceiptStatus::Failed);
+                .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
         }
         if self.state.active {
             let interrupted = self.interrupted;

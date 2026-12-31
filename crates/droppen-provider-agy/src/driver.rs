@@ -133,7 +133,6 @@ pub(crate) struct DriverInit {
     pub(crate) turbo: bool,
     pub(crate) mcp_lease: Option<Arc<dyn McpLease>>,
     pub(crate) mcp_refresh: Arc<AtomicBool>,
-    pub(crate) cold_qid: Option<String>,
     pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
 }
 
@@ -157,7 +156,6 @@ pub(crate) struct Driver {
     /// it opened, with that message first in [`Self::cmds`]
     /// ([`crate::AgyRuns::spawn_driver`]).
     opening: bool,
-    cold_qid: Option<String>,
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
     turn: TurnState,
@@ -183,7 +181,6 @@ impl Driver {
             account_id: init.account_id,
             turbo: init.turbo,
             opening: true,
-            cold_qid: init.cold_qid,
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             turn: TurnState::default(),
@@ -301,13 +298,8 @@ impl Driver {
             }
         }
 
-        if !host_dropped {
-            if !self.queue_is_empty() {
-                self.fail_remaining_queue("Antigravity stopped").await;
-            }
-            if let Some(qid) = self.cold_qid.take() {
-                self.host.note_receipt(Source::Agy, &self.session_id, &qid, ReceiptStatus::Failed);
-            }
+        if !host_dropped && !self.queue_is_empty() {
+            self.fail_remaining_queue("Antigravity stopped").await;
         }
         self.teardown_runtime().await;
         (self.on_exit)();
@@ -373,9 +365,6 @@ impl Driver {
     async fn handle_cmd(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Send { message, placement, reply } => {
-                if self.cold_qid.as_deref() == Some(message.id.as_str()) {
-                    self.cold_qid = None;
-                }
                 if !message.is_continuation {
                     self.host.pending().record(&message.id, Source::Agy, &self.session_id, &message.text);
                 }
@@ -578,11 +567,12 @@ impl Driver {
         }
 
         if let Err(error) = self.runtime.conn.prompt(&self.agent_session_id, content).await {
-            if !next.is_continuation {
-                self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Failed);
-            }
+            let failed_qid = (!next.is_continuation).then(|| next.id.clone());
             self.turn.start(next, turn_id);
             Box::pin(self.handle_turn_end(Err(error.to_string()))).await;
+            if let Some(qid) = failed_qid {
+                self.host.note_receipt(Source::Agy, &self.session_id, &qid, ReceiptStatus::Failed);
+            }
             return;
         }
         if !next.is_continuation {
@@ -835,10 +825,10 @@ impl Driver {
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
+        self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         if !msg.is_continuation {
             self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
         }
-        self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         let finished_at = iso8601(SystemTime::now());
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());

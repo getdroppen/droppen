@@ -3,7 +3,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::Source;
 use tokio::sync::mpsc;
 
@@ -23,7 +22,6 @@ pub(crate) struct Placeholder {
     pub(crate) handle: Handle,
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) cmds: Option<mpsc::UnboundedReceiver<Cmd>>,
-    pub(crate) cold_qid: Option<String>,
 }
 
 impl Drop for Placeholder {
@@ -36,18 +34,6 @@ impl Drop for Placeholder {
             handles.remove(&self.id);
             drop(handles);
             self.runs.host.announce(Source::Agy, &self.id);
-        }
-        // Fail the cold-start pending row when a caller aborts mid-load on a
-        // live server. Spawning onto the current runtime leaves the row intact
-        // during server shutdown, when Tokio drops newly spawned tasks without
-        // polling them so startup recovery reports the lost message.
-        if let Some(qid) = self.cold_qid.take() {
-            let (runs, id) = (self.runs.clone(), self.id.clone());
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(async move {
-                    runs.host.note_receipt(Source::Agy, &id, &qid, ReceiptStatus::Failed);
-                });
-            }
         }
     }
 }

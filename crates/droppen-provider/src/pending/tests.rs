@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use droppen_instance::db::scope;
@@ -8,12 +9,13 @@ use futures_util::future::BoxFuture;
 
 use crate::host::{DriverStatesBuilder, ProviderRuns, RunHost};
 use crate::pending::{format_recovery_message, recover, PendingMessage};
-use crate::receipts::{Claim, Kind};
+use crate::receipts::{Claim, Kind, StoredReceipt, KEEP_FOR_MS};
 use crate::testing::injection_registry;
 
 struct RecordingRuns {
     source: Source,
     host: Arc<RunHost>,
+    write_ok: AtomicBool,
     recorded: Mutex<Vec<(String, String)>>,
 }
 
@@ -22,6 +24,7 @@ impl RecordingRuns {
         Arc::new(Self {
             source,
             host,
+            write_ok: AtomicBool::new(true),
             recorded: Mutex::new(Vec::new()),
         })
     }
@@ -46,21 +49,41 @@ impl ProviderRuns for RecordingRuns {
         "stub"
     }
 
-    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, ()> {
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+        if !self.write_ok.load(Ordering::Acquire) {
+            return Box::pin(std::future::ready(false));
+        }
         let entry = (session_id.to_owned(), message.to_owned());
         self.recorded.lock().expect("recorded").push(entry);
-        Box::pin(std::future::ready(()))
+        Box::pin(std::future::ready(true))
     }
 }
 
 fn claim_receipt(host: &RunHost, client_id: &str, source: Source, session: &str) -> String {
     let now = crate::receipts::now_ms();
-    let qid = match host.receipts().claim(client_id, Kind::Message, source, Some(session), now).expect("claim") {
+    let qid = match host
+        .receipts()
+        .claim(client_id, Kind::Message, source, Some(session), now)
+        .expect("claim")
+    {
         Claim::Owned { qid } => qid,
         other => panic!("expected owned claim, got {other:?}"),
     };
-    host.receipts().complete(client_id, r#"{"accepted":true,"queued":true}"#, Some(session), now);
+    host.receipts()
+        .complete(client_id, r#"{"accepted":true,"queued":true}"#, Some(session), now);
     qid
+}
+
+fn claim_pending(host: &RunHost, client_id: &str, source: Source, session: &str) -> String {
+    let now = crate::receipts::now_ms();
+    match host
+        .receipts()
+        .claim(client_id, Kind::Message, source, Some(session), now)
+        .expect("claim")
+    {
+        Claim::Owned { qid } => qid,
+        other => panic!("expected owned claim, got {other:?}"),
+    }
 }
 
 #[test]
@@ -100,34 +123,30 @@ fn pending_store_records_clips_marks_taken_and_settles_via_note_receipt() {
 }
 
 #[test]
-fn recovery_message_caps_lists_at_five_and_separates_taken_from_waiting() {
+fn recovery_message_caps_lists_at_five_separates_taken_and_redacts_secrets() {
     let home = tempfile::tempdir().expect("tempdir");
     let host = injection_registry(home.path()).host.clone();
-    let mut items = vec![(
-        "q0".to_string(),
-        PendingMessage {
+    let secret = format!("sk-ant-oat01-{}", "Zq7".repeat(20));
+    let mut items = vec![PendingMessage {
+        source: Source::Acp,
+        session_id: "s1".into(),
+        received_ms: 1,
+        preview: format!("preparing\nwith {secret}"),
+        taken: true,
+    }];
+    for i in 1..=7 {
+        items.push(PendingMessage {
             source: Source::Acp,
             session_id: "s1".into(),
-            received_ms: 1,
-            preview: "preparing\nwith newline".into(),
-            taken: true,
-        },
-    )];
-    for i in 1..=7 {
-        items.push((
-            format!("q{i}"),
-            PendingMessage {
-                source: Source::Acp,
-                session_id: "s1".into(),
-                received_ms: 1 + i as i64,
-                preview: format!("waiting item {i}"),
-                taken: false,
-            },
-        ));
+            received_ms: 1 + i as i64,
+            preview: format!("waiting item {i}"),
+            taken: false,
+        });
     }
-    let text = format_recovery_message(&host, &items);
+    let refs: Vec<&PendingMessage> = items.iter().collect();
+    let text = format_recovery_message(&host, &refs);
     assert!(text.contains("preparing a message to send. It may have already started"), "{text}");
-    assert!(text.contains("- preparing with newline"), "{text}");
+    assert!(!text.contains(&secret), "secrets must be redacted from recovery notice: {text}");
     assert!(text.contains("before 7 waiting messages were sent"), "{text}");
     assert!(text.contains("- waiting item 5"), "{text}");
     assert!(!text.contains("waiting item 6"), "{text}");
@@ -135,7 +154,7 @@ fn recovery_message_caps_lists_at_five_and_separates_taken_from_waiting() {
 }
 
 #[tokio::test]
-async fn recover_preserves_sent_receipts_skips_malformed_and_fails_receipt_and_no_receipt() {
+async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_keeps_on_write_failure() {
     let home = tempfile::tempdir().expect("tempdir");
     let host = injection_registry(home.path()).host.clone();
     let runs = RecordingRuns::new(Source::Acp, host.clone());
@@ -150,27 +169,64 @@ async fn recover_preserves_sent_receipts_skips_malformed_and_fails_receipt_and_n
     let c_wait = "22222222-2222-4222-8222-222222222222";
     let q_wait = claim_receipt(&host, c_wait, Source::Acp, "s1");
     host.pending().record(&q_wait, Source::Acp, "s1", "queued from web");
+
+    let c_pending = "33333333-3333-4333-8333-333333333333";
+    let q_pending = claim_pending(&host, c_pending, Source::Acp, "s1");
+    host.pending().record(&q_pending, Source::Acp, "s1", "unanswered cold web");
     host.pending().record("q-cross", Source::Acp, "s1", "queued from peer");
 
-    // Seed a malformed row directly into the kv scope to verify boot never fails.
-    droppen_instance::db::at(host.paths.instance_db()).kv_set(scope::PENDING_MESSAGES, "bad-row", "{not valid json");
+    // Seed malformed rows (bad JSON, unknown source, missing receivedMs) and an expired row.
+    let db = droppen_instance::db::at(host.paths.instance_db());
+    db.kv_set(scope::PENDING_MESSAGES, "bad-json", "{not valid json");
+    db.kv_set(
+        scope::PENDING_MESSAGES,
+        "bad-source",
+        r#"{"source":"futurecli","sessionId":"s1","receivedMs":9999999999999,"preview":"x","taken":false}"#,
+    );
+    db.kv_set(
+        scope::PENDING_MESSAGES,
+        "no-time",
+        r#"{"source":"acp","sessionId":"s1","preview":"x","taken":false}"#,
+    );
+    let old = PendingMessage {
+        source: Source::Acp,
+        session_id: "s1".into(),
+        received_ms: droppen_base::time::now_ms() - KEEP_FOR_MS - 1_000,
+        preview: "expired message".into(),
+        taken: false,
+    };
+    db.kv_set(scope::PENDING_MESSAGES, "expired-row", &serde_json::to_string(&old).expect("json"));
 
+    // First attempt: transcript write fails -> valid rows stay, receipts unchanged; malformed & expired pruned.
+    runs.write_ok.store(false, Ordering::Release);
     recover(&host, &by_source).await;
+    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 3, "only the 3 unsettled valid rows remain");
+    assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Queued));
+    assert_eq!(host.receipts().stored_status(&q_pending), Some(StoredReceipt::Pending));
+    assert!(runs.notices().is_empty());
 
-    assert!(host.pending().all().is_empty(), "valid rows are cleared");
-    let lookup = host
-        .receipts()
-        .lookup(Source::Acp, "s1", &[c_sent.into(), c_wait.into()], crate::receipts::now_ms())
-        .expect("lookup");
-    let by_id: BTreeMap<_, _> = lookup.receipts.into_iter().map(|r| (r.client_message_id, r.status)).collect();
-    assert_eq!(by_id.get(c_sent), Some(&ReceiptStatus::Sent), "sent receipt must not become failed");
-    assert_eq!(by_id.get(c_wait), Some(&ReceiptStatus::Failed), "waiting receipt must become failed");
+    // Second attempt: transcript write succeeds -> notice written, queued->failed, pending untouched, all rows gone.
+    runs.write_ok.store(true, Ordering::Release);
+    recover(&host, &by_source).await;
+    assert!(
+        db.kv_scope(scope::PENDING_MESSAGES).is_empty(),
+        "all rows cleared after successful recovery"
+    );
+    assert_eq!(host.receipts().stored_status(&q_sent), Some(StoredReceipt::Sent));
+    assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Failed));
+    assert_eq!(
+        host.receipts().stored_status(&q_pending),
+        Some(StoredReceipt::Pending),
+        "unanswered pending receipt must stay pending so same-id retry runs"
+    );
 
     let notices = runs.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, "s1");
-    assert!(notices[0].1.contains("before 2 waiting messages were sent"), "{}", notices[0].1);
+    assert!(notices[0].1.contains("before 3 waiting messages were sent"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from web"), "{}", notices[0].1);
+    assert!(notices[0].1.contains("unanswered cold web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("queued from peer"), "{}", notices[0].1);
     assert!(!notices[0].1.contains("already sent"), "{}", notices[0].1);
+    assert!(!notices[0].1.contains("expired message"), "{}", notices[0].1);
 }

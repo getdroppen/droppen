@@ -308,24 +308,17 @@ impl Driver {
         }
     }
 
-    /// Drain any remaining queued messages from `state`, mark non-continuation
-    /// receipts as `Failed`, and return the drained entries.
+    /// Drain any remaining queued messages from `state` and return them;
+    /// receipts are marked `Failed` in [`Self::append_dropped_queue_error`]
+    /// after the transcript notice is written.
     pub(super) fn drain_queued_messages(&mut self) -> Vec<Message> {
-        let dropped: Vec<Message> = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.holding = false;
-            std::mem::take(&mut guard.queue).into_iter().collect()
-        };
-        for msg in &dropped {
-            if !msg.is_continuation {
-                self.host
-                    .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
-            }
-        }
-        dropped
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.holding = false;
+        std::mem::take(&mut guard.queue).into_iter().collect()
     }
 
-    /// Record a transcript error summarizing any queued messages dropped on exit.
+    /// Record a transcript error summarizing any queued messages dropped on
+    /// exit, then mark their non-continuation receipts as `Failed`.
     pub(super) async fn append_dropped_queue_error(&mut self, dropped: &[Message], reason: &str) -> Option<String> {
         if dropped.is_empty() {
             return None;
@@ -335,6 +328,12 @@ impl Driver {
             "{user_count} queued message(s) were not sent because Antigravity stopped: {reason}"
         ));
         self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
+        for msg in dropped {
+            if !msg.is_continuation {
+                self.host
+                    .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+            }
+        }
         Some(summary)
     }
 
