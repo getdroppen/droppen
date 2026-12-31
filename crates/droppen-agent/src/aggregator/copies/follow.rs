@@ -353,3 +353,6 @@ pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
     let _ = link.send_control(&DeviceToHub::StreamUnsub { ch });
     link.release(ch);
 }
+
+#[cfg(test)]
+mod tests;
