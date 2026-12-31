@@ -360,6 +360,11 @@ async fn a_message_on_its_way_is_shown_steered_and_cannot_be_taken_back() {
         assert_eq!(live.user_rows("on its way"), 0);
         assert_eq!(bench.agy().run().drop_queued(&live.id, &qid).await, QueueOutcome::AlreadySteered);
         assert_eq!(live.steer(&qid).await, QueueOutcome::AlreadySteered);
+        let options = SendOptions::default();
+        let last = bench.providers.send_to_session(Source::Agy, &live.id, None, "last", &options).await.expect("sent");
+        let queue = live.resident().expect("resident").queued_messages;
+        assert_eq!(queue.last().map(|m| m.text.as_str()), Some("last"));
+        assert_eq!(last.position, Some(queue.len()), "its place among those: {queue:?}");
         assert!(live.pending().contains(&("on its way".to_owned(), true)), "a restart says it may have begun");
     });
     assert_eq!(outcome, QueueOutcome::Done);
@@ -367,6 +372,47 @@ async fn a_message_on_its_way_is_shown_steered_and_cannot_be_taken_back() {
     live.until_at_rest().await;
     live.assert_delivered_once(&qid, "on its way");
     live.assert_delivered_once(&behind, "stays queued");
+    live.close().await;
+}
+
+/// A message two ask for at once is steered once, and both are told it was.
+#[tokio::test]
+async fn a_message_asked_for_twice_is_steered_once() {
+    let bench = Bench::new();
+    let live = bench.start_with("wait:go", &[("slow_answer", "300")], &SendOptions::default()).await;
+    let first = live.queue("first").await;
+    let twice = live.queue("twice").await;
+    let outcomes = tokio::join!(live.steer(&first), live.steer(&twice), live.steer(&twice));
+    assert_eq!(outcomes, (QueueOutcome::Done, QueueOutcome::Done, QueueOutcome::AlreadySteered));
+    assert_eq!(live.steer(&twice).await, QueueOutcome::AlreadySteered, "for as long as the turn runs");
+    assert_eq!(bench.agy().run().drop_queued(&live.id, &twice).await, QueueOutcome::AlreadySteered);
+    live.mark("go");
+    live.until_at_rest().await;
+    live.assert_delivered_once(&first, "first");
+    live.assert_delivered_once(&twice, "twice");
+    live.close().await;
+}
+
+/// The prompt before the message ends in an error of its own while the
+/// message's goes on: agy has the message, and the session steers on.
+#[tokio::test]
+async fn a_message_whose_turn_goes_on_after_an_error_is_taken_at_once() {
+    let bench = Bench::new();
+    let live = bench.start_with("wait:go", &[("fail_earlier", "1")], &SendOptions::default()).await;
+    let asked = std::time::Instant::now();
+    let qid = live.steered("say:still").await;
+    assert!(asked.elapsed() < Duration::from_secs(3), "no wait for another sign: {:?}", asked.elapsed());
+    assert_eq!((live.phase(), live.alerts()), (Some(Phase::Working), 0));
+    std::fs::remove_file(live.work.join("fail_earlier")).expect("no more errors");
+    let next = live.steered("say:next").await;
+    live.mark("go");
+    live.until_at_rest().await;
+    live.assert_delivered_once(&qid, "say:still");
+    live.assert_delivered_once(&next, "say:next");
+    let rows = live.rows();
+    let at = |kind: &str| rows.iter().position(|(row, said)| row == kind && said != "wait:go");
+    assert!(at("error").is_some() && at("error") < at("user"), "{rows:?}");
+    assert_eq!((live.rows_of("turn_end").len(), live.alerts()), (1, 1));
     live.close().await;
 }
 

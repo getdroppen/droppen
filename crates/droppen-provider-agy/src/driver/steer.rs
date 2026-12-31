@@ -75,17 +75,18 @@ pub(super) fn takes_prompts_mid_turn(version: Option<&str>) -> bool {
 impl Driver {
     /// Steer the queued message `qid`, once those asked for before it are.
     pub(super) fn ask_to_steer(&mut self, qid: String, reply: Reply) {
-        if self.is_steering(&qid) {
+        if self.was_steered(&qid) {
             let _ = reply.send(QueueOutcome::AlreadySteered);
         } else {
             self.steers.asked.push_back((qid, reply));
         }
     }
 
-    /// Whether `qid` is the message agy was sent and has given no sign of.
-    pub(super) fn is_steering(&self, qid: &str) -> bool {
+    /// Whether `qid` was sent into the turn in flight: agy has it, or has given
+    /// no sign of it yet.
+    pub(super) fn was_steered(&self, qid: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.steering.as_ref().is_some_and(|message| message.id == qid)
+        state.steering.iter().chain(&self.turn.steered).any(|message| message.id == qid)
     }
 
     /// Send agy the next message to steer, unless it was sent one it has given
@@ -115,7 +116,13 @@ impl Driver {
             let place = state.queue.iter().position(|m| m.id == qid && !m.is_continuation);
             place.and_then(|place| Some((place, state.queue.get(place)?.clone())))
         };
-        let (place, message) = waiting.ok_or(QueueOutcome::Unknown)?;
+        let (place, message) = waiting.ok_or_else(|| {
+            // Asked for twice, it is steered by the first.
+            match self.was_steered(qid) {
+                true => QueueOutcome::AlreadySteered,
+                false => QueueOutcome::Unknown,
+            }
+        })?;
         self.fits_the_turn(&message).await?;
         let caps = self.runtime.conn.prompt_capabilities();
         let content = build_prompt_blocks(&self.host.paths, &message.text, &message.images, &message.files, &caps)
@@ -234,6 +241,24 @@ impl Driver {
         let _ = sent.reply.send(QueueOutcome::Done);
     }
 
+    /// The turn is over. What agy was sent is part of it, and what was still to
+    /// be steered into it waits: the next turn is not the one it was meant for.
+    pub(super) async fn end_steering(&mut self) {
+        self.settle_steer().await;
+        for (qid, reply) in std::mem::take(&mut self.steers.asked) {
+            let waits = self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.iter().any(|m| m.id == qid);
+            let _ = reply.send(if waits {
+                QueueOutcome::Refused {
+                    reason: "the turn in flight ended before Antigravity could be sent this message".to_owned(),
+                }
+            } else if self.was_steered(&qid) {
+                QueueOutcome::AlreadySteered
+            } else {
+                QueueOutcome::Unknown
+            });
+        }
+    }
+
     /// The time for a sign of the message agy was sent is up.
     pub(super) async fn steer_overdue(&mut self) {
         // The sign may be among what agy said and nobody has read yet.
@@ -268,8 +293,10 @@ impl Driver {
                         self.back_in_queue(sent.place);
                         let _ = sent.reply.send(QueueOutcome::Refused { reason });
                     }
+                    // The turn goes on with the prompts after it, so agy has them.
                     None => {
                         self.append_records(&[Record::Error { message: &reason }.stamped()]).await;
+                        self.settle_steer().await;
                         self.host.poke_feed(Source::Agy, &self.session_id);
                     }
                 }

@@ -26,6 +26,7 @@ Files in the session's directory change it for a while:
   queues_prompts  runs a prompt sent mid-turn after the turn, as an old agy does
   refuse_next     refuses the next prompt sent mid-turn (removed once it has)
   slow_answer     ends the prompt before a new one this many ms after it
+  fail_earlier    ends it with an error of its own
   deaf_after      closes its input after this many prompts, and goes on
   full_after      reads nothing after this many prompts, with its input full to
                   the last byte, until the file `reads_on` is there (Linux)
@@ -133,7 +134,10 @@ class Session:
         with cond:
             if req_id in self.open:
                 self.open.remove(req_id)
-                self.answer(req_id, "end_turn")
+                if marked("fail_earlier"):
+                    put({"id": req_id, "error": {"code": -32603, "message": "synthetic failure"}})
+                else:
+                    self.answer(req_id, "end_turn")
 
     def prompt(self, req_id, text):
         with cond:

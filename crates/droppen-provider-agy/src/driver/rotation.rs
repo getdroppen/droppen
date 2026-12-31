@@ -53,6 +53,11 @@ impl RotationState {
             .extend(asked.map(|m| m.text.trim().to_owned()).filter(|text| !text.is_empty()));
     }
 
+    /// A turn answered: none of them is left to finish.
+    pub(super) fn forget_requests(&mut self) {
+        self.requests.clear();
+    }
+
     /// The part of a continuation that repeats those requests.
     fn requests_to_complete(&self) -> String {
         match self.requests.as_slice() {
