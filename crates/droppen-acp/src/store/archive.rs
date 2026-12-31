@@ -1,5 +1,11 @@
-const ARCHIVE_EXISTS_MSG: &str = "an archived transcript for this session already exists";
-const UNARCHIVE_EXISTS_MSG: &str = "an active transcript for this session already exists";
+//! Non-overwriting archive and unarchive transcript file moves, pre-move
+//! mtime stamping, and hard-link identity checks.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+pub(super) const ARCHIVE_EXISTS_MSG: &str = "an archived transcript for this session already exists";
+pub(super) const UNARCHIVE_EXISTS_MSG: &str = "an active transcript for this session already exists";
 
 /// Maximum tolerated difference between requested and read-back mtime after
 /// stamping a transcript (accommodates FAT's 2-second timestamp granularity).
@@ -45,7 +51,7 @@ pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Failure of a non-overwriting move, distinguishing whether `to` is known to
 /// share `from`'s inode or whether the on-disk outcome is uncertain.
-enum MoveFailure {
+pub(super) enum MoveFailure {
     /// The move call failed without proving whether `from` remained in place or
     /// landed at `to` (for example, a lost network filesystem reply after
     /// `renameat2`). Callers must verify on-disk identity before restoring
@@ -58,7 +64,7 @@ enum MoveFailure {
 }
 
 impl MoveFailure {
-    fn uncertain(kind: std::io::ErrorKind, message: &'static str) -> Self {
+    pub(super) fn uncertain(kind: std::io::ErrorKind, message: &'static str) -> Self {
         Self::Uncertain(std::io::Error::new(kind, message))
     }
 }
@@ -73,14 +79,14 @@ impl From<MoveFailure> for std::io::Error {
 
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InodeId {
+pub(super) struct InodeId {
     dev: u64,
     ino: u64,
 }
 
 #[cfg(not(unix))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InodeId;
+pub(super) struct InodeId;
 
 impl InodeId {
     fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
@@ -99,14 +105,14 @@ impl InodeId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathInodeState {
+pub(super) enum PathInodeState {
     SameFile,
     Missing,
     DifferentFile,
     Unknown,
 }
 
-fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState {
+pub(super) fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState {
     match std::fs::symlink_metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => PathInodeState::Missing,
         Err(_) => PathInodeState::Unknown,
@@ -127,7 +133,7 @@ fn inspect_path_inode(path: &Path, expected: Option<InodeId>) -> PathInodeState 
 /// network server already committed the rename while the client's lookup or
 /// attribute cache still answers the post-error `stat` with `from` present and
 /// `to` absent; keeping the fresh mtime prevents early purge of the moved file.
-fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
+pub(super) fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
     if matches!(
         err.kind(),
         std::io::ErrorKind::AlreadyExists
@@ -171,7 +177,7 @@ fn move_error_proves_unmoved(err: &std::io::Error) -> bool {
     false
 }
 
-fn mtime_matches(actual: SystemTime, target: SystemTime) -> bool {
+pub(super) fn mtime_matches(actual: SystemTime, target: SystemTime) -> bool {
     let diff = actual
         .duration_since(target)
         .or_else(|_| target.duration_since(actual))
@@ -186,7 +192,7 @@ fn mtime_update_error(err: std::io::Error) -> std::io::Error {
     )
 }
 
-trait ArchiveFs {
+pub(super) trait ArchiveFs {
     fn set_mtime(&mut self, file: &std::fs::File, time: SystemTime) -> std::io::Result<()> {
         file.set_modified(time)
     }
@@ -241,7 +247,7 @@ fn stamp_and_verify_mtime(
     }
 }
 
-fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std::io::Result<()> {
+pub(super) fn archive_file_sync_with(from: &Path, to: &Path, fs: &mut dyn ArchiveFs) -> std::io::Result<()> {
     let file = match std::fs::OpenOptions::new().write(true).open(from) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(err),
@@ -349,7 +355,7 @@ async fn rename_no_replace(from: &Path, to: &Path, exists_message: &'static str)
         .map_err(|error| std::io::Error::other(format!("rename task failed: {error}")))?
 }
 
-fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static str) -> Result<(), MoveFailure> {
+pub(super) fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static str) -> Result<(), MoveFailure> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(hold) = crate::testing::take_hold(from) {
         return link_and_unlink_no_replace_outcome(from, to, exists_message, |path| {
@@ -360,7 +366,7 @@ fn rename_no_replace_outcome(from: &Path, to: &Path, exists_message: &'static st
     rename_no_replace_outcome_with(from, to, exists_message, |path| std::fs::remove_file(path))
 }
 
-fn rename_no_replace_outcome_with(
+pub(super) fn rename_no_replace_outcome_with(
     from: &Path,
     to: &Path,
     exists_message: &'static str,
@@ -393,7 +399,7 @@ fn rename_no_replace_outcome_with(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_noreplace_unsupported(err: &std::io::Error) -> bool {
+pub(super) fn is_noreplace_unsupported(err: &std::io::Error) -> bool {
     err.raw_os_error()
         .is_some_and(|code| code == libc::ENOSYS || code == libc::EOPNOTSUPP || code == libc::ENOTSUP || code == libc::EINVAL)
 }
@@ -414,12 +420,12 @@ fn rename_noreplace_raw(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> libc::c_i
 
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-    nlink: u64,
-    size: u64,
-    modified: SystemTime,
+pub(super) struct FileIdentity {
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) nlink: u64,
+    pub(super) size: u64,
+    pub(super) modified: SystemTime,
 }
 
 #[cfg(unix)]
@@ -435,7 +441,7 @@ impl FileIdentity {
         })
     }
 
-    fn same_hard_linked(self, other: Self) -> bool {
+    pub(super) fn same_hard_linked(self, other: Self) -> bool {
         self.ino != 0
             && self.dev == other.dev
             && self.ino == other.ino
@@ -466,7 +472,7 @@ fn same_hard_linked_with_to_meta(from: &Path, to_meta: &std::fs::Metadata) -> bo
     same_hard_linked_metadata(&from_meta, to_meta)
 }
 
-fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
+pub(super) fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
     let Ok(to_meta) = std::fs::symlink_metadata(to) else {
         return false;
     };
@@ -481,7 +487,7 @@ fn same_hard_linked_file(from: &Path, to: &Path) -> bool {
 /// When `from` is already gone (`NotFound`), the move succeeded; on any other
 /// error both paths are left intact so a retry can finish by recognizing the
 /// shared hard-linked inode.
-fn link_and_unlink_no_replace_outcome(
+pub(super) fn link_and_unlink_no_replace_outcome(
     from: &Path,
     to: &Path,
     exists_message: &'static str,

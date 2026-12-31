@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
@@ -16,6 +15,10 @@ use serde_json::{Map, Value};
 use crate::transcript::{
     parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id, AcpResumable,
 };
+
+mod archive;
+
+pub use archive::{archive_file, is_same_hard_linked_file, unarchive_file};
 
 /// Maximum length of an ACP agent id slug.
 pub const MAX_AGENT_ID: usize = 64;

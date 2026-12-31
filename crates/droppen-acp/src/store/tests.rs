@@ -2,6 +2,15 @@ use std::time::{Duration, SystemTime};
 
 use droppen_base::time::{mtime_ms, now_ms};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::archive::is_noreplace_unsupported;
+use super::archive::{
+    archive_file_sync_with, inspect_path_inode, link_and_unlink_no_replace_outcome, move_error_proves_unmoved, mtime_matches,
+    rename_no_replace_outcome, rename_no_replace_outcome_with, ArchiveFs, InodeId, MoveFailure, PathInodeState, ARCHIVE_EXISTS_MSG,
+    UNARCHIVE_EXISTS_MSG,
+};
+#[cfg(unix)]
+use super::archive::{same_hard_linked_file, FileIdentity};
 use super::*;
 
 fn no_lock() -> std::future::Ready<()> {
