@@ -165,7 +165,9 @@ fn live_permission_enforces_stored_picks_per_policy_without_widening() {
     // No stored pick -> keep live under both policies.
     for policy in [LivePermissionPolicy::TightenDangerous, LivePermissionPolicy::ApplyNonWidening] {
         assert_eq!(
-            registry.host.live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
+            registry
+                .host
+                .live_permission(Source::Claude, "s1", None, Some("bypassPermissions"), policy),
             LivePermission::KeepLive
         );
     }
@@ -211,23 +213,15 @@ fn live_permission_enforces_stored_picks_per_policy_without_widening() {
 
     // Safe -> safe: TightenDangerous keeps live; ApplyNonWidening adopts stored.
     assert_eq!(
-        registry.host.live_permission(
-            Source::Claude,
-            "s1",
-            None,
-            Some("acceptEdits"),
-            LivePermissionPolicy::TightenDangerous
-        ),
+        registry
+            .host
+            .live_permission(Source::Claude, "s1", None, Some("acceptEdits"), LivePermissionPolicy::TightenDangerous),
         LivePermission::KeepLive
     );
     assert_eq!(
-        registry.host.live_permission(
-            Source::Codex,
-            "s1",
-            None,
-            Some("auto"),
-            LivePermissionPolicy::ApplyNonWidening
-        ),
+        registry
+            .host
+            .live_permission(Source::Codex, "s1", None, Some("auto"), LivePermissionPolicy::ApplyNonWidening),
         LivePermission::Stored("plan".into())
     );
 
@@ -256,13 +250,9 @@ fn live_permission_enforces_stored_picks_per_policy_without_widening() {
         LivePermission::KeepLive
     );
     assert_eq!(
-        registry.host.live_permission(
-            Source::Codex,
-            "s1",
-            None,
-            Some("full-access"),
-            LivePermissionPolicy::ApplyNonWidening
-        ),
+        registry
+            .host
+            .live_permission(Source::Codex, "s1", None, Some("full-access"), LivePermissionPolicy::ApplyNonWidening),
         LivePermission::Stored("bypassPermissions".into())
     );
 
