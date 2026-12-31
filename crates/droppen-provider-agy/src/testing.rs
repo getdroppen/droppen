@@ -24,32 +24,65 @@ pub(crate) fn agy_bin_override(home: &Path) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// How a held driver proceeds once released from [`StartHold`].
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartRelease {
+    /// Proceed straight into the driver event loop.
+    Normal,
+    /// Wait until `conn.events` is closed (`Event::Closed` queued by the
+    /// reader task), then take that event before polling `cmds`.
+    EventBeforeCmd,
+}
+
+#[cfg(test)]
+impl StartRelease {
+    /// Apply this release policy to a starting driver's connection events,
+    /// returning whether `cmds.recv()` should be deferred until one event is
+    /// processed.
+    pub(crate) async fn prepare_start(self, events: &tokio::sync::mpsc::Receiver<droppen_acp::conn::Event>) -> bool {
+        if self != Self::EventBeforeCmd {
+            return false;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !events.is_closed() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Event::Closed did not arrive on conn.events");
+        true
+    }
+}
+
 /// Where a test holds every session driver that starts, before it takes its
-/// first command, until [`StartHold::release`]
-/// ([`crate::AgyRuns::hold_driver_starts`]).
+/// first command, until [`StartHold::release`] or
+/// [`StartHold::release_after_closed`] ([`crate::AgyRuns::hold_driver_starts`]).
 #[cfg(test)]
 pub(crate) struct StartHold {
     waiting: std::sync::atomic::AtomicUsize,
-    release: tokio::sync::Semaphore,
+    tx: tokio::sync::mpsc::UnboundedSender<StartRelease>,
+    rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<StartRelease>>,
 }
 
 #[cfg(test)]
 impl StartHold {
     pub(crate) fn new() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             waiting: std::sync::atomic::AtomicUsize::new(0),
-            release: tokio::sync::Semaphore::new(0),
+            tx,
+            rx: tokio::sync::Mutex::new(rx),
         }
     }
 
-    /// Hold a driver here until it is let go.
-    pub(crate) async fn hold(&self) {
+    /// Hold a driver here until it is let go, returning how it should proceed.
+    pub(crate) async fn hold(&self) -> StartRelease {
         use std::sync::atomic::Ordering;
         self.waiting.fetch_add(1, Ordering::SeqCst);
-        if let Ok(permit) = self.release.acquire().await {
-            permit.forget();
-        }
+        let release = self.rx.lock().await.recv().await.unwrap_or(StartRelease::Normal);
         self.waiting.fetch_sub(1, Ordering::SeqCst);
+        release
     }
 
     /// How many drivers are held here.
@@ -57,9 +90,15 @@ impl StartHold {
         self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Let one held driver go on.
+    /// Let one held driver go on normally.
     pub(crate) fn release(&self) {
-        self.release.add_permits(1);
+        let _ = self.tx.send(StartRelease::Normal);
+    }
+
+    /// Let one held driver go on once `Event::Closed` is in `conn.events`,
+    /// taking that event ahead of any queued command.
+    pub(crate) fn release_after_closed(&self) {
+        let _ = self.tx.send(StartRelease::EventBeforeCmd);
     }
 }
 

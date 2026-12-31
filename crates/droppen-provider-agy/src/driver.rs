@@ -167,9 +167,10 @@ impl Driver {
         let mut shutdown_reply: Option<oneshot::Sender<bool>> = None;
         let mut host_dropped = false;
         #[cfg(test)]
-        if let Some(runs) = self.runs.upgrade() {
-            runs.at_driver_start().await;
-        }
+        let mut defer_cmds = match self.runs.upgrade() {
+            Some(runs) => runs.at_driver_start().await.prepare_start(&self.runtime.conn.events).await,
+            None => false,
+        };
 
         loop {
             if let Some(reason) = self.fatal.take() {
@@ -185,8 +186,13 @@ impl Driver {
             let quiet_due = self.quiet_due();
             let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();
 
+            #[cfg(test)]
+            let allow_cmds = !defer_cmds;
+            #[cfg(not(test))]
+            let allow_cmds = true;
+
             tokio::select! {
-                cmd = self.cmds.recv() => {
+                cmd = self.cmds.recv(), if allow_cmds => {
                     match cmd {
                         Some(Cmd::Shutdown { only_if_idle, reply }) => {
                             if only_if_idle && !self.is_idle_for_retirement() {
@@ -210,6 +216,10 @@ impl Driver {
                     }
                 }
                 event = self.runtime.conn.events.recv() => {
+                    #[cfg(test)]
+                    {
+                        defer_cmds = false;
+                    }
                     match event {
                         Some(Event::Update(note)) => {
                             self.turn.said.note(&note.update);

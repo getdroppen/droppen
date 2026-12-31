@@ -291,6 +291,11 @@ impl Handle {
     }
 
     #[cfg(test)]
+    pub(crate) fn state_weak(&self) -> std::sync::Weak<Mutex<State>> {
+        Arc::downgrade(&self.state)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Cmd::Shutdown { only_if_idle: false, reply }).is_ok() {

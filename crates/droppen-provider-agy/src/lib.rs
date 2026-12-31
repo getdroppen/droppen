@@ -251,10 +251,11 @@ impl AgyRuns {
     }
 
     #[cfg(test)]
-    pub(crate) async fn at_driver_start(&self) {
+    pub(crate) async fn at_driver_start(&self) -> testing::StartRelease {
         let hold = self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(hold) = hold {
-            hold.hold().await;
+        match hold {
+            Some(hold) => hold.hold().await,
+            None => testing::StartRelease::Normal,
         }
     }
 
