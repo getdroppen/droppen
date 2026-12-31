@@ -1092,6 +1092,27 @@ async fn checkpoint_bad_page_hash_fails_without_unauthorized() {
 }
 
 #[tokio::test]
+async fn checkpoint_bad_page_fails_before_later_pages_arrive() {
+    let signer = signing_key(26);
+    let key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Status, "");
+    let mut writer = TestWriter::new(signer, want.stream);
+    let _ = writer.append_status(1, "box");
+    let (h0, h1) = (page_hash(b"named"), page_hash(b"never"));
+    let (_tx, gate) = oneshot::channel();
+    let (pages, server) = spawn_page_server(HashMap::from([
+        (h0, PageReply::Bytes(b"other".to_vec())),
+        (h1, PageReply::delayed(&Arc::new(Notify::new()), gate)),
+    ]))
+    .await;
+
+    let rig = Rig::start(want, key, TaskOpts::with_pages(pages)).await;
+    rig.send_checkpoint(1, &writer.manifest(1_000, vec![h0, h1]));
+    rig.finish_expect_failed("a page that is not the one the manifest names", false).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn checkpoint_undecodable_page_fails_after_hash_check() {
     let garbage = b"not-a-sealed-page".to_vec();
     let hash = page_hash(&garbage);
@@ -1195,6 +1216,57 @@ async fn synced_session_over_cap_marks_too_large_without_publishing() {
     rig.send_synced(true);
     // Gateway must receive only copy_error(too_large), never a snapshot before it.
     rig.finish_expect_too_large().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn synced_publishes_under_want_epoch() {
+    let key = signing_key(24).verifying_key().to_bytes();
+    let want = Want {
+        epoch: 3,
+        ..want_for(Kind::Status, "")
+    };
+    let mut rig = Rig::start(want, key, TaskOpts::fresh()).await;
+    rig.send_synced(true);
+    assert!(matches!(rig.recv_update().await, ObservedUpdate::State { .. }));
+    assert_eq!(rig.recv_gateway().await["epoch"], 3);
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn renewed_host_key_task_hides_batches_missing_and_too_large_from_gateway() {
+    // Batch / Synced snapshot under a superseded host key.
+    let (mut rig, mut writer) = Rig::fresh_with_writer(22, Kind::Status, "").await;
+    rig.live.set_signers(&[(HOST.to_string(), [9; 32])]);
+    let rec = writer.append_status(1, "box");
+    rig.send_batch(vec![rec], &writer.head(1_000));
+    rig.send_synced(true);
+    assert!(matches!(rig.recv_update().await, ObservedUpdate::State { .. }));
+    yield_loop().await;
+    assert_eq!(rig.drain_gateway(), Vec::<Value>::new());
+    assert_eq!(rig.live.held(), 0);
+    rig.stop_and_verify_clean().await;
+
+    // Missing report under a superseded host key.
+    let (mut rig, _) = Rig::fresh_with_writer(22, Kind::Status, "").await;
+    rig.live.set_signers(&[(HOST.to_string(), [9; 32])]);
+    rig.send_synced(false);
+    assert_eq!(rig.recv_update().await, rig.missing_update());
+    assert_eq!(rig.drain_gateway(), Vec::<Value>::new());
+    rig.stop_and_verify_clean().await;
+
+    // TooLarge report under a superseded host key.
+    let signer = signing_key(22);
+    let key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Session, "s-renewed");
+    let mut writer = TestWriter::new(signer, want.stream);
+    let _ = writer.append_feed(0, json!([]));
+    let huge = feed_state(json!([{"text": "z".repeat(MAX_SESSION_BYTES)}])).to_string();
+    let mut rig = Rig::start(want.clone(), key, TaskOpts::resume(writer.head(1_000), huge, key, Vec::new())).await;
+    rig.live.set_signers(&[(HOST.to_string(), [9; 32])]);
+    rig.send_synced(true);
+    assert_eq!(rig.recv_update().await, ObservedUpdate::TooLarge(key, want.stream));
+    assert_eq!(rig.drain_gateway(), Vec::<Value>::new());
+    assert_eq!(rig.finish_and_verify_unsub().await, vec![]);
 }
 
 // --- empty heartbeats ---
@@ -1365,6 +1437,79 @@ async fn session_batches_deliver_immediately_and_throttle_state_until_timer() {
         rig.state_update(3, 3_000, feed_state(json!([{"text": "old"}, {"text": "m1"}, {"text": "m2"}])))
     );
     rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn immediate_session_emit_starts_new_write_window() {
+    let (mut rig, mut writer) = Rig::fresh_with_writer(21, Kind::Session, "s-window").await;
+    let _ = rig.sync_initial_feed(&mut writer, "0", 1_000).await;
+    for (i, wait, sent) in [(1, 1, false), (2, 10, true), (3, 1, false), (4, 20, true), (5, 1, false)] {
+        // Batches 1 and 3 flush via the timer; 2 and 4 arrive past SESSION_WRITE_EVERY
+        // and emit immediately, each opening a new throttle window for the next batch.
+        tokio::time::advance(Duration::from_secs(wait)).await;
+        yield_loop().await;
+        let _ = rig.drain_updates();
+        if sent {
+            tokio::time::advance(SESSION_WRITE_EVERY).await;
+        }
+        rig.send_feed(&mut writer, i, json!([{"text": "x"}]), 1_000 + i as u64);
+        let _ = rig.recv_gateway().await;
+        assert_eq!(rig.drain_updates().len(), usize::from(sent), "batch {i}");
+    }
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn timer_flush_starts_new_write_window() {
+    let (mut rig, mut writer) = Rig::fresh_with_writer(21, Kind::Session, "s-window2").await;
+    let _ = rig.sync_initial_feed(&mut writer, "0", 1_000).await;
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rig.send_feed(&mut writer, 1, json!([{"text": "1"}]), 2_000);
+    let _ = rig.recv_gateway().await;
+
+    tokio::time::advance(SESSION_WRITE_EVERY - Duration::from_secs(1)).await;
+    assert!(matches!(rig.recv_update().await, ObservedUpdate::State { .. }));
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rig.send_feed(&mut writer, 2, json!([{"text": "2"}]), 3_000);
+    let _ = rig.recv_gateway().await;
+    assert_eq!(rig.drain_updates(), vec![]);
+    rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn published_without_synced_delivers_next_batch_instead_of_republishing() {
+    for by_heartbeat in [false, true] {
+        let (mut rig, mut writer) = Rig::fresh_with_writer(23, Kind::Status, "").await;
+        if by_heartbeat {
+            rig.send_head(&writer.head(500));
+        }
+        rig.send_synced(false);
+        let _ = (rig.recv_update().await, rig.recv_gateway().await);
+
+        if by_heartbeat {
+            rig.send_head(&writer.head(900));
+            assert_eq!(rig.recv_update().await, rig.fresh_update(0, 900));
+        } else {
+            let rec = writer.append_status(1, "a");
+            rig.send_batch(vec![rec], &writer.head(1_000));
+            assert_eq!(
+                rig.recv_update().await,
+                rig.state_update(1, 1_000, json!({"asOf": 1, "displayName": "a"}))
+            );
+        }
+        assert_eq!(rig.recv_gateway().await["reset"], true);
+
+        let rec = writer.append_status(2, "b");
+        rig.send_batch(vec![rec], &writer.head(2_000));
+        assert_eq!(
+            rig.recv_update().await,
+            rig.state_update(if by_heartbeat { 1 } else { 2 }, 2_000, json!({"asOf": 2, "displayName": "b"}))
+        );
+        assert!(rig.recv_gateway().await["reset"].is_null(), "by_heartbeat={by_heartbeat}");
+        rig.stop_and_verify_clean().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1540,6 +1685,23 @@ async fn emit_too_large_on_deferred_timer_flush() {
     run_emit_too_large_case("s-emit-timer", true).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn non_session_status_over_session_cap_is_still_emitted() {
+    let signer = signing_key(25);
+    let key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Status, "");
+    let mut writer = TestWriter::new(signer, want.stream);
+    let _ = writer.append_status(1, "box");
+    let huge = json!({"x": "z".repeat(MAX_SESSION_BYTES)}).to_string();
+    assert!(huge.len() > MAX_SESSION_BYTES);
+
+    let mut rig = Rig::start(want, key, TaskOpts::resume(writer.head(1_000), huge, key, Vec::new())).await;
+    rig.send_synced(true);
+    assert!(matches!(rig.recv_update().await, ObservedUpdate::State { .. }));
+    assert_eq!(rig.recv_gateway().await["t"], "copy");
+    rig.stop_and_verify_clean().await;
+}
+
 // --- epilogue dirty flush ---
 
 async fn start_dirty_session(name: &str) -> Rig {
@@ -1573,4 +1735,24 @@ async fn epilogue_skips_dirty_flush_on_stop_cancel() {
     let rig = start_dirty_session("s-stop").await;
     // stop_and_verify_clean cancels stop, awaits task, asserts 0 extra updates, StreamUnsub, and channel release.
     rig.stop_and_verify_clean().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn epilogue_currently_flushes_dirty_state_after_failure() {
+    // Pins current behaviour: exiting the loop on a frame error leaves `dirty`
+    // set and `stop` uncancelled, so the epilogue still emits the pending state
+    // after `Failed`.
+    let mut rig = start_dirty_session("s-dirty-refused").await;
+    rig.hub.send_refused(rig.ch, "limit");
+    rig.join(5).await;
+
+    assert_eq!(
+        rig.drain_updates(),
+        vec![
+            failed_update(rig.machine_key, rig.want.stream, "refused: limit", false),
+            rig.state_update(2, 2_000, feed_state(json!([{"text": "zero"}, {"text": "unsent"}]))),
+        ]
+    );
+    assert_eq!(rig.hub.collect_unsubs().await, vec![rig.ch]);
+    rig.hub.assert_channel_released(&rig.link, rig.ch).await;
 }

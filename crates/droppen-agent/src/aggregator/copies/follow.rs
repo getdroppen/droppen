@@ -102,11 +102,13 @@ struct StreamFollower {
     slot: Slot,
     /// Whether the slot is the one the gateway shows (once caught up).
     published: bool,
-    // A session's copy is serialised and sent at most every
-    // SESSION_WRITE_EVERY (the end of the catch-up at once): `dirty` holds
-    // what is folded and not sent yet. The gateway is never held back.
+    /// When the last copy was emitted to the copies task; caps session writes
+    /// to at most every [`SESSION_WRITE_EVERY`].
     last_emit: Option<tokio::time::Instant>,
+    /// Whether folded session changes are waiting for the next emit window.
+    /// The gateway is never held back.
     dirty: bool,
+    /// When the last [`Update::Fresh`] heartbeat was sent to the copies task.
     last_fresh: Option<tokio::time::Instant>,
 }
 
@@ -203,25 +205,24 @@ impl StreamFollower {
         self.last_emit.map_or_else(tokio::time::Instant::now, |at| at + SESSION_WRITE_EVERY)
     }
 
-    /// Clear `dirty` and emit the deferred session copy once its throttle window ends.
+    /// Flush any deferred session changes to the copies task.
     fn flush_dirty(&mut self) -> ControlFlow<()> {
         self.dirty = false;
         self.last_emit = Some(tokio::time::Instant::now());
         self.emit()
     }
 
-    /// Feed one frame to the follower, reporting refusals or broken stream
-    /// errors and returning `None` when the loop must stop.
-    fn on_frame(&mut self, frame: Frame) -> Option<Step> {
+    /// Decode one incoming frame, reporting refusals or broken-stream errors.
+    fn on_frame(&mut self, frame: Frame) -> ControlFlow<(), Step> {
         match self.follower.on_frame(frame) {
-            Ok(step) => Some(step),
+            Ok(step) => ControlFlow::Continue(step),
             Err(FollowError::Refused(code)) => {
                 self.failed(format!("refused: {code}"), false);
-                None
+                ControlFlow::Break(())
             }
             Err(FollowError::Broken(why)) => {
                 self.failed(why, false);
-                None
+                ControlFlow::Break(())
             }
         }
     }
@@ -259,29 +260,37 @@ impl StreamFollower {
         }
     }
 
-    /// Fetch and apply a checkpoint manifest, returning the released step or
-    /// `None` on cancellation, size overflow, or failure.
-    async fn fetch_checkpoint(&mut self, manifest: &Manifest, stop: &CancellationToken) -> Option<Step> {
+    /// Fetch a checkpoint manifest's pages and apply it to the follower.
+    async fn fetch_checkpoint(&mut self, manifest: &Manifest, stop: &CancellationToken) -> ControlFlow<(), Step> {
         let data = match self.fetch_pages(manifest, stop).await {
             Ok(data) => data,
-            Err(FetchError::Stopped) => return None,
+            Err(FetchError::Stopped) => return ControlFlow::Break(()),
             Err(FetchError::TooLarge) => {
                 self.too_large();
-                return None;
+                return ControlFlow::Break(());
             }
             Err(FetchError::Failed(error)) => {
                 let unauthorized = error.contains(" 401");
                 self.failed(error, unauthorized);
-                return None;
+                return ControlFlow::Break(());
             }
         };
         match self.follower.checkpoint(manifest, &data) {
-            Ok(step) => Some(step),
+            Ok(step) => ControlFlow::Continue(step),
             Err(error) => {
                 self.failed(error.to_string(), false);
-                None
+                ControlFlow::Break(())
             }
         }
+    }
+
+    /// Process one incoming frame, fetching checkpoint pages if needed.
+    async fn step(&mut self, frame: Frame, stop: &CancellationToken) -> ControlFlow<()> {
+        let step = match self.on_frame(frame)? {
+            Step::Checkpoint(manifest) => self.fetch_checkpoint(&manifest, stop).await?,
+            other => other,
+        };
+        self.handle_step(step)
     }
 
     /// Dispatch one resolved [`Step`] to the slot, gateway, and copies task.
@@ -298,19 +307,13 @@ impl StreamFollower {
                 self.handle_heartbeat();
                 ControlFlow::Continue(())
             }
-            Step::Released { reset, bodies } => self.handle_batch(reset, bodies),
+            Step::Released { reset, bodies } => self.handle_batch(reset, &bodies),
         }
     }
 
-    /// Finish catch-up: clear `dirty`, emit the copy (breaking without
-    /// publishing if a session copy exceeds [`MAX_SESSION_BYTES`]), update the
-    /// slot's position, and publish it for the local gateway.
+    /// Finish catch-up and publish the slot to the local gateway.
     fn handle_synced(&mut self) -> ControlFlow<()> {
-        self.dirty = false;
-        self.last_emit = Some(tokio::time::Instant::now());
-        if self.emit().is_break() {
-            return ControlFlow::Break(());
-        }
+        self.flush_dirty()?;
         // Caught up: this is what the page sees from now on.
         // Drop the slot lock before `live.publish`, which acquires it itself.
         self.stand(&mut self.slot.lock().expect("slot"));
@@ -353,9 +356,7 @@ impl StreamFollower {
         }
     }
 
-    /// Fold `bodies` (after resetting when `reset`) under the slot's lock; on
-    /// success advance the cursor and deliver when published and synced, and on
-    /// [`FoldError::Bad`] retract a published slot before unlocking.
+    /// Fold a released batch into the slot under its lock.
     fn fold_into_slot(&self, reset: bool, bodies: &[(u16, Vec<u8>)]) -> Result<(), FoldError> {
         // Released on return before `live.publish`, `too_large`, `failed`, or `emit`.
         let mut held = self.slot.lock().expect("slot");
@@ -378,11 +379,9 @@ impl StreamFollower {
         folded
     }
 
-    /// Apply a released batch (or empty reset) to the slot, then publish or
-    /// report errors once unlocked, and emit or throttle the copies-task update
-    /// when synced.
-    fn handle_batch(&mut self, reset: bool, bodies: Vec<(u16, Vec<u8>)>) -> ControlFlow<()> {
-        match self.fold_into_slot(reset, &bodies) {
+    /// Fold a released batch or reset and update the gateway and copies task.
+    fn handle_batch(&mut self, reset: bool, bodies: &[(u16, Vec<u8>)]) -> ControlFlow<()> {
+        match self.fold_into_slot(reset, bodies) {
             // Missing at first and created since (no `Synced` on the
             // way): caught up, it is shown from now on.
             Ok(()) if !self.published && self.follower.synced() => {
@@ -394,7 +393,7 @@ impl StreamFollower {
                 return ControlFlow::Break(());
             }
             Err(FoldError::Bad(error)) => {
-                // (Retracted above, under the slot's lock; the next read publishes again.)
+                // (Retracted in `fold_into_slot`, under the slot's lock; the next read publishes again.)
                 self.failed(error, false);
                 return ControlFlow::Break(());
             }
@@ -447,17 +446,7 @@ pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
             }
             () = stop.cancelled() => break,
         };
-        let Some(step) = stream.on_frame(frame) else {
-            break;
-        };
-        let step = match step {
-            Step::Checkpoint(manifest) => match stream.fetch_checkpoint(&manifest, &stop).await {
-                Some(step) => step,
-                None => break,
-            },
-            other => other,
-        };
-        if stream.handle_step(step).is_break() {
+        if stream.step(frame, &stop).await.is_break() {
             break;
         }
     }
