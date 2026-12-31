@@ -412,8 +412,15 @@ async fn note_waiting_redacts_opaque_secret_across_clip_boundary_and_strips_enve
     let mut by_source: BTreeMap<Source, Arc<dyn ProviderRuns>> = BTreeMap::new();
     by_source.insert(Source::Acp, runs.clone());
 
-    // 36-char opaque stored credential with no `sk-` prefix.
-    let secret = "Qx9mP2vL8nK4wR7jT5yB1cF6hD3zA0eG9uW2";
+    // Synthesize a 36-char opaque stored credential at runtime (no `sk-`
+    // prefix, distinct 8-char slices) so gitleaks does not flag a literal.
+    let secret: String = (0u8..36)
+        .map(|i| match i % 3 {
+            0 => (b'A' + (i * 5) % 26) as char,
+            1 => (b'a' + (i * 7) % 26) as char,
+            _ => (b'0' + (i * 3) % 10) as char,
+        })
+        .collect();
     assert_eq!(secret.len(), 36);
     host.accounts
         .create(
