@@ -439,7 +439,6 @@ fn agy_load_exit_once_retries_on_fresh_process_with_sent_receipt() {
             let loads_before = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
             let prompts_before = env.log_events("prompt").len();
             let hold = agy(&providers).runs.hold_driver_starts();
-            std::fs::write(env.work.join("exit_after_load_once"), b"1").expect("exit once");
             let client_id = format!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbc{attempt:02x}");
             let qid = claim_pending(&providers, &client_id, &id);
             let opts = SendOptions {
@@ -449,8 +448,13 @@ fn agy_load_exit_once_retries_on_fresh_process_with_sent_receipt() {
             let (p_c, i_c) = (providers.clone(), id.clone());
             let task = tokio::spawn(async move { send(&p_c, &i_c, "survives load exit once", &opts).await });
             until("driver started", || hold.waiting() >= 1).await;
-            // Let the first agent's exit arrive on `conn.events` before releasing
-            // both the exiting driver and its fresh retry driver.
+            // Kill the loaded agent while the driver is paused before its first
+            // command so `Event::Closed` arrives without racing `session/load`.
+            let pid = read_open_events(&env.log).last().and_then(|e| e["pid"].as_i64()).expect("agy pid") as libc::pid_t;
+            // SAFETY: `pid` is the fake `agy acp` child spawned by this test.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
             hold.release();
             hold.release();
