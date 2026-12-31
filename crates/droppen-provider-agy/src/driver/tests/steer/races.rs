@@ -1,5 +1,5 @@
-//! A steer that meets the end of the turn, a stop, or the end of agy, over and
-//! over, a few milliseconds apart either way. Whichever comes first, the
+//! A steer that meets the end of the turn, a stop, the end of agy, or the word
+//! to go on after an error, over and over, a few milliseconds apart either way. Whichever comes first, the
 //! message is read at most once and is accounted for.
 
 use futures_util::future::join_all;
@@ -107,4 +107,39 @@ async fn a_steer_that_meets_the_end_of_agy_is_accounted_for() {
         }
     })
     .await;
+}
+
+/// Steered as agy is told to go on after an error: either gets it going, and
+/// it reads the message once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_that_meets_the_word_to_go_on_is_read_once() {
+    let bench = Bench::new();
+    let told = std::sync::atomic::AtomicU64::new(0);
+    each(|at| {
+        let (bench, told) = (&bench, &told);
+        async move {
+            let live = bench.start("wait:go fail").await;
+            let first = live.steered("left unread").await;
+            live.mark("go");
+            wait_for("agy says why it stopped", || live.said().contains('\u{26a0}')).await;
+            // Told a second after that, give or take how late it was seen.
+            tokio::time::sleep(Duration::from_millis(940 + 2 * at)).await;
+            let options = SendOptions::default();
+            let client = droppen_provider::common::new_uuid();
+            let qid = claim_receipt(&bench.providers, &client, Some(&live.id));
+            let options = SendOptions { message_id: Some(qid.clone()), ..options };
+            bench.providers.send_to_session(Source::Agy, &live.id, None, "by the word", &options).await.expect("sent");
+            live.steer(&qid).await;
+            wait_for("both read", || live.reads("by the word") == 1).await;
+            live.until_at_rest().await;
+            live.assert_delivered_once(&first, "left unread");
+            live.assert_delivered_once(&qid, "by the word");
+            assert_eq!(live.alerts(), live.rows_of("turn_end").len());
+            assert_eq!(live.rows_of("error"), Vec::<String>::new());
+            told.fetch_add(u64::try_from(live.rows_of("notice").len()).expect("few"), std::sync::atomic::Ordering::Relaxed);
+            live.close().await;
+        }
+    })
+    .await;
+    println!("told {} of {TRIES} times", told.into_inner());
 }

@@ -187,6 +187,11 @@ impl OpenCommands {
         self.calls.clear();
     }
 
+    /// Whether no call is open, reported or not.
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
     /// How many calls are reported, those [`OpenCommands::tasks`] leaves out too.
     pub fn count(&self) -> usize {
         self.calls.iter().filter(|open| open.shown).count()

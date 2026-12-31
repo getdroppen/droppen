@@ -23,11 +23,6 @@ use tokio::sync::oneshot;
 
 use super::{Driver, Message};
 
-/// Whether anything is steered at all. Off outside this crate's tests: a turn
-/// that ends in an error while a steered message is open is not ended by agy,
-/// and nothing here ends it yet.
-const STEERING: bool = cfg!(test);
-
 /// The first agy known to take a prompt into the turn it is running. Its
 /// capabilities do not say, so its version does.
 const FIRST_VERSION: Version = Version::new(1, 6, 7);
@@ -60,13 +55,6 @@ struct Sent {
     reply: Reply,
 }
 
-impl Steers {
-    /// When agy is to have given a sign of the message it was sent.
-    pub(super) fn due(&self) -> Option<Instant> {
-        self.sent.as_ref().map(|sent| sent.due)
-    }
-}
-
 /// Whether an agy that calls itself `version` takes a prompt into its turn.
 pub(super) fn takes_prompts_mid_turn(version: Option<&str>) -> bool {
     version.and_then(|said| Version::parse(said).ok()).is_some_and(|said| said >= FIRST_VERSION)
@@ -95,14 +83,19 @@ impl Driver {
             let Some((qid, reply)) = self.steers.asked.pop_front() else {
                 return;
             };
-            match self.steer(&qid).await {
-                Ok((prompt, place)) => {
-                    let due = Instant::now() + SIGN_DUE;
-                    self.steers.sent = Some(Sent { prompt, place, due, reply });
-                }
-                Err(outcome) => {
-                    let _ = reply.send(outcome);
-                }
+            self.send_steer(&qid, reply).await;
+        }
+    }
+
+    /// Send agy the queued message `qid`, or tell `reply` why it waits still.
+    pub(super) async fn send_steer(&mut self, qid: &str, reply: Reply) {
+        match self.steer(qid).await {
+            Ok((prompt, place)) => {
+                let due = Instant::now() + SIGN_DUE;
+                self.steers.sent = Some(Sent { prompt, place, due, reply });
+            }
+            Err(outcome) => {
+                let _ = reply.send(outcome);
             }
         }
     }
@@ -131,7 +124,7 @@ impl Driver {
         }
         match self.runtime.conn.prompt(&self.agent_session_id, content).await {
             Ok(prompt) => {
-                self.turn.open.push(prompt.clone());
+                self.turn.prompted(prompt.clone());
                 self.host.poke_feed(Source::Agy, &self.session_id);
                 Ok((prompt, place))
             }
@@ -147,7 +140,7 @@ impl Driver {
 
     /// End an agy that takes no more input: it can be told nothing, a stop
     /// included. Its end is the turn's (`handle_closed`).
-    async fn end_if_deaf(&mut self) {
+    pub(super) async fn end_if_deaf(&mut self) {
         if !self.runtime.conn.takes_input().await {
             self.runtime.process.kill().await;
         }
@@ -159,7 +152,7 @@ impl Driver {
     /// does every message while agy would refuse it.
     async fn fits_the_turn(&self, message: &Message) -> Result<(), QueueOutcome> {
         let refused = |reason: &str| Err(QueueOutcome::Refused { reason: reason.to_owned() });
-        let able = STEERING && !self.steers.off && takes_prompts_mid_turn(self.runtime.conn.agent_version());
+        let able = !self.steers.off && takes_prompts_mid_turn(self.runtime.conn.agent_version());
         if !able || self.turn.open.is_empty() {
             return refused("Antigravity takes the next message when the turn in flight ends");
         }
@@ -234,8 +227,27 @@ impl Driver {
         let _ = sent.reply.send(QueueOutcome::Done);
     }
 
+    /// Whether agy was sent a message and has given no sign of it.
+    pub(super) fn is_awaiting_steer(&self) -> bool {
+        self.steers.sent.is_some()
+    }
+
+    /// When to look after a turn agy has gone quiet in ([`Self::on_quiet`]).
+    pub(super) fn quiet_due(&mut self) -> Option<Instant> {
+        let sign = self.steers.sent.as_ref().map(|sent| sent.due);
+        sign.or_else(|| self.stall_due())
+    }
+
+    pub(super) async fn on_quiet(&mut self) {
+        if self.is_awaiting_steer() {
+            self.steer_overdue().await;
+        } else {
+            self.stalled().await;
+        }
+    }
+
     /// The time for a sign of the message agy was sent is up.
-    pub(super) async fn steer_overdue(&mut self) {
+    async fn steer_overdue(&mut self) {
         // The sign may be among what agy said and nobody has read yet.
         if let Some(sent) = self.steers.sent.as_mut().filter(|_| !self.runtime.conn.events.is_empty()) {
             sent.due = Instant::now() + Duration::from_millis(100);
@@ -254,9 +266,17 @@ impl Driver {
         };
         self.turn.open.remove(at);
         if self.turn.open.is_empty() {
+            let result = match self.turn.stall.failure() {
+                Some(why) => {
+                    self.turn.clear_interrupt();
+                    Err(why.to_owned())
+                }
+                None => result,
+            };
             self.handle_turn_end(result).await;
             return;
         }
+        self.turn.stall.answered(result.is_ok());
         match result {
             // The prompts still open are answered the same.
             Ok(answer) if answer.stop_reason.as_str() == "cancelled" => {}

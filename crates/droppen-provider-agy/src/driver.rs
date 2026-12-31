@@ -13,6 +13,7 @@ mod idle;
 mod mcp;
 mod rotation;
 mod soft_limit;
+mod stall;
 mod steer;
 mod turn;
 
@@ -181,7 +182,7 @@ impl Driver {
             }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
-            let steer_due = self.steers.due();
+            let quiet_due = self.quiet_due();
             let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();
 
             tokio::select! {
@@ -212,6 +213,7 @@ impl Driver {
                     match event {
                         Some(Event::Update(note)) => {
                             self.turn.said.note(&note.update);
+                            self.turn.stall.note(&note.update);
                             let records = self.translator.update(&note.update);
                             let wrote = !records.is_empty();
                             if wrote {
@@ -253,11 +255,11 @@ impl Driver {
                     break;
                 }
                 _ = async {
-                    if let Some(due) = steer_due {
+                    if let Some(due) = quiet_due {
                         tokio::time::sleep_until(due.into()).await;
                     }
-                }, if steer_due.is_some() => {
-                    self.steer_overdue().await;
+                }, if quiet_due.is_some() => {
+                    self.on_quiet().await;
                 }
                 _ = hold_tick.tick(), if self.rotation.hold.is_some() => {
                     self.try_release_hold().await;

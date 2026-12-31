@@ -14,10 +14,12 @@ A prompt says what its turn does, as words the agent runs in order:
   idle:NAME   the same, but waiting on a background command: what is sent
               meanwhile is read at once
   cmd:ID      starts the command ID, done:ID ends it
+  timer:ID    the same for a timer
   ask:ID      asks for permission to run the command ID, and waits for the answer
   fail        fails as agy does: says why in a line of its own, and stops
+  warn        says such a line, and goes on
   banner      fails that way, out of quota, on a login the file `limited`
-              beside this one names; elsewhere says "went through"
+              beside this one names, any with `*`; elsewhere says "went through"
   exit        exits
 
 Files in the session's directory change it for a while:
@@ -25,6 +27,8 @@ Files in the session's directory change it for a while:
   version         the version it says it is, when not 1.6.7
   queues_prompts  runs a prompt sent mid-turn after the turn, as an old agy does
   refuse_next     refuses the next prompt sent mid-turn (removed once it has)
+  ignore_prompts  does nothing about any prompt
+  ended           ends what a turn that failed left running
   slow_answer     ends the prompt before a new one this many ms after it
   deaf_after      closes its input after this many prompts, and goes on
   full_after      reads nothing after this many prompts, with its input full to
@@ -92,7 +96,7 @@ class Session:
         self.turns = 0
         self.commands = []
         self.asking = None
-        self.allowed = {}
+        self.told_usage = True  # nothing said since the last usage update
         self.values = {"model": "model-a", "thought_level": "low"}
         self.mode = "auto"
 
@@ -119,10 +123,14 @@ class Session:
         put({"method": "session/update", "params": {"sessionId": self.sid, "update": body}})
 
     def say(self, text):
+        self.told_usage = False
         self.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 
     def usage(self):
-        self.update({"sessionUpdate": "usage_update", "used": 100, "size": 1000})
+        """Read out the context's usage, as agy does once a reply is done."""
+        if not self.told_usage:
+            self.update({"sessionUpdate": "usage_update", "used": 100, "size": 1000})
+        self.told_usage = True
 
     def answer(self, req_id, stop):
         log("answer", id=req_id, stop=stop)
@@ -138,6 +146,9 @@ class Session:
     def prompt(self, req_id, text):
         with cond:
             log("prompt", id=req_id, text=text, turbo="--dangerously-skip-permissions" in ARGS)
+            if marked("ignore_prompts"):
+                self.open.append(req_id)
+                return
             if "INVALID" in text:
                 put({"id": req_id, "error": {"code": -32602, "message": "Invalid prompt: prompt[0]"}})
                 return
@@ -196,10 +207,13 @@ class Session:
                 return False
             text = self.unread.pop(0)
             log("read", text=text)
-        return self.steps(turn, text)
+        went_on = self.steps(turn, text)
+        with cond:
+            if not self.over(turn):
+                self.usage()
+        return went_on
 
     def run(self, turn):
-        self.usage()
         while True:
             if not self.read(turn):
                 with cond:
@@ -225,11 +239,25 @@ class Session:
                 return
             self.usage()
             self.say("\n\u26a0 " + line + "\n")
+            self.told_usage = True
             if self.unread:
                 # The message still to be read keeps its prompt open.
                 self.turn = 0
+                if self.commands:
+                    threading.Thread(target=self.end_commands, daemon=True).start()
             else:
                 self.finish()
+
+    def end_commands(self):
+        while not marked("ended"):
+            time.sleep(0.005)
+        with cond:
+            for command in self.commands:
+                self.end_command(command)
+            self.commands = []
+
+    def end_command(self, name):
+        self.update({"sessionUpdate": "tool_call_update", "toolCallId": name, "status": "completed", "rawOutput": {"output": "done"}})
 
     def wait(self, turn, name, reads):
         while not marked(name):
@@ -244,7 +272,8 @@ class Session:
         return True
 
     def steps(self, turn, text):
-        self.say("(" + text.split()[0] + ")")
+        if not text.startswith("banner"):
+            self.say("(" + text.split()[0] + ")")
         for word in text.split():
             kind, _, name = word.partition(":")
             with cond:
@@ -255,20 +284,22 @@ class Session:
             elif kind in ("wait", "idle"):
                 if not self.wait(turn, name, kind == "idle"):
                     return False
-            elif kind in ("cmd", "ask"):
-                if not self.command(turn, name, kind == "ask"):
+            elif kind in ("cmd", "timer", "ask"):
+                if not self.command(turn, name, kind):
                     return False
             elif kind == "done":
                 with cond:
                     self.commands.remove(name)
-                    self.update({"sessionUpdate": "tool_call_update", "toolCallId": name, "status": "completed", "rawOutput": {"output": "done"}})
+                    self.end_command(name)
+            elif kind == "warn":
+                self.say("\n\u26a0 This is only a warning.\n")
             elif kind == "fail":
                 self.fail(turn, "The response was blocked by content safety filters.")
                 return False
             elif kind == "banner":
                 with open(os.path.join(HERE, "limited"), encoding="utf-8") as fh:
                     limited = fh.read().split()
-                if any(login in LOGIN for login in limited):
+                if any(login == "*" or login in LOGIN for login in limited):
                     self.fail(turn, "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 115h46m36s.")
                     return False
                 self.say("went through")
@@ -278,12 +309,14 @@ class Session:
                 os._exit(9)
         return True
 
-    def command(self, turn, name, asks):
+    def command(self, turn, name, kind):
         call = {"toolCallId": name, "title": "sleep 90", "kind": "execute", "rawInput": {"CommandLine": "sleep 90", "WaitMsBeforeAsync": 100}}
+        if kind == "timer":
+            call = {"toolCallId": name, "title": "timer", "kind": "other", "rawInput": {"DurationSeconds": 90, "Prompt": "look again"}}
         with cond:
             self.update({"sessionUpdate": "tool_call", "status": "in_progress", **call})
             self.commands.append(name)
-            if not asks:
+            if kind != "ask":
                 return True
             self.update({"sessionUpdate": "tool_call_update", "toolCallId": name, "status": "pending"})
             self.asking = "ask-" + name
