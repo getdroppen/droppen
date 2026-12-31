@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use droppen_acp::protocol::{ContentBlock, ContentChunk, PromptResponse, SessionUpdate, StopReason, ToolCall, ToolCallStatus, ToolKind};
 use droppen_acp::runtime::build_prompt_blocks;
 use droppen_acp::transcript::Record;
+use droppen_acp::waiting::is_daemon;
 use droppen_sessions::Source;
 use tokio::sync::oneshot;
 
@@ -139,9 +140,12 @@ fn is_error(chunk: &ContentChunk) -> bool {
     matches!(&chunk.content, ContentBlock::Text { text } if text.starts_with(ERROR_LINE))
 }
 
-/// Whether a call is agy's timer, which its input tells by how long it runs.
+/// Whether a call is a timer of agy's that the turn waits on: its input says
+/// how long it runs, or when it goes off, and not that it is a daemon.
 fn is_timer(call: &ToolCall) -> bool {
-    call.kind == ToolKind::Other && call.raw_input.as_ref().is_some_and(|input| input.get("DurationSeconds").is_some())
+    let input = call.raw_input.as_ref();
+    let timed = input.is_some_and(|input| input.get("DurationSeconds").or(input.get("CronExpression")).is_some());
+    call.kind == ToolKind::Other && timed && !is_daemon(input)
 }
 
 fn is_terminal(status: ToolCallStatus) -> bool {
@@ -155,7 +159,7 @@ impl Driver {
         if self.turn.steered.is_empty() || self.turn.interrupted {
             return None;
         }
-        let commands = !self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.is_empty();
+        let commands = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.hold_turn();
         let waits = commands || self.is_awaiting_steer() || !self.pending_permissions.is_empty();
         self.turn.stall.due(waits, Instant::now())
     }

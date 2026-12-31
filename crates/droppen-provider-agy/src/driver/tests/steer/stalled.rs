@@ -169,7 +169,30 @@ async fn a_turn_that_waits_on_what_it_started_is_let_be() {
             live.close().await;
         }
     };
-    tokio::join!(of("cmd:build wait:go fail"), of("timer:nap wait:go fail"));
+    tokio::join!(
+        of("cmd:build wait:go fail"),
+        of("timer:nap wait:go fail"),
+        of("cron:watch wait:go fail"),
+        of("daemon:server cmd:build wait:go fail"),
+    );
+}
+
+/// A command that is meant to stay up holds no turn open, so it does not keep
+/// one standing still either. It runs on, and is shown as it was.
+#[tokio::test]
+async fn a_daemon_does_not_keep_a_turn_standing_still() {
+    let bench = Bench::new();
+    let (live, qid) = stopped_on(&bench, "daemon:server wait:go fail", "wait:shown say:steered").await;
+    wait_for("agy at work again", || live.said().contains("(wait:shown)")).await;
+    assert_eq!(live.told(), 1);
+    let tasks = live.resident().expect("resident").tasks;
+    assert_eq!(tasks.iter().map(|task| task.id.as_str()).collect::<Vec<_>>(), ["server"]);
+    live.mark("shown");
+    live.until_at_rest().await;
+    live.assert_delivered_once(&qid, "wait:shown say:steered");
+    assert_eq!(live.rows_of("tool_result"), Vec::<String>::new(), "nobody ended it");
+    assert_eq!((live.rows_of("turn_end").len(), live.alerts()), (1, 1));
+    live.close().await;
 }
 
 /// agy says nothing for as long as it waits, on a sub-agent say, and nothing

@@ -14,7 +14,8 @@ A prompt says what its turn does, as words the agent runs in order:
   idle:NAME   the same, but waiting on a background command: what is sent
               meanwhile is read at once
   cmd:ID      starts the command ID, done:ID ends it
-  timer:ID    the same for a timer
+  daemon:ID   the same for a command meant to stay up
+  timer:ID    the same for a timer, cron:ID for one that goes off by the clock
   ask:ID      asks for permission to run the command ID, and waits for the answer
   fail        fails as agy does: says why in a line of its own, and stops
   warn        says such a line, and goes on
@@ -288,7 +289,7 @@ class Session:
             elif kind in ("wait", "idle"):
                 if not self.wait(turn, name, kind == "idle"):
                     return False
-            elif kind in ("cmd", "timer", "ask"):
+            elif kind in ("cmd", "daemon", "timer", "cron", "ask"):
                 if not self.command(turn, name, kind):
                     return False
             elif kind == "done":
@@ -315,8 +316,11 @@ class Session:
 
     def command(self, turn, name, kind):
         call = {"toolCallId": name, "title": "sleep 90", "kind": "execute", "rawInput": {"CommandLine": "sleep 90", "WaitMsBeforeAsync": 100}}
-        if kind == "timer":
-            call = {"toolCallId": name, "title": "timer", "kind": "other", "rawInput": {"DurationSeconds": 90, "Prompt": "look again"}}
+        if kind == "daemon":
+            call["rawInput"]["IsDaemon"] = True
+        elif kind in ("timer", "cron"):
+            when = {"DurationSeconds": 90} if kind == "timer" else {"CronExpression": "*/5 * * * *", "IsDaemon": False}
+            call = {"toolCallId": name, "title": kind, "kind": "other", "rawInput": {**when, "Prompt": "look again"}}
         with cond:
             self.update({"sessionUpdate": "tool_call", "status": "in_progress", **call})
             self.commands.append(name)

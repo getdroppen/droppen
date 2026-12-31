@@ -73,6 +73,8 @@ struct OpenCommand {
     wait: Duration,
     /// Its wait ran out: it is reported.
     shown: bool,
+    /// It was started to stay up ([`is_daemon`]).
+    daemon: bool,
 }
 
 /// What a call runs, and who said it.
@@ -117,6 +119,7 @@ impl OpenCommands {
                         since: (call.status != Some(ToolCallStatus::Pending)).then_some(now),
                         wait: wait_of(call.raw_input.as_ref()).unwrap_or(DEFAULT_WAIT),
                         shown: false,
+                        daemon: is_daemon(call.raw_input.as_ref()),
                     });
                 }
                 false
@@ -150,6 +153,7 @@ impl OpenCommands {
                 if let Some(wait) = wait_of(update.raw_input.as_ref()) {
                     open.wait = wait;
                 }
+                open.daemon |= is_daemon(update.raw_input.as_ref());
                 let summary = match tool_summary(update.raw_input.as_ref()) {
                     Some(said) => Some(Summary::Input(said)),
                     None if matches!(open.summary, Some(Summary::Input(_))) => None,
@@ -187,9 +191,10 @@ impl OpenCommands {
         self.calls.clear();
     }
 
-    /// Whether no call is open, reported or not.
-    pub fn is_empty(&self) -> bool {
-        self.calls.is_empty()
+    /// Whether the turn cannot end yet for a call still open, reported or not:
+    /// it can with only daemons up.
+    pub fn hold_turn(&self) -> bool {
+        self.calls.iter().any(|open| !open.daemon)
     }
 
     /// How many calls are reported, those [`OpenCommands::tasks`] leaves out too.
@@ -236,6 +241,12 @@ fn is_terminal(status: ToolCallStatus) -> bool {
 /// line.
 fn is_mcp_call(input: Option<&Value>) -> bool {
     input.is_some_and(|input| input.get("ServerName").is_some_and(Value::is_string) && input.get("CommandLine").is_none())
+}
+
+/// Whether a call starts something meant to stay up, a development server say:
+/// Antigravity's `IsDaemon`. It ends a turn with one running.
+pub fn is_daemon(input: Option<&Value>) -> bool {
+    input.and_then(|input| input.get("IsDaemon")?.as_bool()).unwrap_or(false)
 }
 
 /// What a call runs, as the agent summed it up in its input.

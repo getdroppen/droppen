@@ -252,3 +252,25 @@ fn a_later_title_replaces_a_title_but_not_the_agents_summary() {
     assert!(!open.note(&retitled("cargo test --all"), start + DEFAULT_WAIT), "a title does not replace the agent's summary");
     assert_eq!(description(&open).as_deref(), Some("run the tests"));
 }
+
+/// A command started to stay up is reported like any other, and does not hold
+/// the turn open: whether its call or the call's first update says so.
+#[test]
+fn a_daemon_is_reported_and_holds_no_turn() {
+    let start = Instant::now();
+    let input = json!({"CommandLine": "serve", "IsDaemon": true, "WaitMsBeforeAsync": 500, "toolSummary": "the server"});
+    let mut open = OpenCommands::default();
+    assert!(!open.hold_turn(), "nothing is open");
+    open.note(&call("up", "execute", input.clone()), start);
+    open.note(&call("late", "execute", Value::Null), start);
+    assert!(open.hold_turn(), "nothing says the second is one");
+    open.note(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "late", "rawInput": input})), start);
+    assert!(!open.hold_turn());
+    assert!(open.show_due(start + DEFAULT_WAIT));
+    assert_eq!((open.count(), open.tasks().len()), (2, 2));
+
+    open.note(&call("build", "execute", json!({"CommandLine": "make", "IsDaemon": false})), start);
+    assert!(open.hold_turn(), "a command that says it is none holds it");
+    open.note(&ended("build", "completed"), start);
+    assert!(!open.hold_turn());
+}

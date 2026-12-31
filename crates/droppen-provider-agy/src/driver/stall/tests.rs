@@ -74,6 +74,13 @@ fn a_wait_is_no_part_of_the_quiet() {
     assert_eq!(stall.due(false, start), None, "the timer runs");
     stall.note(&call_is("nap", "completed"));
     assert_eq!(stall.due(false, later), Some(later + QUIET), "a call agy never ends is not waited for");
+
+    for (daemon, waits) in [(false, true), (true, false)] {
+        let mut stall = Stall::default();
+        stall.note(&call("watch", "other", json!({"CronExpression": "* * * * *", "IsDaemon": daemon, "Prompt": "look"})));
+        stall.note(&says(ERROR));
+        assert_eq!(stall.due(false, start).is_none(), waits, "daemon {daemon}");
+    }
 }
 
 /// After a prompt agy has [`GIVE_UP`] to answer the one before; a refusal
