@@ -2,6 +2,7 @@
 //! comes back under the id its prompt was sent with, once, and in its place
 //! among the agent's updates.
 
+use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -18,9 +19,11 @@ use crate::protocol::{ContentBlock, SessionUpdate, StopReason};
 /// An agent that answers by what the prompt says: `hold` says so and stays
 /// open; `more` ends the prompt held open, goes on, then ends itself;
 /// `refuse` is answered with an error of its own; `end` ends the prompt held
-/// open, twice, then itself.
+/// open, twice, then itself; `leave` ends the prompt held open, goes on, and
+/// exits; `pause` says so and reads nothing until the file `resume` is there.
+/// It outlives its input.
 const AGENT: &str = r#"#!/usr/bin/env python3
-import json, sys
+import json, os, sys, time
 
 held = None
 
@@ -51,7 +54,19 @@ for raw in sys.stdin:
         end(held)
         end(held)
         end(msg["id"])
+    elif text == "leave":
+        end(held)
+        say("went on")
+        sys.stdout.flush()
+        os._exit(0)
+    elif text == "pause":
+        say("paused")
+        sys.stdout.flush()
+        while not os.path.exists("resume"):
+            time.sleep(0.01)
+        say("resumed")
     sys.stdout.flush()
+time.sleep(600)
 "#;
 
 async fn launch(dir: &Path) -> StartedAcp {
@@ -73,9 +88,18 @@ async fn launch(dir: &Path) -> StartedAcp {
     .expect("launch the fake agent")
 }
 
-async fn prompt(agent: &StartedAcp, text: &str) -> PromptId {
+async fn try_prompt(agent: &StartedAcp, text: &str) -> Result<PromptId, String> {
     let content = vec![WireContentBlock::Text(TextContent::new(text.to_string()))];
-    agent.conn.prompt("s", content).await.expect("sent")
+    agent.conn.prompt("s", content).await.map_err(|error| error.to_string())
+}
+
+async fn prompt(agent: &StartedAcp, text: &str) -> PromptId {
+    try_prompt(agent, text).await.expect("sent")
+}
+
+/// The prompts the connection waits for the answers to.
+fn waiting(agent: &StartedAcp) -> HashSet<PromptId> {
+    agent.conn.pending.lock().unwrap_or_else(|e| e.into_inner()).prompts.clone()
 }
 
 /// What the next event says, as a test reads it.
@@ -83,6 +107,7 @@ async fn prompt(agent: &StartedAcp, text: &str) -> PromptId {
 enum Said {
     Text(String),
     Ended(PromptId, Result<StopReason, String>),
+    Closed,
 }
 
 async fn next(agent: &mut StartedAcp) -> Said {
@@ -98,7 +123,8 @@ async fn next(agent: &mut StartedAcp) -> Said {
             other => panic!("not a message chunk: {other:?}"),
         },
         Some(Event::Prompted { id, result }) => Said::Ended(id, result.map(|answer| answer.stop_reason)),
-        Some(Event::Closed) | None => panic!("the agent went away"),
+        Some(Event::Closed) => Said::Closed,
+        None => panic!("the agent went away"),
     }
 }
 
@@ -142,6 +168,26 @@ async fn an_error_answers_only_its_own_prompt_and_an_answer_counts_once() {
     agent.end().await;
 }
 
+/// An agent that exits answers nothing more: what it said before comes in the
+/// order it said it, then its end, and no answer is made up for the prompt it
+/// left open.
+#[tokio::test]
+async fn an_agent_that_exits_ends_the_prompts_it_answered_and_no_other() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut agent = launch(dir.path()).await;
+
+    let first = prompt(&agent, "hold").await;
+    assert_eq!(next(&mut agent).await, Said::Text("held".into()));
+    prompt(&agent, "leave").await;
+
+    assert_eq!(next(&mut agent).await, Said::Ended(first, Ok(StopReason::EndTurn)));
+    assert_eq!(next(&mut agent).await, Said::Text("went on".into()));
+    assert_eq!(next(&mut agent).await, Said::Closed);
+    assert!(agent.conn.events.recv().await.is_none(), "its end is the last thing told");
+    assert_eq!(waiting(&agent), HashSet::new());
+    agent.end().await;
+}
+
 /// A prompt that was not written is not waited for, and does not touch the
 /// one in flight before it.
 #[tokio::test]
@@ -151,19 +197,57 @@ async fn a_prompt_that_was_not_sent_is_not_waited_for() {
     let first = prompt(&agent, "hold").await;
 
     agent.conn.close().await;
-    let content = vec![WireContentBlock::Text(TextContent::new("more".to_string()))];
-    let failed = agent.conn.prompt("s", content).await.expect_err("its input is closed");
-    assert_eq!(failed.to_string(), "the agent closed its input");
-    let waiting: Vec<PromptId> = agent
-        .conn
-        .pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .prompts
-        .iter()
-        .cloned()
-        .map(PromptId)
-        .collect();
-    assert_eq!(waiting, [first]);
+    let failed = try_prompt(&agent, "more").await.expect_err("its input is closed");
+    assert_eq!(failed, "the agent closed its input");
+    assert_eq!(waiting(&agent), HashSet::from([first]), "the agent is still there");
+    agent.end().await;
+}
+
+/// A prompt the agent stops reading part way is not waited for, and is the
+/// last thing it is sent: anything more would run into the part it has.
+#[tokio::test]
+async fn a_prompt_that_broke_off_part_way_is_the_last_one_sent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut agent = launch(dir.path()).await;
+    let paused = prompt(&agent, "pause").await;
+    assert_eq!(next(&mut agent).await, Said::Text("paused".into()));
+
+    let failed = try_prompt(&agent, &"long ".repeat(400_000)).await.expect_err("more than a pipe holds");
+    assert_eq!(failed, "the agent did not read its input within 5s");
+    assert_eq!(waiting(&agent), HashSet::from([paused.clone()]));
+
+    let failed = try_prompt(&agent, "hold").await.expect_err("its input is closed");
+    assert_eq!(failed, "the agent closed its input");
+    assert_eq!(waiting(&agent), HashSet::from([paused]));
+    agent.end().await;
+}
+
+/// A prompt the agent has read nothing of when time runs out is not waited
+/// for either, but left nothing behind: the next is sent as ever.
+#[tokio::test]
+async fn a_prompt_none_of_which_was_sent_leaves_the_connection_as_it_was() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut agent = launch(dir.path()).await;
+    let mut sent = HashSet::from([prompt(&agent, "pause").await]);
+    assert_eq!(next(&mut agent).await, Said::Text("paused".into()));
+
+    // The pipe takes a line this short whole or not at all.
+    let failed = loop {
+        match try_prompt(&agent, "fill").await {
+            Ok(id) => sent.insert(id),
+            Err(failed) => break failed,
+        };
+    };
+    assert_eq!(failed, "the agent did not read its input within 5s");
+    assert_eq!(waiting(&agent), sent);
+
+    std::fs::write(dir.path().join("resume"), "").expect("resume");
+    assert_eq!(next(&mut agent).await, Said::Text("resumed".into()));
+    let first = prompt(&agent, "hold").await;
+    assert_eq!(next(&mut agent).await, Said::Text("held".into()));
+    let last = prompt(&agent, "end").await;
+    assert_eq!(next(&mut agent).await, Said::Ended(first, Ok(StopReason::EndTurn)));
+    assert_eq!(next(&mut agent).await, Said::Ended(last, Ok(StopReason::EndTurn)));
+    assert_eq!(waiting(&agent), sent);
     agent.end().await;
 }
