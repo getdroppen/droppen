@@ -626,3 +626,6 @@ pub(super) async fn run(
         state: Box::new(parse),
     })
 }
+
+#[cfg(test)]
+mod tests;
