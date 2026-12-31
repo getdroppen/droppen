@@ -20,7 +20,7 @@ use crate::decoration::SpawnDecoration;
 #[cfg(any(test, feature = "test-support"))]
 use crate::testing;
 use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks};
-use crate::{drafts, gate, idle_exit, permissions, questions, receipts, runs, shim};
+use crate::{drafts, gate, idle_exit, pending, permissions, questions, receipts, runs, shim};
 
 #[cfg(doc)]
 use crate::registry::ProviderRegistry;
@@ -186,6 +186,8 @@ pub struct RunHost {
     /// this instance's database. The drivers report into it by queue id; see
     /// [`receipts`].
     receipts: Arc<receipts::Receipts>,
+    /// Crash-recovery rows for unsettled non-shim messages; see [`pending`].
+    pending: pending::PendingMessages,
     /// The questions claude stopped to ask, in this instance's database. The
     /// drivers open and close them; the answer routes compare-and-set them.
     /// See [`questions`].
@@ -351,11 +353,13 @@ impl RunHost {
         quota: Arc<droppen_accounts::quota::QuotaCache>,
         timings: Timings,
     ) -> Arc<Self> {
-        let receipts = Arc::new(receipts::Receipts::new(droppen_instance::db::at(paths.instance_db())));
-        let questions = Arc::new(questions::Questions::new(droppen_instance::db::at(paths.instance_db())));
-        let permissions = Arc::new(permissions::Permissions::new(droppen_instance::db::at(paths.instance_db())));
+        let db = droppen_instance::db::at(paths.instance_db());
+        let receipts = Arc::new(receipts::Receipts::new(db.clone()));
+        let questions = Arc::new(questions::Questions::new(db.clone()));
+        let permissions = Arc::new(permissions::Permissions::new(db.clone()));
         Arc::new(Self {
             receipts,
+            pending: pending::PendingMessages::new(db.clone()),
             questions,
             permissions,
             accounts,
@@ -366,7 +370,7 @@ impl RunHost {
             idle_timeout: timings.idle_timeout,
             interrupt_step: timings.interrupt_step,
             watchdog_interval: timings.watchdog_interval,
-            journal: runs::RunsFile::with_db(droppen_instance::db::at(paths.instance_db())),
+            journal: runs::RunsFile::with_db(db),
             listeners: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
             picks: std::sync::OnceLock::new(),
@@ -543,6 +547,11 @@ impl RunHost {
         &self.receipts
     }
 
+    /// Pending accepted messages for non-shim providers.
+    pub fn pending(&self) -> &pending::PendingMessages {
+        &self.pending
+    }
+
     /// The questions claude stopped to ask, and what became of them.
     pub fn questions(&self) -> &Arc<questions::Questions> {
         &self.questions
@@ -559,7 +568,11 @@ impl RunHost {
     /// poke of the session's feed for one somebody did, so the receipt reaches
     /// the page without waiting for the next poll.
     pub fn note_receipt(&self, source: Source, session: &str, qid: &str, status: droppen_sessions::delivery::ReceiptStatus) {
-        if self.receipts.mark(qid, status, session, receipts::now_ms()) {
+        let changed = self.receipts.mark(qid, status, session, receipts::now_ms());
+        if status != droppen_sessions::delivery::ReceiptStatus::Queued {
+            self.pending.remove(qid);
+        }
+        if changed {
             self.poke_feed(source, session);
         }
     }
@@ -741,6 +754,12 @@ pub trait ProviderRuns: Send + Sync {
     /// not remove them.
     fn mcp_config_names(&self, _record: &runs::RunRecord) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Append an offline restart-recovery error to an active session's
+    /// transcript without creating missing files or modifying archived ones.
+    fn record_lost_messages<'a>(&'a self, _session_id: &'a str, _message: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
     }
 }
 

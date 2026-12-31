@@ -73,6 +73,9 @@ pub(super) struct Driver {
     pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
     /// Its handle's [`Handle::refresh_mcp`].
     pub(super) mcp_refresh: Arc<AtomicBool>,
+    /// Queue id of the cold-start message persisted before `session/load`,
+    /// cleared once received via `Cmd::Deliver`.
+    pub(super) cold_qid: Option<String>,
 }
 
 impl Driver {
@@ -145,6 +148,7 @@ impl Driver {
                 let Some(message) = self.state.queue.pop_front() else {
                     break;
                 };
+                self.runs.host.pending().mark_taken(&message.id);
                 // Off the queue and not yet a turn: published as starting,
                 // so the session is not idle while the message's model or
                 // effort is set, and a Stop is for the turn it starts.
@@ -253,6 +257,10 @@ impl Driver {
     async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Deliver(message, placement, reply, counted) => {
+                if self.cold_qid.as_deref() == Some(message.id.as_str()) {
+                    self.cold_qid = None;
+                }
+                self.runs.host.pending().record(&message.id, Source::Acp, &self.id, &message.text);
                 let queued = self.state.active || !self.state.queue.is_empty();
                 // The queue holds only what waits: the message a turn runs is
                 // off it, so its head is the next message taken.
@@ -508,10 +516,10 @@ impl Driver {
             records.push(Record::Error { message: &message }.stamped());
         }
         self.transcript.append(&records).await;
-        for dropped in std::mem::take(&mut self.state.queue) {
+        for qid in std::mem::take(&mut self.state.queue).into_iter().map(|m| m.id).chain(self.cold_qid.take()) {
             self.runs
                 .host
-                .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                .note_receipt(Source::Acp, &self.id, &qid, droppen_sessions::delivery::ReceiptStatus::Failed);
         }
         if self.state.active {
             let interrupted = self.interrupted;

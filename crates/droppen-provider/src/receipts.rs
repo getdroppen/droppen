@@ -274,6 +274,15 @@ impl Receipts {
         }
     }
 
+    /// Whether `qid` already has a `sent` receipt recorded.
+    pub fn is_sent(&self, qid: &str) -> bool {
+        self.db
+            .read(|c| c.prepare_cached("SELECT status FROM client_messages WHERE qid = ?1")?.query_row([qid], |r| r.get::<_, String>(0)).optional())
+            .ok()
+            .flatten()
+            .is_some_and(|status| status == "sent")
+    }
+
     /// The receipts a session's state carries: the last [`RECENT_MS`] of
     /// them, at most [`RECENT_CAP`], oldest first.
     pub fn for_session(&self, source: Source, session: &str, now: i64) -> Vec<MessageReceipt> {

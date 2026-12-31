@@ -425,11 +425,17 @@ impl AgyRuns {
                 pinned_account: true,
                 ..build_message(text, options, account_id.clone())
             };
-            let (placeholder, answer) = self.placeholder(id, msg, options.placement());
+            let cold_qid = msg.id.clone();
+            self.host.pending().record(&cold_qid, Source::Agy, id, &msg.text);
+            let (mut placeholder, answer) = self.placeholder(id, msg, options.placement());
+            placeholder.cold_qid = Some(cold_qid.clone());
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            self.cold_open_session(id, transcript_path, options, account_id, placeholder).await?;
+            if let Err(error) = self.cold_open_session(id, transcript_path, options, account_id, placeholder).await {
+                self.host.note_receipt(Source::Agy, id, &cold_qid, droppen_sessions::delivery::ReceiptStatus::Failed);
+                return Err(error);
+            }
             if let Ok(result) = answer.await {
                 return result;
             }
@@ -493,6 +499,7 @@ impl AgyRuns {
             handle,
             state,
             cmds: Some(cmds),
+            cold_qid: None,
         };
         (placeholder, answer)
     }
@@ -610,14 +617,14 @@ impl AgyRuns {
         // are in its channel already, in the order they came: the driver
         // takes them first. Starting still, until it takes the first
         // ([`Driver::run`]).
-        let (handle, state, cmds) = {
+        let (handle, state, cmds, cold_qid) = {
             let mut placeholder = placeholder;
             let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
             *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
                 preparing: true,
                 ..opened_state
             };
-            (placeholder.handle.clone(), placeholder.state.clone(), cmds)
+            (placeholder.handle.clone(), placeholder.state.clone(), cmds, placeholder.cold_qid.take())
         };
         let mcp_refresh = handle.mcp_refresh();
 
@@ -647,6 +654,7 @@ impl AgyRuns {
             turbo,
             mcp_lease: opened.lease,
             mcp_refresh,
+            cold_qid,
             on_exit,
         });
         tokio::spawn(driver.run());
@@ -680,6 +688,7 @@ struct Placeholder {
     handle: Handle,
     state: Arc<Mutex<State>>,
     cmds: Option<mpsc::UnboundedReceiver<Cmd>>,
+    cold_qid: Option<String>,
 }
 
 impl Drop for Placeholder {
@@ -754,6 +763,11 @@ impl ProviderRuns for AgyRuns {
             .filter(|(_, h)| h.is_alive())
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, ()> {
+        let store = crate::sessions::store(&self.host.paths);
+        Box::pin(async move { droppen_acp::runtime::append_active_error(&store, session_id, message).await })
     }
 }
 

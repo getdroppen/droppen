@@ -402,6 +402,19 @@ impl Transcript {
     }
 }
 
+/// Append an `error` record to an existing active transcript without creating
+/// missing files or modifying archived ones.
+pub async fn append_active_error(store: &crate::store::TranscriptStore, session_id: &str, message: &str) {
+    let Some((_, path)) = store.locate(session_id).await else { return };
+    match Transcript::open_existing(&path).await {
+        Ok(mut transcript) => transcript.append(&[crate::transcript::Record::Error { message }.stamped()]).await,
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(session = %session_id, %error, "cannot open active transcript for restart notice");
+        }
+        Err(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

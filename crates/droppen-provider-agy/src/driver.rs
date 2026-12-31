@@ -133,6 +133,7 @@ pub(crate) struct DriverInit {
     pub(crate) turbo: bool,
     pub(crate) mcp_lease: Option<Arc<dyn McpLease>>,
     pub(crate) mcp_refresh: Arc<AtomicBool>,
+    pub(crate) cold_qid: Option<String>,
     pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
 }
 
@@ -156,6 +157,7 @@ pub(crate) struct Driver {
     /// it opened, with that message first in [`Self::cmds`]
     /// ([`crate::AgyRuns::spawn_driver`]).
     opening: bool,
+    cold_qid: Option<String>,
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
     turn: TurnState,
@@ -181,6 +183,7 @@ impl Driver {
             account_id: init.account_id,
             turbo: init.turbo,
             opening: true,
+            cold_qid: init.cold_qid,
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             turn: TurnState::default(),
@@ -199,6 +202,7 @@ impl Driver {
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut shutdown_reply: Option<oneshot::Sender<bool>> = None;
+        let mut host_dropped = false;
         #[cfg(test)]
         if let Some(runs) = self.runs.upgrade() {
             runs.at_driver_start().await;
@@ -211,6 +215,11 @@ impl Driver {
             }
             if !self.try_renew_mcp() {
                 break;
+            }
+            if self.opening {
+                if let Ok(cmd) = self.cmds.try_recv() {
+                    if self.handle_cmd(cmd).await { continue } else { break }
+                }
             }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
@@ -232,7 +241,7 @@ impl Driver {
                                 break;
                             }
                         }
-                        None => break,
+                        None => { host_dropped = true; break; }
                     }
                 }
                 perm = self.runtime.perms_rx.recv() => {
@@ -297,8 +306,13 @@ impl Driver {
             }
         }
 
-        if !self.queue_is_empty() {
-            self.fail_remaining_queue("Antigravity stopped").await;
+        if !host_dropped {
+            if !self.queue_is_empty() {
+                self.fail_remaining_queue("Antigravity stopped").await;
+            }
+            if let Some(qid) = self.cold_qid.take() {
+                self.host.note_receipt(Source::Agy, &self.session_id, &qid, ReceiptStatus::Failed);
+            }
         }
         self.teardown_runtime().await;
         (self.on_exit)();
@@ -364,6 +378,12 @@ impl Driver {
     async fn handle_cmd(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Send { message, placement, reply } => {
+                if self.cold_qid.as_deref() == Some(message.id.as_str()) {
+                    self.cold_qid = None;
+                }
+                if !message.is_continuation {
+                    self.host.pending().record(&message.id, Source::Agy, &self.session_id, &message.text);
+                }
                 if placement.interrupt && self.turn.in_flight.is_some() && !self.turn.interrupted {
                     self.cancel_turn().await;
                 }
@@ -483,6 +503,9 @@ impl Driver {
             guard.turns += 1;
             (msg, guard.turns)
         };
+        if !next.is_continuation {
+            self.host.pending().mark_taken(&next.id);
+        }
         let permission_source = self.resolve_queued_permission(&mut next);
         self.host.poke_feed(Source::Agy, &self.session_id);
 
