@@ -102,8 +102,8 @@ struct StreamFollower {
     slot: Slot,
     /// Whether the slot is the one the gateway shows (once caught up).
     published: bool,
-    /// When the last copy was emitted to the copies task; caps session writes
-    /// to at most every [`SESSION_WRITE_EVERY`].
+    /// When the last copy was emitted to the copies task: session copies go out
+    /// at most once every [`SESSION_WRITE_EVERY`].
     last_emit: Option<tokio::time::Instant>,
     /// Whether folded session changes are waiting for the next emit window.
     /// The gateway is never held back.
@@ -205,8 +205,8 @@ impl StreamFollower {
         self.last_emit.map_or_else(tokio::time::Instant::now, |at| at + SESSION_WRITE_EVERY)
     }
 
-    /// Flush any deferred session changes to the copies task.
-    fn flush_dirty(&mut self) -> ControlFlow<()> {
+    /// Emit the copy now, changed or not, and start a new write window.
+    fn emit_now(&mut self) -> ControlFlow<()> {
         self.dirty = false;
         self.last_emit = Some(tokio::time::Instant::now());
         self.emit()
@@ -313,7 +313,7 @@ impl StreamFollower {
 
     /// Finish catch-up and publish the slot to the local gateway.
     fn handle_synced(&mut self) -> ControlFlow<()> {
-        self.flush_dirty()?;
+        self.emit_now()?;
         // Caught up: this is what the page sees from now on.
         // Drop the slot lock before `live.publish`, which acquires it itself.
         self.stand(&mut self.slot.lock().expect("slot"));
@@ -439,7 +439,7 @@ pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
                 None => break,
             },
             () = tokio::time::sleep_until(due), if stream.dirty => {
-                if stream.flush_dirty().is_break() {
+                if stream.emit_now().is_break() {
                     break;
                 }
                 continue;

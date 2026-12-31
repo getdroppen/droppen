@@ -1479,6 +1479,38 @@ async fn timer_flush_starts_new_write_window() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn immediate_emit_after_a_long_fetch_currently_leaves_dirty_set() {
+    // Pins current behaviour: a batch sent at once does not clear `dirty`, so
+    // the timer sends the same copy once more. Waits on real HTTP have no
+    // timeout: the paused clock would run past it.
+    let signer = signing_key(27);
+    let key = signer.verifying_key().to_bytes();
+    let want = want_for(Kind::Session, "s-dirty-fetch");
+    let mut writer = TestWriter::new(signer, want.stream);
+    let page = writer.seal_page(FMT_FEED_V1, br#"{"fromIndex":0,"items":[{"text":"page"}],"endIndex":1}"#);
+    let (started, (open, gate)) = (Arc::new(Notify::new()), oneshot::channel());
+    let (pages, server) = spawn_page_server(HashMap::from([(page_hash(&page), PageReply::delayed(&started, gate))])).await;
+    let mut rig = Rig::start(want, key, TaskOpts::with_pages(pages)).await;
+    let _ = rig.sync_initial_feed(&mut writer, "0", 1_000).await;
+    rig.send_feed(&mut writer, 1, json!([{"text": "held back"}]), 2_000);
+    let _ = rig.recv_gateway().await;
+
+    let _ = writer.append_feed(2, json!([{"text": "only in the page"}]));
+    rig.send_checkpoint(3, &writer.manifest(3_000, vec![page_hash(&page)]));
+    started.notified().await;
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    open.send(PageReply::Bytes(page)).ok().unwrap();
+
+    let sent = observe(rig.rx.recv().await.unwrap());
+    assert_eq!(sent, rig.state_update(3, 3_000, feed_state(json!([{"text": "page"}]))));
+    tokio::time::advance(SESSION_WRITE_EVERY).await;
+    yield_loop().await;
+    assert_eq!(rig.drain_updates(), vec![sent]);
+    rig.stop_and_verify_clean().await;
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn published_without_synced_delivers_next_batch_instead_of_republishing() {
     for by_heartbeat in [false, true] {
         let (mut rig, mut writer) = Rig::fresh_with_writer(23, Kind::Status, "").await;
