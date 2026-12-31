@@ -770,7 +770,9 @@ impl Driver {
         } = ended;
         let unsent_qid = (unsent && !finished_msg.is_continuation).then_some(finished_msg.id.as_str());
         let error = self.host.redact(&raw_error);
-        let verdict = classify_agy_error(&error, current_model.as_deref());
+        // Unsent prompt errors only come from `droppen_acp::conn`'s fixed
+        // transport/close errors, never an agent quota reply.
+        let verdict = (!unsent).then(|| classify_agy_error(&error, current_model.as_deref())).flatten();
         let switches = finished_msg.switches;
 
         // Record limit observation (both stored accounts and local:agy).
@@ -795,19 +797,9 @@ impl Driver {
                 .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg), allow_hold)
                 .await
             {
+                RotationAction::Switched => return TurnEndOutcome::Switched,
+                RotationAction::Held => return TurnEndOutcome::Held,
                 RotationAction::NotHandled => {}
-                RotationAction::Switched(told) => {
-                    if let Some(qid) = unsent_qid {
-                        self.host.note_failed(Source::Agy, &self.session_id, qid, told);
-                    }
-                    return TurnEndOutcome::Switched;
-                }
-                RotationAction::Held(told) => {
-                    if let Some(qid) = unsent_qid {
-                        self.host.note_failed(Source::Agy, &self.session_id, qid, told);
-                    }
-                    return TurnEndOutcome::Held;
-                }
             }
         }
 

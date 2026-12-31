@@ -116,7 +116,7 @@ fn restart_notices(paths: &Paths, id: &str) -> Vec<String> {
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|v| v["type"] == "error")
         .filter_map(|v| v["message"].as_str().map(str::to_owned))
-        .filter(|m| m.contains("Droppen restarted"))
+        .filter(|m| m.contains("After a restart, Droppen found"))
         .collect()
 }
 
@@ -191,7 +191,7 @@ fn agy_restart_with_two_waiting_messages_reports_and_fails_receipt_and_no_receip
     assert_eq!(receipt_status(&after, &id, web_client_id), Some(ReceiptStatus::Failed));
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("before 2 waiting messages were sent"), "{}", notices[0]);
+    assert!(notices[0].contains("found 2 messages that were never sent"), "{}", notices[0]);
     assert!(notices[0].contains("first agy queued web message"), "{}", notices[0]);
     assert!(notices[0].contains("second agy queued cross-session message"), "{}", notices[0]);
     assert_eq!(env.log_events("prompt").len(), 1, "waiting messages must not auto-rerun");
@@ -285,7 +285,7 @@ fn agy_restart_while_preparing_model_switch_warns_may_have_started() {
     assert_eq!(receipt_status(&after, &id, web_client_id), Some(ReceiptStatus::Failed));
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("while preparing a message to send"), "{}", notices[0]);
+    assert!(notices[0].contains("found 1 message that may have already started"), "{}", notices[0]);
     assert!(notices[0].contains("may have already started"), "{}", notices[0]);
     assert!(notices[0].contains("agy switch model message"), "{}", notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
@@ -379,7 +379,7 @@ fn agy_restart_during_cold_start_with_four_waiting_reports_all_and_allows_same_i
     assert!(after.injections().host.pending().all().is_empty());
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("before 4 waiting messages were sent"), "{}", notices[0]);
+    assert!(notices[0].contains("found 4 messages that were never sent"), "{}", notices[0]);
     for text in ["agy cold web one", "agy cold web two", "agy cold web three", "agy cold peer four"] {
         assert!(notices[0].contains(text), "missing {text:?} in {}", notices[0]);
     }
@@ -699,7 +699,11 @@ fn agy_restart_never_touches_archived_or_deleted_files_and_keeps_sent_receipts()
         1,
         "leftover sent row must be reported as may have started: {sent_notices:?}"
     );
-    assert!(sent_notices[0].contains("while preparing a message to send"), "{}", sent_notices[0]);
+    assert!(
+        sent_notices[0].contains("found 1 message that may have already started"),
+        "{}",
+        sent_notices[0]
+    );
     assert!(sent_notices[0].contains("already sent agy"), "{}", sent_notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
@@ -1065,9 +1069,9 @@ fn agy_transcript_append_failure_retains_pending_row_and_reports_after_restart()
     assert_eq!(receipt_status(&after, &id, c_wait), Some(ReceiptStatus::Failed));
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "startup recovery must report untold failed rows: {notices:?}");
-    assert!(notices[0].contains("while preparing a message"), "{}", notices[0]);
+    assert!(notices[0].contains("found 1 message that may have already started"), "{}", notices[0]);
     assert!(notices[0].contains("agy preparing on crash"), "{}", notices[0]);
-    assert!(notices[0].contains("before 1 waiting message was sent"), "{}", notices[0]);
+    assert!(notices[0].contains("found 1 message that was never sent"), "{}", notices[0]);
     assert!(notices[0].contains("agy queued behind preparing"), "{}", notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }
@@ -1250,7 +1254,7 @@ fn agy_user_append_failure_retains_pending_row_and_reports_may_have_started_afte
     );
     let notices = restart_notices(&paths, &id);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("while preparing a message to send"), "{}", notices[0]);
+    assert!(notices[0].contains("found 1 message that may have already started"), "{}", notices[0]);
     assert!(notices[0].contains("agy user write fails during shutdown"), "{}", notices[0]);
     next_rt.shutdown_timeout(Duration::from_secs(5));
 }

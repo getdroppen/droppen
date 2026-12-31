@@ -131,10 +131,12 @@ fn recovery_message_caps_lists_at_five_separates_taken_and_redacts_secrets() {
     let home = tempfile::tempdir().expect("tempdir");
     let host = injection_registry(home.path()).host.clone();
     let secret = format!("sk-ant-oat01-{}", "Zq7".repeat(20));
+    // 2026-12-31T05:12:00.000Z in epoch ms.
+    let ts_ms = droppen_base::time::parse_iso_ms("2026-12-31T05:12:00.000Z").expect("iso");
     let mut items = vec![PendingMessage {
         source: Source::Acp,
         session_id: "s1".into(),
-        received_ms: 1,
+        received_ms: ts_ms,
         preview: format!("preparing\nwith {secret}"),
         taken: true,
     }];
@@ -142,17 +144,23 @@ fn recovery_message_caps_lists_at_five_separates_taken_and_redacts_secrets() {
         items.push(PendingMessage {
             source: Source::Acp,
             session_id: "s1".into(),
-            received_ms: 1 + i as i64,
+            received_ms: ts_ms + i as i64,
             preview: format!("waiting item {i}"),
             taken: false,
         });
     }
     let refs: Vec<&PendingMessage> = items.iter().collect();
     let text = format_recovery_message(&host, &refs);
-    assert!(text.contains("preparing a message to send. It may have already started"), "{text}");
+    assert!(
+        text.contains("After a restart, Droppen found 1 message that may have already started. Check what was done before sending it again:"),
+        "{text}"
+    );
     assert!(!text.contains(&secret), "secrets must be redacted from recovery notice: {text}");
-    assert!(text.contains("before 7 waiting messages were sent"), "{text}");
-    assert!(text.contains("- waiting item 5"), "{text}");
+    assert!(
+        text.contains("After a restart, Droppen found 7 messages that were never sent. Send them again if you still need them:"),
+        "{text}"
+    );
+    assert!(text.contains("- 2026-12-31 05:12 UTC: waiting item 5"), "{text}");
     assert!(!text.contains("waiting item 6"), "{text}");
     assert!(text.contains("...and 2 more messages"), "{text}");
 }
@@ -205,10 +213,26 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     };
     db.kv_set(scope::PENDING_MESSAGES, "expired-row", &serde_json::to_string(&old).expect("json"));
 
-    // First attempt: transcript write fails -> all 5 valid rows (including Sent) stay; malformed & expired pruned.
+    let six_days_ago_ms = droppen_base::time::now_ms() - 6 * 24 * 60 * 60 * 1_000;
+    let six_days_date =
+        droppen_base::time::iso8601(std::time::UNIX_EPOCH + std::time::Duration::from_millis(six_days_ago_ms as u64))[..10].to_owned();
+    let recent_old = PendingMessage {
+        source: Source::Acp,
+        session_id: "s1".into(),
+        received_ms: six_days_ago_ms,
+        preview: "six days old waiting".into(),
+        taken: false,
+    };
+    db.kv_set(
+        scope::PENDING_MESSAGES,
+        "six-days-old",
+        &serde_json::to_string(&recent_old).expect("json"),
+    );
+
+    // First attempt: transcript write fails -> all 6 valid rows (including Sent & 6-day-old) stay; malformed & expired pruned.
     runs.write_ok.store(false, Ordering::Release);
     recover(&host, &by_source).await;
-    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 5, "all 5 valid rows remain on write failure");
+    assert_eq!(db.kv_scope(scope::PENDING_MESSAGES).len(), 6, "all 6 valid rows remain on write failure");
     assert_eq!(host.receipts().stored_status(&q_sent), Some(StoredReceipt::Sent));
     assert_eq!(host.receipts().stored_status(&q_wait), Some(StoredReceipt::Queued));
     assert_eq!(host.receipts().stored_status(&q_pending), Some(StoredReceipt::Pending));
@@ -235,9 +259,24 @@ async fn recover_preserves_sent_and_pending_prunes_malformed_and_expired_and_kee
     let notices = runs.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, "s1");
-    assert!(notices[0].1.contains("while preparing a message to send"), "{}", notices[0].1);
+    assert!(
+        notices[0]
+            .1
+            .contains("After a restart, Droppen found 1 message that may have already started"),
+        "{}",
+        notices[0].1
+    );
     assert!(notices[0].1.contains("already sent"), "{}", notices[0].1);
-    assert!(notices[0].1.contains("before 4 waiting messages were sent"), "{}", notices[0].1);
+    assert!(
+        notices[0].1.contains("After a restart, Droppen found 5 messages that were never sent"),
+        "{}",
+        notices[0].1
+    );
+    assert!(
+        notices[0].1.contains(&format!("- {six_days_date} ")) && notices[0].1.contains("UTC: six days old waiting"),
+        "6-day-old row must carry its original UTC date ({six_days_date}): {}",
+        notices[0].1
+    );
     assert!(notices[0].1.contains("queued from web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("unanswered cold web"), "{}", notices[0].1);
     assert!(notices[0].1.contains("already failed untold"), "{}", notices[0].1);

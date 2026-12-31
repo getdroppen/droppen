@@ -1,4 +1,5 @@
-//! Crash-recovery rows for accepted non-shim messages until settled via [`RunHost::note_receipt`].
+//! Crash-recovery rows for accepted non-shim messages until settled via
+//! [`RunHost::note_sent`] or [`RunHost::note_failed`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -155,25 +156,32 @@ fn format_section(host: &RunHost, items: &[&PendingMessage], taken: bool) -> Opt
     let n = items.len();
     let mut out = match (taken, n) {
         (_, 0) => return None,
-        (true, 1) => {
-            "Droppen restarted while preparing a message to send. It may have already started — check what was done before sending it again:".into()
+        (true, 1) => "After a restart, Droppen found 1 message that may have already started. Check what was done before sending it again:".into(),
+        (true, n) => {
+            format!("After a restart, Droppen found {n} messages that may have already started. Check what was done before sending them again:")
         }
-        (true, n) => format!(
-            "Droppen restarted while preparing {n} messages to send. They may have already started — check what was done before sending them again:"
-        ),
-        (false, 1) => "Droppen restarted before 1 waiting message was sent. Send it again if you still need it:".into(),
-        (false, n) => format!("Droppen restarted before {n} waiting messages were sent. Send them again if you still need them:"),
+        (false, 1) => "After a restart, Droppen found 1 message that was never sent. Send it again if you still need it:".into(),
+        (false, n) => format!("After a restart, Droppen found {n} messages that were never sent. Send them again if you still need them:"),
     };
     for item in items.iter().take(MAX_LISTED) {
         let collapsed = item.preview.split_whitespace().collect::<Vec<_>>().join(" ");
         let redacted = host.redact(&collapsed);
-        out.push_str("\n- ");
-        out.push_str(if redacted.is_empty() { "(empty message)" } else { &redacted });
+        let preview = if redacted.is_empty() { "(empty message)" } else { &redacted };
+        out.push_str(&format!("\n- {}: {preview}", format_received_utc(item.received_ms)));
     }
     if let Some(extra) = n.checked_sub(MAX_LISTED).filter(|&e| e > 0) {
         out.push_str(&format!("\n- ...and {extra} more {}", if extra == 1 { "message" } else { "messages" }));
     }
     Some(out)
+}
+
+fn format_received_utc(received_ms: i64) -> String {
+    let ms = u64::try_from(received_ms).unwrap_or(0);
+    let iso = droppen_base::time::iso8601(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+    match iso.split_once('T') {
+        Some((date, time)) if time.len() >= 5 => format!("{date} {} UTC", &time[..5]),
+        _ => iso,
+    }
 }
 
 #[cfg(test)]
