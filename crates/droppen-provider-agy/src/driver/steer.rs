@@ -292,16 +292,16 @@ impl Driver {
         self.turn.open.remove(at);
         if self.turn.open.is_empty() {
             let result = match self.turn.stall.failure() {
-                Some(why) => {
-                    self.turn.clear_interrupt();
-                    Err(why.to_owned())
-                }
+                Some(why) => Err(why.to_owned()),
                 None => result,
             };
             self.handle_turn_end(result).await;
             return;
         }
-        self.turn.stall.answered(result.is_ok());
+        // An error is a refusal from the newest prompt. From any before it, the
+        // turn goes on with the next.
+        let newest = at == self.turn.open.len();
+        self.turn.stall.answered(result.is_ok() || !newest);
         match result {
             // The prompts still open are answered the same.
             Ok(answer) if answer.stop_reason.as_str() == "cancelled" => {}

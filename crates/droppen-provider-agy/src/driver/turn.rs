@@ -36,7 +36,7 @@ pub(super) struct Finished {
     pub(super) message: Message,
     /// What was steered into it, in that order.
     pub(super) steered: Vec<Message>,
-    /// It was asked to stop.
+    /// It was asked to stop: by somebody, not for standing still.
     pub(super) interrupted: bool,
 }
 
@@ -73,7 +73,7 @@ impl TurnState {
 
     pub(super) fn finish(&mut self) -> Option<Finished> {
         let message = self.in_flight.take()?;
-        let interrupted = self.interrupted;
+        let interrupted = self.interrupted && self.stall.failure().is_none();
         self.open.clear();
         self.turn_id = 0;
         self.clear_interrupt();

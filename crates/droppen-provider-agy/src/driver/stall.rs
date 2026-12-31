@@ -130,6 +130,11 @@ impl Stall {
         }
     }
 
+    /// Somebody stopped the turn as well: that is how it ends.
+    pub(super) fn stopped_by_somebody(&mut self) {
+        self.gave_up = false;
+    }
+
     /// Why the turn failed, when it was stopped for standing still.
     pub(super) fn failure(&self) -> Option<&'static str> {
         self.gave_up.then_some(GAVE_UP)

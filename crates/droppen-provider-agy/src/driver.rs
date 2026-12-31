@@ -251,7 +251,8 @@ impl Driver {
                         tokio::time::sleep_until(deadline.into()).await;
                     }
                 }, if self.turn.in_flight.is_some() && interrupt_deadline.is_some() => {
-                    self.died("Antigravity did not stop after cancel; terminated").await;
+                    let why = self.turn.stall.failure().unwrap_or("Antigravity did not stop after cancel; terminated");
+                    self.died(why).await;
                     break;
                 }
                 _ = async {
@@ -344,8 +345,11 @@ impl Driver {
                 if !message.is_continuation {
                     self.host.note_waiting(Source::Agy, &self.session_id, &message.id, &message.text);
                 }
-                if placement.interrupt && self.turn.in_flight.is_some() && !self.turn.interrupted {
-                    self.cancel_turn().await;
+                if placement.interrupt && self.turn.in_flight.is_some() {
+                    self.turn.stall.stopped_by_somebody();
+                    if !self.turn.interrupted {
+                        self.cancel_turn().await;
+                    }
                 }
                 // A user sending a message on a different account lifts a hold.
                 if let Some(hold) = &self.rotation.hold {
@@ -402,6 +406,7 @@ impl Driver {
                     if !self.turn.interrupted {
                         self.cancel_turn().await;
                     } else {
+                        self.turn.stall.stopped_by_somebody();
                         self.died("Antigravity stopped by force").await;
                         return false;
                     }

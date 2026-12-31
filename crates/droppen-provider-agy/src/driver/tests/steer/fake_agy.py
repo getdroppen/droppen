@@ -13,6 +13,7 @@ A prompt says what its turn does, as words the agent runs in order:
               directory; what is sent meanwhile is read after it
   idle:NAME   the same, but waiting on a background command: what is sent
               meanwhile is read at once
+  hush:NAME   goes on without a word until that file is there
   cmd:ID      starts the command ID, done:ID ends it
   daemon:ID   the same for a command meant to stay up
   timer:ID    the same for a timer, cron:ID for one that goes off by the clock
@@ -27,8 +28,11 @@ Files in the session's directory change it for a while:
 
   version         the version it says it is, when not 1.6.7
   queues_prompts  runs a prompt sent mid-turn after the turn, as an old agy does
-  refuse_next     refuses the next prompt sent mid-turn (removed once it has)
+  refuse_next     refuses the next prompt sent mid-turn, or after a turn that
+                  failed (removed once it has)
   ignore_prompts  does nothing about any prompt
+  ignore_cancel   does nothing about a cancel
+  exit_on_cancel  exits on one
   ended           ends what a turn that failed left running
   slow_answer     ends the prompt before a new one this many ms after it
   fail_earlier    ends it with an error of its own
@@ -157,7 +161,7 @@ class Session:
             if "INVALID" in text:
                 put({"id": req_id, "error": {"code": -32602, "message": "Invalid prompt: prompt[0]"}})
                 return
-            if self.turn:
+            if self.turn or (self.open and marked("refuse_next")):
                 self.prompt_mid_turn(req_id, text)
                 return
             # A prompt left open by a turn that failed ends now, and what it
@@ -190,6 +194,8 @@ class Session:
     def cancel(self):
         with cond:
             log("cancel")
+            if marked("exit_on_cancel"):
+                os._exit(9)
             if marked("ignore_cancel"):
                 return
             self.turn = 0
@@ -277,7 +283,7 @@ class Session:
         return True
 
     def steps(self, turn, text):
-        if not text.startswith("banner"):
+        if not text.startswith(("banner", "hush")):
             self.say("(" + text.split()[0] + ")")
         for word in text.split():
             kind, _, name = word.partition(":")
@@ -286,7 +292,7 @@ class Session:
                     return False
             if kind == "say":
                 self.say(name)
-            elif kind in ("wait", "idle"):
+            elif kind in ("wait", "idle", "hush"):
                 if not self.wait(turn, name, kind == "idle"):
                     return False
             elif kind in ("cmd", "daemon", "timer", "cron", "ask"):

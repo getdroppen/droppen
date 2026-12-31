@@ -320,6 +320,84 @@ async fn a_turn_that_does_not_go_on_is_stopped() {
     live.close().await;
 }
 
+/// agy that does not heed the cancel either is ended, and one may exit on it:
+/// the turn failed all the same. When somebody stops it meanwhile, with the
+/// button or with a message that is to run next, it was stopped.
+#[tokio::test]
+async fn a_turn_given_up_on_is_told_as_stopped_only_when_somebody_stopped_it() {
+    let of = |mark: &'static str, by: Option<&'static str>| async move {
+        let bench = Bench::new();
+        let (live, qid) = stopped_on(&bench, "wait:go fail", "say:steered").await;
+        live.mark("ignore_prompts");
+        live.mark(mark);
+        if let Some(by) = by {
+            wait_for("the turn given up on", || live.log("cancel").len() == 1).await;
+            if by == "button" {
+                assert!(bench.agy().run().interrupt(&live.id));
+            } else {
+                let options = SendOptions {
+                    interrupt: true,
+                    ..SendOptions::default()
+                };
+                live.queue_with("instead", options).await;
+            }
+        }
+        wait_for("the session's agy gone", || live.resident().is_none()).await;
+        let errors = live.rows_of("error");
+        let why = match (by, mark) {
+            (Some("button"), _) => "Antigravity stopped by force",
+            (Some(_), _) => "Antigravity did not stop after cancel",
+            (None, "ignore_cancel") => "Antigravity stopped on an error and did not go on",
+            _ => "Antigravity exited during the turn",
+        };
+        assert!(errors[0].contains(why), "{mark}, {by:?}: {errors:?}");
+        let ends = bench.alerts.ends();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!((ends[0].0, ends[0].2), (InjectionRunState::Failed, by.is_some()), "{mark}, {by:?}: {ends:?}");
+        assert_eq!((live.receipt(&qid), live.user_rows("say:steered"), live.pending()), (Some(StoredReceipt::Sent), 1, vec![]));
+    };
+    tokio::join!(
+        of("ignore_cancel", None),
+        of("exit_on_cancel", None),
+        of("ignore_cancel", Some("button")),
+        of("ignore_cancel", Some("message")),
+    );
+}
+
+/// The prompt left open ends in an error once agy is told to go on: agy is at
+/// work on the next, and may be for long without a word.
+#[tokio::test]
+async fn an_error_from_the_prompt_left_open_is_no_refusal_to_go_on() {
+    let bench = Bench::new();
+    let (live, qid) = stopped_on(&bench, "wait:go fail", "hush:over").await;
+    live.mark("fail_earlier");
+    wait_for("that prompt's error", || live.rows_of("error").len() == 1).await;
+    tokio::time::sleep(LONG_ENOUGH).await;
+    assert_eq!((live.log("cancel").len(), live.phase(), live.alerts()), (0, Some(Phase::Working), 0));
+    live.mark("over");
+    live.until_at_rest().await;
+    assert_eq!(live.sent(), ["wait:go fail", "hush:over", "go on"]);
+    live.assert_delivered_once(&qid, "hush:over");
+    assert_eq!((live.rows_of("turn_end").len(), live.alerts()), (1, 1));
+    live.close().await;
+}
+
+/// agy refuses the word to go on itself: the turn stands as still as before,
+/// so it is stopped rather than left.
+#[tokio::test]
+async fn a_word_to_go_on_that_agy_refuses_does_not_leave_the_turn_for_ever() {
+    let bench = Bench::new();
+    let (live, qid) = stopped_on(&bench, "wait:go fail", "say:steered").await;
+    live.mark("refuse_next");
+    live.until_at_rest().await;
+    assert_eq!(live.sent(), ["wait:go fail", "say:steered", "go on"]);
+    assert_eq!(live.log("cancel").len(), 1);
+    let ends = bench.alerts.ends();
+    assert_eq!(ends.iter().map(|end| (end.0, end.2)).collect::<Vec<_>>(), [(InjectionRunState::Failed, false)]);
+    assert_eq!((live.receipt(&qid), live.user_rows("say:steered")), (Some(StoredReceipt::Sent), 1));
+    live.close().await;
+}
+
 /// A turn is told to go on once. One that stops again is stopped for good.
 #[tokio::test]
 async fn a_turn_that_stops_again_is_not_told_again() {
