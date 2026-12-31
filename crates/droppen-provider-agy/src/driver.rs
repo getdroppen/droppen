@@ -258,7 +258,7 @@ impl Driver {
                                 self.host.poke_feed(Source::Agy, &self.session_id);
                             }
                         }
-                        Some(Event::Prompted(result)) => {
+                        Some(Event::Prompted { result, .. }) => {
                             self.handle_turn_end(result).await;
                         }
                         Some(Event::Closed) | None => {

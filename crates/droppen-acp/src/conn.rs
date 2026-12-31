@@ -6,7 +6,8 @@
 //! before the answer that ends the turn:
 //!
 //! * `session/update` notifications become [`Event::Update`];
-//! * the answer to `session/prompt` becomes [`Event::Prompted`];
+//! * the answer to each `session/prompt` becomes [`Event::Prompted`], under the
+//!   id the prompt was sent with;
 //! * the answers to the other requests go to whoever is awaiting them;
 //! * requests the agent makes of this client go to [`super::client`], each on
 //!   a task of its own, because `terminal/wait_for_exit` is answered only when
@@ -16,7 +17,7 @@
 //! Anything on stdout that is not a JSON object is skipped: it is a plugin
 //! printing to the wrong stream, not the protocol.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,15 +64,25 @@ const REPLAY_KEPT_MAX: usize = 4 * EVENT_CHANNEL_CAPACITY;
 pub enum Event {
     /// A `session/update`.
     Update(SessionNotification),
-    /// The answer to the `session/prompt` in flight: how the turn ended, or the
-    /// agent's error.
-    Prompted(Result<PromptResponse, String>),
+    /// The answer to a `session/prompt`: how it ended, or the agent's error.
+    Prompted {
+        /// The prompt answered, as [`Conn::prompt`] named it.
+        id: PromptId,
+        /// The answer.
+        result: Result<PromptResponse, String>,
+    },
     /// The agent's output ended: it exited, or closed it.
     Closed,
 }
 
+/// The id one `session/prompt` was sent under, which its answer comes back
+/// with: more than one can be in flight on a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PromptId(String);
+
 /// The agent's stdin, shared by the driver and the tasks answering its
-/// requests; `None` once closed, which is how an agent is told to exit.
+/// requests; `None` once closed, which is how an agent is told to exit, or
+/// once a write broke off, after which the agent would misread the next.
 #[derive(Clone)]
 struct Writer(Arc<tokio::sync::Mutex<Option<ChildStdin>>>);
 
@@ -82,7 +93,8 @@ enum Unsent {
     /// The input is closed, or the write failed.
     Closed,
     /// The write did not finish within [`WRITE_TIMEOUT`]: the agent is there,
-    /// and has stopped reading.
+    /// and has stopped reading. It can still be written to if it was sent no
+    /// part of the message.
     Unread,
 }
 
@@ -97,18 +109,33 @@ impl From<Unsent> for InjectError {
 }
 
 impl Writer {
-    /// Write one message.
+    /// Write one message. A message is a line, so one that broke off part way
+    /// would run into the next and spoil both: the input is closed instead.
     async fn send(&self, message: &impl Serialize) -> Result<(), Unsent> {
         let mut line = serde_json::to_string(message).map_err(|_| Unsent::Unencodable)?;
         line.push('\n');
         let mut stdin = self.0.lock().await;
         let pipe = stdin.as_mut().ok_or(Unsent::Closed)?;
-        let written = tokio::time::timeout(WRITE_TIMEOUT, async { pipe.write_all(line.as_bytes()).await.and(pipe.flush().await) }).await;
-        match written {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(Unsent::Closed),
-            Err(_) => Err(Unsent::Unread),
+        let mut written = 0;
+        let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+            while written < line.len() {
+                match pipe.write(&line.as_bytes()[written..]).await? {
+                    0 => return Err(std::io::ErrorKind::WriteZero.into()),
+                    count => written += count,
+                }
+            }
+            pipe.flush().await
+        })
+        .await;
+        let (unsent, usable) = match sent {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(_)) => (Unsent::Closed, false),
+            Err(_) => (Unsent::Unread, written == 0),
+        };
+        if !usable {
+            *stdin = None;
         }
+        Err(unsent)
     }
 
     async fn close(&self) {
@@ -116,13 +143,13 @@ impl Writer {
     }
 }
 
-/// Requests awaiting an answer, by id, and the one `session/prompt` whose
-/// answer is an [`Event`] rather than a reply.
+/// Requests awaiting an answer, by id, and the `session/prompt`s whose answers
+/// are [`Event`]s rather than replies.
 #[derive(Default)]
 struct Pending {
     /// The answer to each: its result, or the error object the agent sent.
     replies: HashMap<String, oneshot::Sender<Result<Value, Value>>>,
-    prompt: Option<String>,
+    prompts: HashSet<PromptId>,
 }
 
 /// A session [`Conn::open`] created or reopened.
@@ -503,16 +530,30 @@ impl Conn {
         }
     }
 
-    /// Start a turn. Its end arrives as [`Event::Prompted`], after its updates.
-    pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<(), InjectError> {
-        let request = self.next_id();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).prompt = Some(request.clone());
+    /// Send a prompt. Its answer arrives as [`Event::Prompted`] under the id
+    /// returned, after the updates the agent sent before it. One that was not
+    /// sent is not waited for.
+    pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<PromptId, InjectError> {
+        let sent = PromptId(self.next_id());
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prompts
+            .insert(sent.clone());
         let prompt = Request {
-            id: RequestId::Str(request),
+            id: RequestId::Str(sent.0.clone()),
             method: AGENT_METHOD_NAMES.session_prompt.into(),
             params: Some(PromptRequest::new(id.to_owned(), content)),
         };
-        Ok(self.writer.send(&JsonRpcMessage::wrap(prompt)).await?)
+        if let Err(unsent) = self.writer.send(&JsonRpcMessage::wrap(prompt)).await {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .prompts
+                .remove(&sent);
+            return Err(unsent.into());
+        }
+        Ok(sent)
     }
 
     /// Ask the agent to end the turn in flight.
@@ -654,25 +695,24 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
             (Some(_), None) => {}
             // An answer to one of this client's requests.
             (None, Some(id)) => {
-                let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
+                let id = PromptId(id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string()));
                 let outcome = match (message.get("error"), message.get("result")) {
                     (Some(error), _) => Err(error.clone()),
                     (None, result) => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let (prompted, reply) = {
                     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-                    if pending.prompt.as_deref() == Some(id.as_str()) {
-                        pending.prompt = None;
-                        let ended = outcome
+                    if pending.prompts.remove(&id) {
+                        let result = outcome
                             .map_err(|error| error_text(&error))
                             .and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
-                        (Some(ended), None)
+                        (Some(Event::Prompted { id, result }), None)
                     } else {
-                        (None, pending.replies.remove(&id).map(|tx| (tx, outcome)))
+                        (None, pending.replies.remove(&id.0).map(|tx| (tx, outcome)))
                     }
                 };
-                if let Some(ended) = prompted {
-                    if events.send(Event::Prompted(ended)).await.is_err() {
+                if let Some(prompted) = prompted {
+                    if events.send(prompted).await.is_err() {
                         break;
                     }
                 } else if let Some((reply, outcome)) = reply {
@@ -683,7 +723,11 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
         }
     }
     // Whatever was still waiting will not be answered now.
-    pending.lock().unwrap_or_else(|e| e.into_inner()).replies.clear();
+    {
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.replies.clear();
+        pending.prompts.clear();
+    }
     let _ = events.send(Event::Closed).await;
 }
 
@@ -848,6 +892,7 @@ mod tests {
         let said = |unsent: Unsent| InjectError::from(unsent).to_string();
         let closed = Err("the agent closed its input".to_string());
         assert_eq!(writer.send(&"hello").await.map_err(said), closed, "nobody reads the pipe");
+        assert!(writer.0.lock().await.is_none(), "a write that failed is the last");
         writer.close().await;
         assert_eq!(writer.send(&"hello").await.map_err(said), closed, "this side closed it");
     }
@@ -932,3 +977,5 @@ mod tests {
 
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod prompt_tests;

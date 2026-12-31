@@ -180,7 +180,7 @@ impl Driver {
                             }
                         }
                     }
-                    Some(Event::Prompted(result)) => self.prompted(result).await,
+                    Some(Event::Prompted { result, .. }) => self.prompted(result).await,
                     Some(Event::Closed) | None => {
                         self.died(&format!("{} exited", self.agent.name), None).await;
                         return;
