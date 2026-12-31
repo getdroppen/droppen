@@ -461,7 +461,7 @@ pub fn title_line(text: &str) -> String {
 /// Anything that does not open with the envelope is handed back untouched, and
 /// so is a line whose opening tag is never closed — the title then says what
 /// the message says, envelope and all, rather than nothing.
-fn cross_session_body(text: &str) -> &str {
+pub fn cross_session_body(text: &str) -> &str {
     let rest = text.trim_start();
     let Some(rest) = rest.strip_prefix("<cross-session-message") else {
         return text;

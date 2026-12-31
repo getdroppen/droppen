@@ -24,6 +24,7 @@ pub mod idle_exit;
 pub mod models;
 mod operations;
 mod options;
+pub mod pending;
 pub mod permissions;
 mod prompt_store;
 pub mod questions;

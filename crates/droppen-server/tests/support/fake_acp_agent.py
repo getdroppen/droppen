@@ -595,6 +595,9 @@ for raw in sys.stdin:
         runtime.pop(params["sessionId"], None)
         answer(request, {})
     elif method == "session/load":
+        if Path("fail-load").exists():
+            emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": "simulated load error"}})
+            continue
         if hangs(params.get("mcpServers", [])) or flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
             continue
         session = params["sessionId"]
@@ -607,6 +610,10 @@ for raw in sys.stdin:
         if modes is not None:
             body["modes"] = modes
         answer(request, body)
+        exit_once = Path("exit-after-load-once")
+        if exit_once.exists():
+            exit_once.unlink()
+            os._exit(1)
     elif method == "session/prompt":
         threading.Thread(target=run_turn, args=(request,), daemon=True).start()
     elif "id" in request:

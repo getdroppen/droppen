@@ -54,6 +54,13 @@ pub trait Provider: Send + Sync {
         Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
     }
 
+    /// Whether messages waiting for this provider's sessions live only in
+    /// server memory (no session shim survives a restart) and therefore need
+    /// crash-recovery pending rows while unsettled.
+    fn tracks_pending_messages(&self) -> bool {
+        false
+    }
+
     /// Permanently delete archived transcripts older than `cutoff_ms` for this
     /// provider, skipping any session with work in flight.
     fn purge_archived<'a>(
@@ -496,9 +503,34 @@ impl ProviderRegistry {
 
     /// Hand a message to the CLI that owns an existing session.
     pub async fn send_to_session(&self, source: Source, id: &str, cwd: Option<&str>, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
-        match self.run(source) {
-            Some(run) => run.send(&self.gate, SendTo { id, cwd, text, options }).await,
-            None => Err(InjectError::Internal(format!("no provider runs {source} sessions"))),
+        let Some(provider) = self.providers.get(&source).cloned() else {
+            return Err(InjectError::Internal(format!("no provider runs {source} sessions")));
+        };
+        if !provider.tracks_pending_messages() {
+            return provider.run().send(&self.gate, SendTo { id, cwd, text, options }).await;
+        }
+        let mut owned = options.clone();
+        let qid = owned.message_id.get_or_insert_with(crate::common::new_uuid).clone();
+        let (host, gate) = (self.injections.host.clone(), self.gate.clone());
+        let (id, cwd, text) = (id.to_owned(), cwd.map(str::to_owned), text.to_owned());
+        host.note_waiting(source, &id, &qid, &text);
+        let task = tokio::spawn(async move {
+            let to = SendTo {
+                id: &id,
+                cwd: cwd.as_deref(),
+                text: &text,
+                options: &owned,
+            };
+            let result = provider.run().send(&gate, to).await;
+            if result.is_err() {
+                host.pending().remove(&qid);
+            }
+            result
+        });
+        match task.await {
+            Ok(result) => result,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => Err(InjectError::Internal("send task ended unexpectedly".into())),
         }
     }
 

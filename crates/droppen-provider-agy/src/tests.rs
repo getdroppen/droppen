@@ -51,6 +51,8 @@ impl Drop for ChildPathGuard {
 mod archive_send_clash;
 /// A session reopened for a message, opened outside the spawn gate.
 mod cold_open;
+/// Crash-recovery of pending messages across restarts.
+mod restart_pending;
 
 /// Write a fake `agy` executable into `bin_dir` that handles both:
 /// - `agy usage --json` (returning per-HOME quota JSON)
@@ -220,11 +222,24 @@ if args and args[0] == "acp":
                 }}
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
+            elif "FAIL_SENT_TURN" in prompt_text:
+                err = {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {{
+                        "code": -32000,
+                        "message": "simulated turn failure after prompt"
+                    }}
+                }}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
             else:
                 if "HOLD_TURN" in prompt_text:
                     import time
                     deadline = time.monotonic() + 15.0
                     while time.monotonic() < deadline and not os.path.exists(os.path.join(os.getcwd(), "release_turn")):
+                        if os.path.exists(os.path.join(os.getcwd(), "exit_turn")):
+                            sys.exit(1)
                         time.sleep(0.02)
                 if "SPAWN_BRIDGE" in prompt_text and os.path.exists(os.path.join(os.getcwd(), "spawn_bridge")):
                     import subprocess, time
@@ -273,6 +288,10 @@ if args and args[0] == "acp":
                 resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}}
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
+                exit_once = os.path.join(os.getcwd(), "exit_after_load_once")
+                if os.path.exists(exit_once):
+                    os.remove(exit_once)
+                    os._exit(1)
         elif method == "session/load":
             params = msg.get("params", {{}})
             sid = params.get("sessionId", "")
@@ -323,6 +342,18 @@ if args and args[0] == "acp":
                 }}
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
+                exit_once = os.path.join(os.getcwd(), "exit_after_load_once")
+                if os.path.exists(exit_once):
+                    os.remove(exit_once)
+                    os._exit(1)
+        elif method == "session/set_config_option":
+            params = msg.get("params", {{}})
+            log({{"cmd": "set_config_option", "sid": params.get("sessionId", ""), "configId": params.get("configId", ""), "value": params.get("value", "")}})
+            while os.path.exists(os.path.join(os.getcwd(), "hold_config")):
+                import time
+                time.sleep(0.02)
+            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"configOptions": []}}}}) + "\n")
+            sys.stdout.flush()
         elif method == "session/set_mode":
             params = msg.get("params", {{}})
             log({{"cmd": "set_mode", "sid": params.get("sessionId", ""), "mode": params.get("modeId", ""), "pid": os.getpid()}})

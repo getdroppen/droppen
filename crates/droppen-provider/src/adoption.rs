@@ -204,6 +204,7 @@ impl InjectionRegistry {
         if swept > 0 {
             tracing::info!(removed = swept, "swept orphaned MCP config files on startup");
         }
+        crate::pending::recover(&self.host, by_source).await;
         report
     }
 
