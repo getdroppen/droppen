@@ -216,11 +216,6 @@ impl Driver {
             if !self.try_renew_mcp() {
                 break;
             }
-            if self.opening {
-                if let Ok(cmd) = self.cmds.try_recv() {
-                    if self.handle_cmd(cmd).await { continue } else { break }
-                }
-            }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
             let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();

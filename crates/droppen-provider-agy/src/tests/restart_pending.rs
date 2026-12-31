@@ -488,3 +488,188 @@ async fn agy_rotation_continuation_is_never_persisted_as_pending() {
         "internal rotation continuations must never leave pending rows"
     );
 }
+
+#[test]
+fn agy_cold_start_caller_abort_clears_pending_and_fails_receipt() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let web_client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb10";
+    let (providers, id) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+        let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id, 1, &env.log).await;
+        agy(&providers).runs.handle_for_test(&id).expect("handle").shutdown().await;
+        until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
+
+        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
+        let web_qid = claim_pending(&providers, web_client_id, &id);
+        let (providers_c, id_c) = (providers.clone(), id.clone());
+        let send_task = tokio::spawn(async move {
+            let _ = send(
+                &providers_c,
+                &id_c,
+                "agy aborted cold start message",
+                &SendOptions {
+                    message_id: Some(web_qid),
+                    ..SendOptions::default()
+                },
+            )
+            .await;
+        });
+        until("session/load started", || {
+            read_open_events(&env.log).iter().any(|e| e["method"] == "session/load")
+        })
+        .await;
+        assert_eq!(providers.injections().host.pending().all().len(), 1);
+
+        send_task.abort();
+        assert!(send_task.await.expect_err("aborted").is_cancelled());
+        assert!(agy(&providers).run().resident(&id).is_none(), "placeholder removed on abort");
+        until("pending cleared after abort", || providers.injections().host.pending().all().is_empty()).await;
+        (providers, id)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    assert_eq!(receipt_status(&after, &id, web_client_id), Some(ReceiptStatus::Failed));
+    assert!(
+        restart_notices(&paths, &id).is_empty(),
+        "aborted cold start must not produce a false restart notice"
+    );
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
+
+#[test]
+fn agy_cold_start_second_message_sender_abort_settles_cleanly() {
+    let env = AgyEnv::new(None);
+    let rt = server_runtime();
+    let c1_ok = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb11";
+    let c2_ok = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb12";
+    let c1_abort = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb13";
+    let c2_abort = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb14";
+    let (providers, id_ok, id_abort) = rt.block_on(async {
+        let (_paths, _accounts, providers) = setup_agy_providers(env.home.path());
+
+        // Case A: load succeeds after the second sender aborts; the second
+        // message is already in the placeholder channel, runs after the first,
+        // settles Sent, and leaves 0 pending rows.
+        let id_ok = start_in(&providers, &env.work, "ok first turn", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_ok, 1, &env.log).await;
+        agy(&providers).runs.handle_for_test(&id_ok).expect("handle").shutdown().await;
+        until("ok exited", || agy(&providers).run().resident(&id_ok).is_none()).await;
+
+        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
+        let q1 = claim_pending(&providers, c1_ok, &id_ok);
+        let q2 = claim_pending(&providers, c2_ok, &id_ok);
+        let (p1, i1) = (providers.clone(), id_ok.clone());
+        let first = tokio::spawn(async move {
+            send(
+                &p1,
+                &i1,
+                "cold first ok",
+                &SendOptions {
+                    message_id: Some(q1),
+                    ..SendOptions::default()
+                },
+            )
+            .await
+        });
+        until("first session/load", || {
+            read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count() == 1
+        })
+        .await;
+        let handed_before = providers.injections().host.steps().len();
+        let (p2, i2) = (providers.clone(), id_ok.clone());
+        let second = tokio::spawn(async move {
+            send(
+                &p2,
+                &i2,
+                "cold second aborted ok",
+                &SendOptions {
+                    message_id: Some(q2),
+                    ..SendOptions::default()
+                },
+            )
+            .await
+        });
+        until("second handed over", || {
+            providers.injections().host.steps()[handed_before..]
+                .iter()
+                .any(|s| s.what == "agent message handed over")
+        })
+        .await;
+        assert_eq!(providers.injections().host.pending().all().len(), 1, "second is not recorded until driver takes it");
+        second.abort();
+        assert!(second.await.expect_err("second aborted").is_cancelled());
+
+        std::fs::remove_file(env.work.join("hold_load")).expect("release load");
+        first.await.expect("join").expect("first taken");
+        wait_turn_done(&providers, &id_ok, 3, &env.log).await;
+        assert!(providers.injections().host.pending().all().is_empty());
+
+        // Case B: both senders abort during session/load; placeholder drops the
+        // second message before the driver sees it, leaving 0 pending rows and
+        // marking only the first message failed (second remains unknown/unaccepted).
+        let id_abort = start_in(&providers, &env.work, "abort first turn", &SendOptions::default()).await;
+        wait_turn_done(&providers, &id_abort, 4, &env.log).await;
+        agy(&providers).runs.handle_for_test(&id_abort).expect("handle").shutdown().await;
+        until("abort exited", || agy(&providers).run().resident(&id_abort).is_none()).await;
+
+        std::fs::write(env.work.join("hold_load"), b"1").expect("hold load");
+        let qa1 = claim_pending(&providers, c1_abort, &id_abort);
+        let qa2 = claim_pending(&providers, c2_abort, &id_abort);
+        let (pa1, ia1) = (providers.clone(), id_abort.clone());
+        let first_a = tokio::spawn(async move {
+            let _ = send(
+                &pa1,
+                &ia1,
+                "cold first aborted",
+                &SendOptions {
+                    message_id: Some(qa1),
+                    ..SendOptions::default()
+                },
+            )
+            .await;
+        });
+        until("second session/load", || {
+            read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count() == 2
+        })
+        .await;
+        let handed_before_b = providers.injections().host.steps().len();
+        let (pa2, ia2) = (providers.clone(), id_abort.clone());
+        let second_a = tokio::spawn(async move {
+            let _ = send(
+                &pa2,
+                &ia2,
+                "cold second dropped",
+                &SendOptions {
+                    message_id: Some(qa2),
+                    ..SendOptions::default()
+                },
+            )
+            .await;
+        });
+        until("second_a handed over", || {
+            providers.injections().host.steps()[handed_before_b..]
+                .iter()
+                .any(|s| s.what == "agent message handed over")
+        })
+        .await;
+        second_a.abort();
+        assert!(second_a.await.expect_err("second_a aborted").is_cancelled());
+        first_a.abort();
+        assert!(first_a.await.expect_err("first_a aborted").is_cancelled());
+        until("pending cleared after abort_b", || providers.injections().host.pending().all().is_empty()).await;
+        (providers, id_ok, id_abort)
+    });
+
+    let (next_rt, paths, after) = crash_and_restart(env.home.path(), rt, providers);
+    assert!(after.injections().host.pending().all().is_empty());
+    assert_eq!(receipt_status(&after, &id_ok, c1_ok), Some(ReceiptStatus::Sent));
+    assert_eq!(receipt_status(&after, &id_ok, c2_ok), Some(ReceiptStatus::Sent));
+    assert_eq!(receipt_status(&after, &id_abort, c1_abort), Some(ReceiptStatus::Failed));
+    assert_eq!(receipt_status(&after, &id_abort, c2_abort), None, "unaccepted second claim stays unknown");
+    assert!(restart_notices(&paths, &id_ok).is_empty());
+    assert!(restart_notices(&paths, &id_abort).is_empty());
+    next_rt.shutdown_timeout(Duration::from_secs(5));
+}
