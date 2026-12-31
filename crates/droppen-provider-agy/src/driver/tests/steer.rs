@@ -228,8 +228,11 @@ impl Live<'_> {
         self.resident().is_none_or(|state| state.phase == Phase::Idle && state.queued == 0)
     }
 
+    /// Wait until the session is at rest and its driver has nothing left to do
+    /// about the turns before: it tells of a turn's end after it shows it.
     async fn until_at_rest(&self) {
         wait_for("the session at rest", || self.at_rest()).await;
+        self.bench.agy().run().drop_queued(&self.id, "no such message").await;
     }
 
     /// `text` went into the turn: read once, in the conversation once, marked
