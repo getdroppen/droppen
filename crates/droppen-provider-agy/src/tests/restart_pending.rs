@@ -146,6 +146,26 @@ async fn until(what: &str, mut cond: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
+/// Wait until direct child `pid` has exited (its file descriptors are closed)
+/// without reaping it so [`droppen_acp::runtime::Process::kill`] still reaps it.
+async fn wait_child_exited(pid: libc::pid_t) {
+    until("killed child to exit", || {
+        // SAFETY: `info` is a zeroed out-parameter and `waitid` with
+        // `WNOHANG | WNOWAIT` only inspects direct child `pid` without reaping.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let rc = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+            if rc == 0 {
+                info.si_pid() != 0 && matches!(info.si_code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED)
+            } else {
+                // Already reaped by the driver or PID 1.
+                std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+            }
+        }
+    })
+    .await;
+}
+
 #[test]
 fn agy_restart_with_two_waiting_messages_reports_and_fails_receipt_and_no_receipt() {
     let env = AgyEnv::new(None);
@@ -225,9 +245,9 @@ fn agy_graceful_shutdown_channel_close_preserves_pending_for_startup_recovery() 
         .expect("queued");
         assert_eq!(providers.injections().host.pending().all().len(), 1);
         let host = providers.injections().host.clone();
+        let driver_state = agy(&providers).runs.handle_for_test(&id).expect("handle").state_weak();
         drop(providers);
-        // Give the driver task time to observe `cmds.recv() => None` and exit.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        until("driver exited after channel close", || driver_state.strong_count() == 0).await;
         assert_eq!(host.pending().all().len(), 1, "channel-close shutdown must not delete pending rows");
         assert_eq!(host.receipts().stored_status(&qid), Some(StoredReceipt::Queued));
         (id, qid)
@@ -429,52 +449,55 @@ fn agy_load_exit_once_retries_on_fresh_process_with_sent_receipt() {
         let id = start_in(&providers, &env.work, "first turn", &SendOptions::default()).await;
         wait_turn_done(&providers, &id, 1, &env.log).await;
 
-        let mut verified_qid = None;
-        for attempt in 0..24u8 {
-            if let Some(handle) = agy(&providers).runs.handle_for_test(&id) {
-                handle.shutdown().await;
-            }
-            until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
+        agy(&providers).runs.handle_for_test(&id).expect("handle").shutdown().await;
+        until("process exited", || agy(&providers).run().resident(&id).is_none()).await;
 
-            let loads_before = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
-            let prompts_before = env.log_events("prompt").len();
-            let hold = agy(&providers).runs.hold_driver_starts();
-            let client_id = format!("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbc{attempt:02x}");
-            let qid = claim_pending(&providers, &client_id, &id);
-            let opts = SendOptions {
-                message_id: Some(qid.clone()),
-                ..SendOptions::default()
-            };
-            let (p_c, i_c) = (providers.clone(), id.clone());
-            let task = tokio::spawn(async move { send(&p_c, &i_c, "survives load exit once", &opts).await });
-            until("driver started", || hold.waiting() >= 1).await;
-            // Kill the loaded agent while the driver is paused before its first
-            // command so `Event::Closed` arrives without racing `session/load`.
-            let pid = read_open_events(&env.log).last().and_then(|e| e["pid"].as_i64()).expect("agy pid") as libc::pid_t;
-            // SAFETY: `pid` is the fake `agy acp` child spawned by this test.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            hold.release();
-            hold.release();
-            let _ = task.await.expect("join");
-            let loads_after = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
-            if loads_after >= loads_before + 2 {
-                wait_turn_done(&providers, &id, prompts_before + 1, &env.log).await;
-                assert_eq!(
-                    providers.injections().host.receipts().stored_status(&qid),
-                    Some(StoredReceipt::Sent),
-                    "retry on fresh process must settle Sent, never Failed"
-                );
-                assert!(providers.injections().host.pending().all().is_empty());
-                verified_qid = Some(qid);
-                break;
-            }
-            // Cmd::Send beat Event::Closed on this attempt; let the exited process settle and try again.
-            until("exited driver gone", || agy(&providers).run().resident(&id).is_none()).await;
+        let loads_before = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
+        let prompts_before = env.log_events("prompt").len();
+        let hold = agy(&providers).runs.hold_driver_starts();
+        let client_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbc00";
+        let qid = claim_pending(&providers, client_id, &id);
+        let opts = SendOptions {
+            message_id: Some(qid.clone()),
+            ..SendOptions::default()
+        };
+        let (p_c, i_c) = (providers.clone(), id.clone());
+        let task = tokio::spawn(async move { send(&p_c, &i_c, "survives load exit once", &opts).await });
+        until("driver started", || hold.waiting() >= 1).await;
+
+        // Kill the loaded agent while the driver is held at start, then let
+        // that first driver proceed only once `Event::Closed` is in `conn.events`
+        // and ahead of `Cmd::Send` so `send_to_session` takes the fresh-process
+        // retry path deterministically.
+        let pid = read_open_events(&env.log).last().and_then(|e| e["pid"].as_i64()).expect("agy pid") as libc::pid_t;
+        // SAFETY: `pid` is the fake `agy acp` child spawned by this test.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
         }
-        let qid = verified_qid.expect("hit Event::Closed before Cmd::Send retry path within 24 attempts");
+        hold.release_after_closed();
+        hold.release();
+
+        let sent = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("retry send finished in time")
+            .expect("join")
+            .expect("retry send succeeded");
+        assert!(!sent.queued, "retried opening message must run immediately: {sent:?}");
+
+        let loads_after = read_open_events(&env.log).iter().filter(|e| e["method"] == "session/load").count();
+        assert_eq!(loads_after, loads_before + 2, "must reopen on a fresh process after load exit");
+        wait_turn_done(&providers, &id, prompts_before + 1, &env.log).await;
+        assert_eq!(
+            env.log_events("prompt").len(),
+            prompts_before + 1,
+            "retried message must be prompted exactly once"
+        );
+        assert_eq!(
+            providers.injections().host.receipts().stored_status(&qid),
+            Some(StoredReceipt::Sent),
+            "retry on fresh process must settle Sent, never Failed"
+        );
+        assert!(providers.injections().host.pending().all().is_empty());
         (providers, id, qid)
     });
 
@@ -1164,7 +1187,7 @@ async fn agy_prompt_failure_marks_failed_before_next_respawn_and_preserves_sent_
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_child_exited(pid).await;
     user_release.send(true).expect("release user append");
 
     // Wait until B's respawn has reached `session/load` and is blocked on `hold_load`.
