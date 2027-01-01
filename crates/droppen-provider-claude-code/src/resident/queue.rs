@@ -8,7 +8,8 @@ use std::ops::ControlFlow;
 use super::*;
 pub(super) use delivery::AbsorbWatch;
 
-/// Rejection returned to a send that arrives while the session is being archived.
+/// Rejection returned to a send that arrives during an archive retirement, or
+/// that was already parked when a retirement is upgraded to archive.
 const ARCHIVE_DELIVER_REJECTED_ERR: &str = "Claude session is being archived; unarchive it before sending a message";
 
 type RetireAck = tokio::sync::oneshot::Sender<Result<(), droppen_provider::ArchiveRefusal>>;
@@ -65,7 +66,9 @@ impl Driver {
         }
     }
 
-    /// Record an incoming message on disk and queue it, or reject/park it while retiring.
+    /// Queue an incoming message, publish and journal it, reply once it is on
+    /// disk, then interrupt if requested and pump; while retiring, reject or
+    /// park it instead.
     async fn on_deliver(&mut self, pending: Box<Pending>, placement: Placement, recorded: tokio::sync::oneshot::Sender<LandOutcome>) {
         if self.retiring {
             // A send arriving during an archive retirement must NOT cold-resume
@@ -122,7 +125,8 @@ impl Driver {
         self.pump().await;
     }
 
-    /// Handle a retirement request by joining an active retirement or starting a new one.
+    /// Retire the process, or join the retirement already under way. A request
+    /// whose caller has left by the time it would be accepted changes nothing.
     async fn on_retire(&mut self, reason: RetireReason, ack: Option<RetireAck>, done: Option<RetireDone>) {
         if ack.as_ref().is_some_and(tokio::sync::oneshot::Sender::is_closed) {
             self.note_retire_dropped_closed();
@@ -132,17 +136,25 @@ impl Driver {
             self.join_active_retire(reason, ack, done);
             return;
         }
-        let done = if reason == RetireReason::Archive {
-            let ControlFlow::Continue(done) = self.prepare_archive_retire(ack, done).await else {
-                return;
-            };
-            done
-        } else {
-            if self.try_ack_retire(ack).is_break() {
+        let now = Instant::now();
+        let mut child_targets = Vec::new();
+        if reason == RetireReason::Archive {
+            self.scheduled.prune_expired(now);
+            if self.is_busy_for_archive() {
+                Self::send_retire_refusal(ack, done, droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string()));
                 return;
             }
-            done
-        };
+            child_targets = self.archive_child_targets().await;
+        }
+        // Commit acceptance atomically before mutating scheduled tasks or
+        // starting retirement: if the caller already timed out or disconnected
+        // while we snapshotted children, drop with zero side effects.
+        if self.try_ack_retire(ack).is_break() {
+            return;
+        }
+        if reason == RetireReason::Archive {
+            self.record_archive_cleanup(now, child_targets);
+        }
         if let Some(tx) = done {
             self.retire_waiters.push(tx);
         }
@@ -182,15 +194,10 @@ impl Driver {
         }
     }
 
-    /// Run archive preconditions and record cleanup targets before retiring.
-    async fn prepare_archive_retire(&mut self, ack: Option<RetireAck>, done: Option<RetireDone>) -> ControlFlow<(), Option<RetireDone>> {
-        let now = Instant::now();
-        self.scheduled.prune_expired(now);
-        if self.is_busy_for_archive() {
-            Self::send_retire_refusal(ack, done, droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string()));
-            return ControlFlow::Break(());
-        }
-        let child_targets = match self.non_mcp_children().await {
+    /// The non-MCP children an archive would leave behind; none when the
+    /// process table cannot be read, which never blocks an archive.
+    async fn archive_child_targets(&self) -> Vec<children::ChildProcess> {
+        match self.non_mcp_children().await {
             Ok(list) => list,
             Err(()) => {
                 tracing::warn!(
@@ -199,13 +206,12 @@ impl Driver {
                 );
                 Vec::new()
             }
-        };
-        // Commit acceptance atomically before mutating scheduled tasks or
-        // starting retirement: if the caller already timed out or disconnected
-        // while we snapshotted children, drop with zero side effects.
-        if self.try_ack_retire(ack).is_break() {
-            return ControlFlow::Break(());
         }
+    }
+
+    /// Cancel the session-only scheduled tasks active at `now`, and keep what
+    /// this archive cleans up for `finish()` to act on and report.
+    fn record_archive_cleanup(&mut self, now: Instant, child_targets: Vec<children::ChildProcess>) {
         let cancelled_scheduled_tasks = self.scheduled.active_descriptions(now);
         if !cancelled_scheduled_tasks.is_empty() {
             tracing::info!(
@@ -231,7 +237,6 @@ impl Driver {
             surviving_children: Vec::new(),
             force_killed: None,
         };
-        ControlFlow::Continue(done)
     }
 
     /// Whether the session has active work that blocks archiving.
@@ -275,7 +280,8 @@ impl Driver {
         ControlFlow::Continue(())
     }
 
-    /// Record a retirement dropped because its `ack` receiver closed before acceptance.
+    /// Count a retirement dropped because its `ack` receiver closed before
+    /// acceptance; a no-op outside tests and `test-support`.
     fn note_retire_dropped_closed(&self) {
         #[cfg(any(test, feature = "test-support"))]
         self.runs.note_retire_dropped_closed();
