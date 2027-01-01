@@ -10,6 +10,7 @@ use droppen_provider::{ArchiveCleanup, ArchiveRefusal, QueueAt};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use super::*;
+use crate::resident::tests::Capture;
 
 const FAKE_PID: u32 = 42_000;
 const EXPECTED_ARCHIVE_DELIVER_ERR: &str = "Claude session is being archived; unarchive it before sending a message";
@@ -672,6 +673,36 @@ async fn deliver_placements_count_delivered_ahead_and_interrupt_only_when_reques
 }
 
 #[tokio::test]
+async fn deliver_tail_placement_with_interrupt_still_interrupts_active_turn() {
+    let mut td = TestDriver::new().await;
+    td.install_active_turn(7);
+    let existing = td.pending("first");
+    td.driver.queue.push_back(existing);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let pending = Box::new(td.pending("last"));
+    td.driver
+        .on_command(Cmd::Deliver {
+            pending,
+            placement: Placement {
+                at: QueueAt::Tail,
+                interrupt: true,
+            },
+            recorded: tx,
+        })
+        .await;
+
+    assert_eq!(
+        rx.await.expect("answered"),
+        LandOutcome::Landed(Landed {
+            position: 2,
+            interrupted: true,
+        })
+    );
+    assert_eq!(td.driver.turn.as_ref().expect("turn").ladder, Some(0));
+    assert!(td.recv_peer_line().await.contains("\"subtype\":\"interrupt\""));
+}
+
+#[tokio::test]
 async fn deliver_interrupt_without_active_turn_reports_not_interrupted_and_does_not_arm_ladder() {
     let mut td = TestDriver::new().await;
     // Launching/replaying with no turn: `pump()` stops because `replaying == true`,
@@ -1203,6 +1234,73 @@ async fn retire_archive_upgrades_in_progress_idle_retire_and_rejects_all_parked_
 }
 
 #[tokio::test]
+async fn retire_joining_archive_answers_ack_before_refusing_parked_deliveries() {
+    let mut td = TestDriver::new().await;
+    td.driver.retiring = true;
+    td.driver.retire_reason = Some(RetireReason::Idle);
+    td.driver.retire_stage = RetireStage::StdinClosed;
+    let (parked_tx, parked_rx) = tokio::sync::oneshot::channel::<LandOutcome>();
+    let parked_rx = Arc::new(Mutex::new(parked_rx));
+    td.driver.parked_deliveries.push(parked_tx);
+
+    let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+    let untouched = Arc::new(Mutex::new(None));
+    let seen = untouched.clone();
+    let parked = parked_rx.clone();
+    arm_waker(&mut ack_rx, move || {
+        let state = parked.lock().expect("parked").try_recv();
+        let still_parked = matches!(state, Err(tokio::sync::oneshot::error::TryRecvError::Empty));
+        *seen.lock().expect("seen") = Some(still_parked);
+    });
+    td.driver
+        .on_command(Cmd::Retire {
+            reason: RetireReason::Archive,
+            ack: Some(ack_tx),
+            done: None,
+        })
+        .await;
+
+    assert_eq!(
+        *untouched.lock().expect("seen"),
+        Some(true),
+        "a parked send must still be waiting when `ack` is answered"
+    );
+    assert_eq!(ack_rx.await.expect("ack"), Ok(()));
+    assert_eq!(
+        parked_rx.lock().expect("parked").try_recv().expect("refused"),
+        LandOutcome::Rejected(EXPECTED_ARCHIVE_DELIVER_ERR.to_string())
+    );
+}
+
+#[tokio::test]
+async fn retire_archive_joins_active_archive_and_upgrades_adopted_archived() {
+    for first in [RetireReason::Archive, RetireReason::AdoptedArchived] {
+        let mut td = TestDriver::new().await;
+        td.driver.retiring = true;
+        td.driver.retire_reason = Some(first);
+        td.driver.retire_stage = RetireStage::StdinClosed;
+        let (earlier, _earlier_rx) = tokio::sync::oneshot::channel();
+        td.driver.retire_waiters.push(earlier);
+
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        td.driver
+            .on_command(Cmd::Retire {
+                reason: RetireReason::Archive,
+                ack: Some(ack_tx),
+                done: Some(done_tx),
+            })
+            .await;
+
+        assert_eq!(ack_rx.await.expect("ack"), Ok(()));
+        assert_eq!(td.driver.retire_reason, Some(RetireReason::Archive));
+        assert_eq!(td.driver.retire_waiters.len(), 2);
+        assert!(matches!(done_rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        td.assert_no_peer_lines().await;
+    }
+}
+
+#[tokio::test]
 async fn retire_non_archive_while_retiring_does_not_upgrade_downgrade_or_drain_parked() {
     for initial in [RetireReason::Idle, RetireReason::Archive] {
         let mut td = TestDriver::new().await;
@@ -1587,6 +1685,129 @@ async fn retire_archive_cleanup_matrix_for_scheduled_tasks_and_non_mcp_children(
     }
 }
 
+#[tokio::test]
+async fn retire_archive_reports_wakeup_that_expires_during_process_probe() {
+    let until = Arc::new(Mutex::new(None::<Instant>));
+    let deadline = until.clone();
+    let cache = ProcessTableCache::with_lister(Arc::new(move || {
+        let deadline = deadline.lock().expect("deadline").expect("seeded first");
+        Box::pin(async move {
+            while Instant::now() <= deadline {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+            }
+            Some(Vec::new())
+        })
+    }));
+    let mut td = TestDriver::with_process_cache(cache).await;
+    // `ScheduleWakeup` of 60 s plus 30 s of slack, asked for 89.5 s ago.
+    let asked = chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_millis(89_500)).to_rfc3339();
+    td.driver.scheduled.observe(&serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "tu",
+                "name": "ScheduleWakeup",
+                "input": { "delaySeconds": 60 }
+            }]
+        }
+    }));
+    td.driver.scheduled.observe(&serde_json::json!({
+        "type": "user",
+        "timestamp": asked,
+        "message": {
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "tu",
+                "content": "scheduled"
+            }]
+        }
+    }));
+    *until.lock().expect("deadline") = Some(td.driver.scheduled.next_expiry(Instant::now()).expect("still active"));
+
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    td.driver
+        .on_command(Cmd::Retire {
+            reason: RetireReason::Archive,
+            ack: Some(ack_tx),
+            done: None,
+        })
+        .await;
+    assert_eq!(ack_rx.await.expect("ack"), Ok(()));
+    assert_eq!(td.driver.retire_cleanup.cancelled_scheduled_tasks, vec!["scheduled wakeup".to_string()]);
+}
+
+#[tokio::test]
+async fn retire_archive_logs_cleanup_without_raw_child_command_line() {
+    let cache = ProcessTableCache::with_lister_and_tokens(
+        Arc::new(|| {
+            Box::pin(async {
+                Some(vec![ProcessInfo {
+                    pid: 60_001,
+                    ppid: FAKE_PID,
+                    pgid: FAKE_PID,
+                    command: "/usr/bin/python3 --token=hunter2".to_string(),
+                }])
+            })
+        }),
+        Arc::new(|pid| Some(format!("tok-{pid}"))),
+    );
+    let mut td = TestDriver::with_process_cache(cache).await;
+    observe_active_cron(&mut td.driver.scheduled, "tu", "cron-a", "every 5 min");
+    let logs = Capture::start();
+    let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+    let at_ack = Arc::new(Mutex::new(String::new()));
+    let seen = at_ack.clone();
+    let captured = logs.logs.clone();
+    arm_waker(&mut ack_rx, move || *seen.lock().expect("seen") = captured.text());
+    td.driver
+        .on_command(Cmd::Retire {
+            reason: RetireReason::Archive,
+            ack: Some(ack_tx),
+            done: None,
+        })
+        .await;
+
+    let text = logs.logs.text();
+    let label = td.driver.retire_child_targets[0].safe_label();
+    for line in [
+        "INFO droppen_provider_claude_code::resident::queue: cancelling session-only scheduled tasks on archive",
+        "INFO droppen_provider_claude_code::resident::queue: archiving Claude session with running non-MCP child processes",
+        "tasks=cron-a (every 5 min)",
+        &format!("children={label}"),
+    ] {
+        assert!(text.contains(line), "no `{line}` in {text}");
+    }
+    assert!(!text.contains("hunter2"), "a raw command line was logged: {text}");
+    assert!(
+        !at_ack.lock().expect("seen").contains("cancelling"),
+        "`ack` is answered before anything is cancelled"
+    );
+}
+
+#[tokio::test]
+async fn retire_archive_warns_when_process_table_read_fails() {
+    let mut td = TestDriver::with_process_cache(ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })))).await;
+    let logs = Capture::start();
+    td.driver
+        .on_command(Cmd::Retire {
+            reason: RetireReason::Archive,
+            ack: None,
+            done: None,
+        })
+        .await;
+    let text = logs.logs.text();
+    assert!(
+        text.contains(
+            "WARN droppen_provider_claude_code::resident::queue: could not read process table while archiving Claude session; proceeding with graceful retirement"
+        ),
+        "{text}"
+    );
+    assert!(td.driver.retiring);
+}
+
 // =================================================================== Retire (first non-Archive)
 
 #[tokio::test]
@@ -1667,6 +1888,29 @@ async fn retire_first_non_archive_handles_open_ack_none_ack_and_closed_ack() {
     assert!(td_closed.driver.retire_waiters.is_empty());
     assert!(done_rx3.await.is_err());
     td_closed.assert_no_peer_lines().await;
+}
+
+#[tokio::test]
+async fn retire_first_non_archive_answers_ack_before_starting_retirement() {
+    let mut td = TestDriver::new().await;
+    let logs = Capture::start();
+    let (ack_tx, mut ack_rx) = tokio::sync::oneshot::channel();
+    let at_ack = Arc::new(Mutex::new(None));
+    let seen = at_ack.clone();
+    let captured = logs.logs.clone();
+    arm_waker(&mut ack_rx, move || *seen.lock().expect("seen") = Some(captured.text()));
+    td.driver
+        .on_command(Cmd::Retire {
+            reason: RetireReason::Idle,
+            ack: Some(ack_tx),
+            done: None,
+        })
+        .await;
+
+    const STARTED: &str = "starting graceful retirement of resident claude";
+    let before_start = at_ack.lock().expect("seen").clone().expect("ack answered");
+    assert!(!before_start.contains(STARTED));
+    assert!(logs.logs.text().contains(STARTED));
 }
 
 // =================================================================== Short command arms
