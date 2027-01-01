@@ -72,7 +72,7 @@ impl Boot {
             home_override: Some(home.to_path_buf()),
             port_override: Some(0),
             instance_override: Some(instance.to_string()),
-            // No login: these tests are not about authentication (`tests/auth.rs` is).
+            // No login: these tests are not about authentication (`tests/integration/auth.rs` is).
             auth_enabled_override: Some(false),
             ..Default::default()
         };
@@ -582,7 +582,7 @@ async fn a_second_server_on_one_instance_is_refused_and_told_the_pid() {
         home_override: Some(home.path().to_path_buf()),
         port_override: Some(0),
         instance_override: Some(DEFAULT_INSTANCE.to_string()),
-        // No login: these tests are not about authentication (`tests/auth.rs` is).
+        // No login: these tests are not about authentication (`tests/integration/auth.rs` is).
         auth_enabled_override: Some(false),
         ..Default::default()
     }
@@ -623,7 +623,7 @@ async fn a_server_that_skips_the_lock_neither_adopts_nor_claims_the_port() {
         home_override: Some(home.path().to_path_buf()),
         port_override: Some(0),
         skip_lock: true,
-        // No login: these tests are not about authentication (`tests/auth.rs` is).
+        // No login: these tests are not about authentication (`tests/integration/auth.rs` is).
         auth_enabled_override: Some(false),
         ..Default::default()
     }
@@ -658,7 +658,7 @@ async fn an_illegal_instance_name_refuses_to_start() {
             home_override: Some(home.path().to_path_buf()),
             port_override: Some(0),
             instance_override: Some(bad.to_string()),
-            // No login: these tests are not about authentication (`tests/auth.rs` is).
+            // No login: these tests are not about authentication (`tests/integration/auth.rs` is).
             auth_enabled_override: Some(false),
             ..Default::default()
         }
