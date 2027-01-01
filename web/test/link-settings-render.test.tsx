@@ -11,7 +11,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
-import { AggregatorLine, cloudKey, DroppenSection } from "../src/features/link/link-settings.js";
+import { AggregatorLine, cloudKey, DroppenSection, RotationNote } from "../src/features/link/link-settings.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { makeI18n } from "./render.js";
 
@@ -20,7 +20,15 @@ const i18n = makeI18n({
   resources: { en: { translation: {} } }
 });
 
-function status(state: string, overrides: { devices?: number; connected?: boolean; hubWeb?: string } = {}) {
+function status(
+  state: string,
+  overrides: {
+    devices?: number;
+    connected?: boolean;
+    hubWeb?: string;
+    link?: Record<string, unknown>;
+  } = {},
+) {
   return {
     state,
     localAuth: true,
@@ -41,11 +49,20 @@ function status(state: string, overrides: { devices?: number; connected?: boolea
       alarms: [],
       machines: 1,
       devices: overrides.devices ?? 2,
+      ...overrides.link,
     },
   };
 }
 
-function draw(state: string, overrides?: { devices?: number; connected?: boolean; hubWeb?: string }): string {
+function draw(
+  state: string,
+  overrides?: {
+    devices?: number;
+    connected?: boolean;
+    hubWeb?: string;
+    link?: Record<string, unknown>;
+  },
+): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
   client.setQueryData(cloudKey(LOCAL), status(state, overrides));
   const html = renderToStaticMarkup(
@@ -118,4 +135,43 @@ test("the aggregator says how many devices that accept its control it holds the 
   assert.match(off, /off: this device does not control other devices/);
   assert.doesNotMatch(off, /droppen-aggregate/);
   assert.match(line({ enabled: false, state: "off" }), />turn on</);
+});
+
+test("long Droppen explanatory notices cap line length at 40rem", () => {
+  const clockSkew = draw("linked", {
+    connected: true,
+    link: { refusalCode: "clock_skew", clockSkewMs: 180_000, relayClockSkewMs: 120_000, alarms: ["alarm text"] },
+  });
+  assert.match(clockSkew, /max-w-\[40rem\]"><p data-testid="droppen-hub-clock-skew">/);
+  assert.match(clockSkew, /max-w-\[40rem\]"><p data-testid="droppen-relay-clock-skew">/);
+  assert.match(clockSkew, /<p[^>]*max-w-\[40rem\][^>]*>alarm text<\/p>/);
+
+  const foreignHtml = renderToStaticMarkup(
+    <I18nextProvider i18n={i18n}>
+      <RotationNote
+        rotation={{ state: "foreign" }}
+        canManage
+        busy={false}
+        error={null}
+        onFresh={() => undefined}
+      />
+    </I18nextProvider>,
+  );
+  assert.match(foreignHtml, /<span class="[^"]*max-w-\[40rem\][^"]*">This device&#x27;s identity key was replaced elsewhere/);
+  assert.match(foreignHtml, /<span class="[^"]*max-w-\[40rem\][^"]*">Its key here is put aside for good/);
+
+  // Simulate non-localhost http:// so UnencryptedNote renders and verify its 40rem cap.
+  const prevWindow = globalThis.window;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { location: { protocol: "http:", hostname: "192.168.1.50" } },
+  });
+  try {
+    const httpHtml = draw("linked", { connected: true });
+    assert.match(httpHtml, /data-testid="droppen-remote-unencrypted"[^>]*class="[^"]*max-w-\[40rem\]/);
+    assert.doesNotMatch(httpHtml, /data-testid="droppen-remote-unencrypted"[^>]*class="[^"]*max-w-\[60rem\]/);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+  }
 });

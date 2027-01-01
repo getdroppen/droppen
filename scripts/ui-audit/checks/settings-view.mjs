@@ -672,7 +672,7 @@ export function createSettingsViewCheck(ctx) {
             if (
               !form ||
               form.overflow ||
-              form.columnWidth > 768 ||
+              form.columnWidth > 960 ||
               form.footerDelta > 1.5 ||
               !form.saveInView ||
               form.saveHeight !== (phone ? 44 : 32) ||
@@ -683,7 +683,7 @@ export function createSettingsViewCheck(ctx) {
               fail(
                 `settings-view.schedule-form.${kind}`,
                 form,
-                "scheduled task form: a column of at most 48rem with no sideways scroll, save in view and in line with it, one framed group of options, and on a phone the composer right above the buttons",
+                "scheduled task form: a column of at most 60rem with no sideways scroll, save in view and in line with it, one framed group of options, and on a phone the composer right above the buttons",
               );
             }
             await page.locator("[data-schedule-footer] button", { hasText: /^cancel$/i }).click();

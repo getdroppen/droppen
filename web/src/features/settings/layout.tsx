@@ -4,7 +4,7 @@
  * same measurements wherever they appear, so a section cannot drift from the
  * others by carrying its own copy of the grid.
  *
- * - one centered content column, 48rem (`SettingsPage`);
+ * - one centered content column, 60rem (`SettingsPage`, `SETTINGS_COLUMN_MAX_WIDTH`);
  * - outside heading (13px/600 sans, sentence-case) 8px above a flat `rounded-md`
  *   1px `border` `bg-card` group box with 1px dividers between rows;
  * - from a 36rem container up, a row with a flexible left label/hint column and
@@ -16,13 +16,19 @@
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
+/** Shared max-width for the single centered settings column (60rem / 960px at default font size). */
+export const SETTINGS_COLUMN_MAX_WIDTH = "max-w-[60rem]";
+
+/** Readable line-length cap for explanatory prose inside the wider settings column. */
+export const SETTINGS_PROSE_MAX_WIDTH = "max-w-[40rem]";
+
 /** Flat 1px-bordered `rounded-md` group surface on `card`, with no drop shadow. */
 export const SETTINGS_GROUP_BOX_CLASS = "overflow-hidden rounded-md border border-border bg-card";
 
 /** The column every section's content sits in. */
 export function SettingsColumn({ className, children, ...props }: ComponentProps<"div">) {
   return (
-    <div className={cn("w-full max-w-3xl", className)} {...props}>
+    <div className={cn("w-full", SETTINGS_COLUMN_MAX_WIDTH, className)} {...props}>
       {children}
     </div>
   );
@@ -45,7 +51,7 @@ export function SettingsHeading({ className, children, ...props }: ComponentProp
  * Shared header for settings pages and major sub-sections (Agents & accounts,
  * ACP / Instant chat, MCP servers): 14px semibold sentence-case heading with
  * optional leading icon, monospace count, status signals, and right-aligned
- * actions, aligned flush with the 48rem settings column without a bottom rule.
+ * actions, aligned flush with the 60rem settings column without a bottom rule.
  */
 export function SettingsHeader({
   headingId,
@@ -200,7 +206,7 @@ export function SettingRow({
     >
       <div className={cn("min-w-0", labelClassName)}>
         {label && <div className={SETTING_LABEL_CLASS}>{label}</div>}
-        {hint && <div className="mt-0.5 text-xs leading-[18px] text-muted">{hint}</div>}
+        {hint && <div className={cn("mt-0.5 text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>{hint}</div>}
         {labelExtra}
       </div>
       {children != null && (
@@ -248,10 +254,10 @@ export function SettingField({
   );
 }
 
-/** A paragraph of help inside a section, at the hint's 12/18. */
+/** A paragraph of help inside a section, at the hint's 12/18 with a 40rem measure cap. */
 export function SettingsHint({ className, children, ...props }: ComponentProps<"p">) {
   return (
-    <p className={cn("text-xs leading-[18px] text-muted", className)} {...props}>
+    <p className={cn(SETTINGS_PROSE_MAX_WIDTH, "text-xs leading-[18px] text-muted", className)} {...props}>
       {children}
     </p>
   );
@@ -305,7 +311,7 @@ export function SettingsTableRow({ label, children }: { label: ReactNode; childr
   return (
     <tr>
       <td className="py-2 pr-4 pl-3 align-top font-mono text-2xs whitespace-nowrap text-faint md:pl-4">{label}</td>
-      <td className="py-2 pr-3 font-mono text-xs break-all text-fg md:pr-4 @min-[36rem]/settings:text-right">
+      <td className="py-2 pr-3 font-mono text-xs [overflow-wrap:anywhere] text-fg md:pr-4 @min-[36rem]/settings:text-right">
         {children}
       </td>
     </tr>

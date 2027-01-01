@@ -50,6 +50,7 @@ import {
   createLinkedCloudStatus,
   createOutdatedToolsReport,
   createQuotaAlertsData,
+  createQuotaLayoutData,
   createRichSyntheticFs,
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
@@ -333,6 +334,15 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.accounts = alerts.accounts;
     state.quota = alerts.quota;
     state.accountLimitEvents = alerts.limitEvents;
+    return state;
+  },
+
+  "accounts-quota-layout": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    const layout = createQuotaLayoutData(clock);
+    state.accounts = layout.accounts;
+    state.quota = layout.quota;
+    state.accountLimitEvents = layout.limitEvents;
     return state;
   },
 
