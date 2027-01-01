@@ -141,8 +141,8 @@ impl Stand {
 /// the first process only, and stays inside the budget.
 #[tokio::test]
 async fn the_worst_opening_outlasts_the_extra_servers_allowance_and_stays_inside_its_budget() {
-    let (try_timeout, start_timeout) = (Duration::from_secs(1), Duration::from_secs(2));
-    let stand = Stand::new(&[("INIT_DELAY", "2.5"), ("WITH_SERVERS", "hang"), ("WITHOUT_DELAY", "1.2")]);
+    let (try_timeout, start_timeout) = (Duration::from_millis(1_200), Duration::from_secs(5));
+    let stand = Stand::new(&[("INIT_DELAY", "1.6"), ("WITH_SERVERS", "hang"), ("WITHOUT_DELAY", "2.4")]);
     let (opened, took) = stand.open(try_timeout, start_timeout).await;
 
     let opened = opened.expect("opened on the second process");

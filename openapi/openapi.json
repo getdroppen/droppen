@@ -12119,6 +12119,16 @@
               }
             },
             "description": "Updated composer prefs (session entry + source default)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archived session cannot select a dangerous permission mode; unarchive it first"
           }
         },
         "summary": "Set a session's composer choice",
@@ -12172,6 +12182,16 @@
               }
             },
             "description": "Updated composer prefs (session entry)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Archived session cannot select a dangerous permission mode; unarchive it first"
           }
         },
         "summary": "Set a session's composer choice, and no default",

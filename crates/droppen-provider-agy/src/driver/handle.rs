@@ -23,6 +23,9 @@ pub(crate) struct Message {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) permission: Option<String>,
+    /// Whether `permission` was explicitly specified by the sender rather than
+    /// filled from the session's stored picks.
+    pub(crate) explicit_permission: bool,
     pub(crate) account: Option<String>,
     /// The message runs on `account` even when that is `None`, the machine's
     /// own login, rather than on whatever the session is bound to by the
@@ -41,6 +44,9 @@ pub(crate) struct State {
     pub(crate) turns: u64,
     pub(crate) turn_started_at: Option<String>,
     pub(crate) queue: VecDeque<Message>,
+    /// The message taken off the queue and sent into the turn in flight that
+    /// the agent has given no sign of yet.
+    pub(crate) steering: Option<Message>,
     pub(crate) injection: Option<Injection>,
     pub(crate) options: Vec<ConfigOption>,
     pub(crate) modes: Option<SessionModes>,
@@ -70,6 +76,12 @@ impl State {
             account_id,
             ..Self::default()
         }
+    }
+
+    /// Whether the session's option of category `cat` stands at `wanted`, as
+    /// one nobody asked for, or that the agent does not have, does.
+    pub(crate) fn runs_on(&self, cat: &str, wanted: Option<&str>) -> bool {
+        wanted.is_none_or(|wanted| option_for(&self.options, cat).is_none_or(|option| option.current_value.as_deref() == Some(wanted)))
     }
 
     pub(crate) fn current_model(&self) -> Option<String> {
@@ -160,14 +172,16 @@ impl Handle {
         } else {
             Phase::Idle
         };
+        let waiting = guard.queue.iter().filter(|m| !m.is_continuation).map(|m| (m, false));
         let queued_messages: Vec<droppen_sessions::QueuedMessage> = guard
-            .queue
+            .steering
             .iter()
-            .filter(|m| !m.is_continuation)
-            .map(|m| droppen_sessions::QueuedMessage {
+            .map(|m| (m, true))
+            .chain(waiting)
+            .map(|(m, steered)| droppen_sessions::QueuedMessage {
                 id: m.id.clone(),
                 text: m.text.chars().take(200).collect(),
-                steered: false,
+                steered,
             })
             .collect();
         ResidentState {
@@ -274,6 +288,11 @@ impl Handle {
         let (reply, rx) = oneshot::channel();
         self.tx.send(Cmd::Shutdown { only_if_idle: true, reply }).ok()?;
         Some(rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_weak(&self) -> std::sync::Weak<Mutex<State>> {
+        Arc::downgrade(&self.state)
     }
 
     #[cfg(test)]

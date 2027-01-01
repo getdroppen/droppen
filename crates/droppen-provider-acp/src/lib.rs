@@ -250,6 +250,9 @@ pub(crate) struct AcpRuns {
     /// Shared process snapshot + MCP config cache for fail-closed non-MCP
     /// descendant detection.
     process_cache: droppen_provider::children::ProcessTableCache,
+    /// Per-session serialization for offline transcript operations
+    /// (`permission_picked`, `archive_acp`, `unarchive_acp`).
+    offline_permissions: lifecycle::OfflinePermissions,
     /// Test-only override for the startup child-block ceiling (N3).
     #[cfg(test)]
     child_block_cap_override: Mutex<Option<Option<Duration>>>,
@@ -257,6 +260,9 @@ pub(crate) struct AcpRuns {
     /// extra MCP servers may take ([`AcpRuns::open_try`]).
     #[cfg(test)]
     open_try_override: Mutex<Option<Duration>>,
+    /// Test-only synchronization hooks for offline permission race tests.
+    #[cfg(test)]
+    offline_test_hooks: lifecycle::OfflineTestHooks,
 }
 
 impl AcpRuns {
@@ -270,10 +276,13 @@ impl AcpRuns {
             acp_options: OptionCache::with_empty_ttl(EMPTY_OFFER_TTL),
             idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
+            offline_permissions: lifecycle::OfflinePermissions::default(),
             #[cfg(test)]
             child_block_cap_override: Mutex::new(None),
             #[cfg(test)]
             open_try_override: Mutex::new(None),
+            #[cfg(test)]
+            offline_test_hooks: lifecycle::OfflineTestHooks::default(),
         })
     }
 
@@ -307,6 +316,36 @@ impl AcpRuns {
     #[cfg(test)]
     pub(crate) fn set_child_block_cap_override(&self, value: Option<Option<Duration>>) {
         *self.child_block_cap_override.lock().expect("child_block_cap_override poisoned") = value;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_start(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_start()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_open(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_offline_append(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_append()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_send_before_gate(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_send_before_gate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_reopen_before_transcript(&self) -> lifecycle::PauseControl {
+        self.offline_test_hooks.pause_next_reopen_before_transcript()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_next_archive_wait(&self) -> tokio::sync::oneshot::Receiver<()> {
+        self.offline_test_hooks.watch_next_archive_wait()
     }
 
     pub(crate) fn acp_handle(&self, id: &str) -> Option<Handle> {
@@ -345,6 +384,11 @@ impl ProviderRuns for AcpRuns {
             .filter_map(|(key, handle)| handle.alive().then(|| key.rsplit('/').next().map(str::to_owned)).flatten())
             .collect()
     }
+
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+        let store = crate::sessions::store(&self.host.paths);
+        Box::pin(async move { droppen_acp::runtime::append_active_error(&store, session_id, message).await })
+    }
 }
 
 impl Provider for Acp {
@@ -379,10 +423,19 @@ impl Provider for Acp {
         self
     }
 
-    fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {
+    fn tracks_pending_messages(&self) -> bool {
+        true
+    }
+
+    fn purge_archived<'a>(
+        &'a self,
+        gate: &'a SpawnGate,
+        paths: &'a droppen_instance::paths::Paths,
+        cutoff_ms: i64,
+    ) -> BoxFuture<'a, droppen_sessions::Purged> {
         Box::pin(async move {
             let skip = |id: &str| droppen_provider::has_work_in_flight(self.resident(id).as_ref());
-            crate::sessions::purge_archived(paths, cutoff_ms, &skip).await
+            crate::sessions::purge_archived(gate, paths, cutoff_ms, &skip).await
         })
     }
 }
@@ -474,11 +527,13 @@ impl Run for Acp {
         if self.runs.acp_handle(id).is_some_and(|handle| handle.alive()) {
             return;
         }
+        let ticket = self.runs.offline_permissions.begin(id);
         let runs = self.runs.clone();
-        let id = id.to_string();
         let permission = permission.to_string();
         tokio::spawn(async move {
-            runs.record_offline_permission_change(&id, Some(&permission)).await;
+            #[cfg(test)]
+            let _done = runs.offline_test_hooks.wait_start().await;
+            runs.apply_offline_permission_change(ticket, &permission).await;
         });
     }
 

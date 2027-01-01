@@ -252,6 +252,9 @@ pub(super) fn inherited_queue(session: &str, queued: &[Queued], live: Option<&Fi
             recipe: None,
             rotation_attempt: message.rotation_attempt,
             continuation: message.continuation.clone(),
+            // Pre-upgrade journalled continuations lack `inherited_permission`;
+            // treat any row carrying `continuation` as inherited as well.
+            inherited_permission: message.inherited_permission || message.continuation.is_some(),
         };
         if message.steered {
             inherited.delivered_ahead.push_back(pending);

@@ -354,6 +354,83 @@ async fn the_status_tools_proxy_their_arguments_and_start_session_carries_the_op
 }
 
 #[tokio::test]
+async fn subscribe_status_mcp_tool_exposes_and_forwards_waiting_after_seconds() {
+    let tools = tool_definitions();
+    let sub_tool = tools.iter().find(|tool| tool.name == "subscribe_status").expect("subscribe_status tool");
+    assert!(
+        !sub_tool.description.contains("for several minutes"),
+        "description updated: {}",
+        sub_tool.description
+    );
+    assert!(
+        sub_tool.description.contains("status_waiting_threshold_minutes"),
+        "description names config key: {}",
+        sub_tool.description
+    );
+    assert!(
+        sub_tool.description.contains("already-open prompts"),
+        "description documents open-prompt and late-subscriber rules: {}",
+        sub_tool.description
+    );
+    assert!(
+        sub_tool.description.contains("subscribe to '*' with waitingAfterSeconds"),
+        "description documents keeping reportTo defaults via '*': {}",
+        sub_tool.description
+    );
+    let wait_prop = &sub_tool.input_schema["properties"]["waitingAfterSeconds"];
+    assert_eq!(wait_prop["type"], "integer");
+    assert_eq!(wait_prop["minimum"], 10);
+    assert_eq!(wait_prop["maximum"], 86400);
+    assert!(
+        wait_prop["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("status_waiting_threshold_minutes"),
+        "param description names config key: {wait_prop}"
+    );
+
+    let app = Router::new().route(
+        "/api/agents/status/subscribe",
+        post(|Json(body): Json<Value>| async move {
+            let secs = body["waitingAfterSeconds"].as_u64().expect("waitingAfterSeconds forwarded");
+            Json(json!({
+                "target": body["target"],
+                "events": body["events"],
+                "reportTo": false,
+                "waitingAfterSeconds": secs,
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, app).await;
+    });
+
+    let inputs = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a","events":["waiting"],"waitingAfterSeconds":30}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"*","events":["waiting"],"waitingAfterSeconds":60}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"subscribe_status","arguments":{"target":"worker-a","events":["waiting"],"waitingAfterSeconds":12.5}}}).to_string(),
+    ];
+    let joined = format!("{}\n", inputs.join("\n"));
+    let lines = run_framed_lines(joined.as_bytes(), MAX_LINE_BYTES, &format!("http://{addr}")).await;
+    server.abort();
+
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["result"]["isError"], false, "{}", lines[0]);
+    assert!(lines[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"waitingAfterSeconds\":30"));
+    assert_eq!(lines[1]["result"]["isError"], false, "{}", lines[1]);
+    assert!(lines[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("\"waitingAfterSeconds\":60"));
+    assert_eq!(lines[2]["result"]["isError"], true, "decimal rejected: {}", lines[2]);
+}
+
+#[tokio::test]
 async fn jsonrpc_distinguishes_null_id_parse_errors_and_invalid_params() {
     let inputs = [
         json!({"jsonrpc":"2.0","method":"ping","params":{}}).to_string(),

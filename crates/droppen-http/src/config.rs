@@ -113,16 +113,19 @@ pub struct AgentsSettings {
     /// apart from the starts above.
     #[serde(default)]
     pub max_scheduled_messages_per_hour: Option<u32>,
-    /// Legacy combined setting for both the `waiting` receipt threshold and the
-    /// `reportTo` `turn_end` hold cap, in minutes (`0` disables `waiting`
-    /// receipts while keeping the default hold cap). Still honoured when set
+    /// Legacy combined setting for both the default `waiting` receipt threshold
+    /// and the `reportTo` `turn_end` hold cap, in minutes (`0` disables default
+    /// `waiting` receipts — subscriptions with an explicit `waitingAfterSeconds`
+    /// still fire — while keeping the default hold cap). Still honoured when set
     /// alone; overridden individually by `status_waiting_threshold_minutes` and
     /// `status_turn_end_hold_minutes`.
     #[serde(default, deserialize_with = "lenient_u32")]
     pub status_waiting_minutes: Option<u32>,
-    /// Minutes a session may wait on a permission prompt or a question before
-    /// the sessions watching it get a `waiting` status receipt (`0` = never,
-    /// `1..=1440`, default `5`; falls back to `status_waiting_minutes` if unset).
+    /// Default minutes a session may wait on a permission prompt or a question
+    /// before watching sessions without a per-subscription `waitingAfterSeconds`
+    /// get a `waiting` status receipt (`0` = off by default; subscriptions with
+    /// an explicit `waitingAfterSeconds` still fire, `1..=1440`, default `5`;
+    /// falls back to `status_waiting_minutes` if unset).
     #[serde(default, deserialize_with = "lenient_u32")]
     pub status_waiting_threshold_minutes: Option<u32>,
     /// Maximum minutes a `reportTo` `turn_end` receipt is held while waiting for
@@ -224,7 +227,7 @@ pub const DEFAULT_AGENT_MAX_SCHEDULED_MESSAGES_PER_HOUR: u32 = 120;
 /// Legacy default minutes for both the `waiting` receipt threshold and the
 /// `turn_end` hold cap.
 pub const DEFAULT_AGENT_STATUS_WAITING_MINUTES: u32 = 5;
-/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = never).
+/// Default minutes on a pending prompt before a `waiting` status receipt (`0` = off by default).
 pub const DEFAULT_AGENT_STATUS_WAITING_THRESHOLD_MINUTES: u32 = DEFAULT_AGENT_STATUS_WAITING_MINUTES;
 /// Default maximum minutes a `reportTo` `turn_end` receipt is held for busy children.
 pub const DEFAULT_AGENT_STATUS_TURN_END_HOLD_MINUTES: u32 = DEFAULT_AGENT_STATUS_WAITING_MINUTES;
@@ -295,12 +298,14 @@ impl AgentsSettings {
         (value > 0).then_some(value as usize)
     }
 
-    /// How long a pending prompt waits before a `waiting` status receipt, or
-    /// `None` when those receipts are off.
+    /// Default wait on a pending prompt before a `waiting` status receipt, or
+    /// `None` when default `waiting` receipts are off (subscriptions with an
+    /// explicit `waitingAfterSeconds` still fire).
     ///
     /// Precedence: `status_waiting_threshold_minutes` → legacy
     /// `status_waiting_minutes` → default (`5` minutes). Values above
-    /// [`MAX_AGENT_STATUS_MINUTES`] are clamped; `0` disables `waiting` receipts.
+    /// [`MAX_AGENT_STATUS_MINUTES`] are clamped; `0` disables default `waiting`
+    /// receipts.
     pub fn status_waiting_after(&self) -> Option<std::time::Duration> {
         let value = self
             .status_waiting_threshold_minutes

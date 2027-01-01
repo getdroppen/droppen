@@ -184,7 +184,7 @@ async fn a_replay_longer_than_the_event_channel_reopens_and_the_next_turn_reads_
             .expect("the turn after the reload")
         {
             Some(Event::Update(note)) => said.push(text_of(&note.update).to_string()),
-            Some(Event::Prompted(ended)) => break ended.expect("the turn ended"),
+            Some(Event::Prompted { result, .. }) => break result.expect("the turn ended"),
             Some(Event::Closed) | None => panic!("the agent went away"),
         }
     };
@@ -226,8 +226,8 @@ async fn a_replay_not_kept_is_read_and_let_go() {
             .expect("the turn after the reload")
         {
             Some(Event::Update(note)) => said.push(text_of(&note.update).to_string()),
-            Some(Event::Prompted(ended)) => {
-                assert_eq!(ended.expect("the turn ended").stop_reason, StopReason::EndTurn);
+            Some(Event::Prompted { result, .. }) => {
+                assert_eq!(result.expect("the turn ended").stop_reason, StopReason::EndTurn);
                 break;
             }
             Some(Event::Closed) | None => panic!("the agent went away"),

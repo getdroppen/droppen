@@ -155,6 +155,15 @@ impl CodexRuns {
             }
         }
         permit.claim(Source::Codex, id).map_err(|error| claim_refusal(error).to_string())?;
+        if !crate::sessions::codex::is_codex_archived(&self.host.paths, id).await {
+            return Err("Codex session is not archived".into());
+        }
+        if crate::sessions::codex::find_codex_session(&self.host.paths, id).await.is_some() {
+            return Err("Codex session is already active".into());
+        }
+        if let Some(picks) = self.host.picks.get() {
+            picks.clear_permission(Source::Codex, id);
+        }
         permit.ungate();
         unarchive_codex_session(&permit, &self.host.paths, id).await?;
         self.codex_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(id);

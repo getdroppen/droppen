@@ -35,8 +35,11 @@ pub(super) enum Slot {
     /// The receipts of a turn whose `reportTo` receipt is held, by when the
     /// turn ended: its key is written when the held one is.
     Sent(i64),
-    /// A pending prompt, by its request id, and when it was opened.
+    /// Legacy pending-prompt slot persisted before per-receiver waiting
+    /// delivery existed (kept so `restore` can finish pre-upgrade records).
     Waiting(String, i64),
+    /// A pending prompt for one receiver: `(request_id, created_ms, receiver)`.
+    WaitingFor(String, i64, String),
     /// A process gone, when it was seen gone; [`super::tick`]'s look keeps these to
     /// one per process.
     Exit(i64),
@@ -45,11 +48,12 @@ pub(super) enum Slot {
 }
 
 impl Slot {
-    fn flight(&self, subject: &str) -> String {
+    pub(super) fn flight(&self, subject: &str) -> String {
         match self {
             Slot::Turn(key, _) => format!("{subject}|turn|{key}"),
             Slot::Sent(at) => format!("{subject}|sent|{at}"),
             Slot::Waiting(request, _) => format!("{subject}|waiting|{request}"),
+            Slot::WaitingFor(request, _, receiver) => format!("{subject}|waiting|{request}|{receiver}"),
             Slot::Exit(at) => format!("{subject}|exit|{at}"),
             Slot::LoopLimit(receiver) => format!("{subject}|loop|{receiver}"),
         }
@@ -178,10 +182,10 @@ pub(super) fn settle(drive: &Drive, slot: &Slot, subject: &str) {
             }
         }),
         Slot::Waiting(request, at) => WatchStore(&drive.paths).update_last(subject, |last| {
-            if *at >= last.waiting_at {
-                last.waiting = Some(request.clone());
-                last.waiting_at = *at;
-            }
+            last.record_waiting_all(request, *at);
+        }),
+        Slot::WaitingFor(request, at, receiver) => WatchStore(&drive.paths).update_last(subject, |last| {
+            last.record_waiting_receiver(request, *at, receiver);
         }),
         Slot::Sent(_) | Slot::Exit(_) | Slot::LoopLimit(_) => {}
     }
@@ -430,7 +434,7 @@ pub(super) struct HeldFor {
 ///
 /// A row written by an earlier version reads back with the fields it lacks
 /// at their defaults, and its own extra ones ignored.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Notice {
     pub(super) event: StatusEvent,
     pub(super) subject: String,

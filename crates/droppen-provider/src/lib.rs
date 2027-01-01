@@ -24,6 +24,7 @@ pub mod idle_exit;
 pub mod models;
 mod operations;
 mod options;
+pub mod pending;
 pub mod permissions;
 mod prompt_store;
 pub mod questions;
@@ -41,7 +42,7 @@ pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_R
 pub use common::{AnswerOutcome, ApplyOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
+pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, LivePermission, LivePermissionPolicy, ProviderRuns, RunEntry, RunHost, RunState};
 pub use operations::{first_ahead_push, Sent};
 pub use options::{
     attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
@@ -61,146 +62,4 @@ use host::Timings;
 use operations::AHEAD_PUSH_WINDOW;
 
 #[cfg(test)]
-mod tests {
-    /// A burst of moves ahead between the same two accounts pushes once; a
-    /// different pair, or the same pair after the window, pushes again.
-    #[test]
-    fn a_burst_of_moves_ahead_between_two_accounts_pushes_once() {
-        let t0 = std::time::Instant::now();
-        assert!(super::first_ahead_push("burst-a", "burst-b", t0));
-        assert!(!super::first_ahead_push("burst-a", "burst-b", t0 + std::time::Duration::from_secs(60)));
-        assert!(super::first_ahead_push("burst-a", "burst-c", t0 + std::time::Duration::from_secs(61)));
-        assert!(super::first_ahead_push(
-            "burst-a",
-            "burst-b",
-            t0 + super::AHEAD_PUSH_WINDOW + std::time::Duration::from_secs(1)
-        ));
-    }
-
-    use super::*;
-
-    #[test]
-    fn the_attachment_suffix_is_what_the_transcript_parser_reads_back() {
-        let suffix = attachment_suffix(&["/tmp/a.png".to_string(), "/tmp/b.txt".to_string()]);
-        let split = droppen_sessions::util::parse_attachment_suffix(&format!("hi{suffix}"));
-        assert_eq!(split.text, "hi");
-        assert_eq!(split.images, ["/tmp/a.png"]);
-        assert_eq!(split.files[0].path, "/tmp/b.txt");
-    }
-
-    #[test]
-    fn the_three_account_states_are_distinguishable() {
-        assert_eq!(AccountChoice::from_request(None), AccountChoice::Unset);
-        assert_eq!(AccountChoice::from_request(Some(None)), AccountChoice::Local);
-        assert_eq!(AccountChoice::from_request(Some(Some("x".into()))), AccountChoice::Account("x".into()));
-        assert_eq!(AccountChoice::Local.named(), None, "null is not an account");
-        assert_eq!(
-            AccountChoice::from_start_request(Some(Some("x".into())), Some(AccountFrom::Start)),
-            AccountChoice::Rule("x".into()),
-            "an account the start rule named is the rule's, not a pick"
-        );
-        assert_eq!(AccountChoice::Rule("x".into()).named(), None, "and nothing binds it as somebody's choice");
-        assert_eq!(
-            AccountChoice::from_start_request(Some(Some("x".into())), None),
-            AccountChoice::Account("x".into())
-        );
-        assert_eq!(
-            AccountChoice::from_start_request(Some(None), Some(AccountFrom::Start)),
-            AccountChoice::Local
-        );
-    }
-
-    #[test]
-    fn an_environment_override_only_wins_when_it_is_a_positive_number() {
-        assert_eq!(env_ms("DROPPEN_DEFINITELY_UNSET_TIMEOUT", Duration::from_secs(7)), Duration::from_secs(7));
-    }
-
-    /// The runs map as a driver keeps its sessions' turns in it: a turn put
-    /// in is found by its session and source while it runs and not once it
-    /// has ended, follows its session to a new id along with the id the
-    /// watchdog reads, and goes when it is taken out.
-    #[test]
-    fn a_driver_s_turn_is_found_renamed_and_withdrawn_by_its_session() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let host = testing::injection_registry(home.path()).host.clone();
-
-        host.publish_run(Source::Claude, "first", RunEntry::resident_turn("first"));
-        assert!(host.running_run(Source::Claude, "first").is_some());
-        assert!(
-            host.running_run(Source::Codex, "first").is_none(),
-            "another source's session of that id has none"
-        );
-
-        host.rename_run(Source::Claude, "first", "second");
-        assert!(host.run_injection(Source::Claude, "first").is_none(), "gone from the old id");
-        let run = host.running_run(Source::Claude, "second").expect("under the new id");
-        assert_eq!(run.state.lock().expect("run state").current_id, "second", "the id the watchdog reads");
-
-        run.state.lock().expect("run state").state = InjectionRunState::Ok;
-        assert!(host.running_run(Source::Claude, "second").is_none(), "an ended turn is not running");
-        assert!(host.run_injection(Source::Claude, "second").is_some(), "though it is still in the map");
-        host.withdraw_run(Source::Claude, "second");
-        assert!(host.run_injection(Source::Claude, "second").is_none());
-    }
-
-    #[test]
-    fn startup_mcp_sweep_preserves_live_and_post_snapshot_files() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let registry = testing::injection_registry(home.path());
-        let dir = registry.instance.ensure_mcp_configs().expect("mcp_configs dir");
-
-        let orphan_json = dir.join("codex-orphan.json");
-        let orphan_tmp = dir.join(".claude-crashed.json.tmp");
-        let live_json = dir.join("claude-adopted.json");
-        let unmanaged = dir.join("README.txt");
-        for path in [&orphan_json, &orphan_tmp, &live_json, &unmanaged] {
-            std::fs::write(path, b"{}").expect("write");
-        }
-
-        let candidates = registry.snapshot_mcp_config_candidates();
-
-        // Simulate a concurrent respawn writing a brand-new config and temp file
-        // while `adopt_all` is running after the pre-adoption snapshot.
-        let respawned_json = dir.join("claude-respawned.json");
-        let respawned_tmp = dir.join(".claude-respawned.json.1234.tmp");
-        std::fs::write(&respawned_json, b"{}").expect("write respawned");
-        std::fs::write(&respawned_tmp, b"{}").expect("write respawned tmp");
-
-        let live = std::collections::HashSet::from(["claude-adopted.json".to_string()]);
-        let removed = registry.sweep_orphan_mcp_configs(&candidates, &live);
-        assert_eq!(removed, 2);
-        assert!(!orphan_json.exists(), "pre-boot orphan json should be swept");
-        assert!(!orphan_tmp.exists(), "pre-boot orphan tmp should be swept");
-        assert!(live_json.exists(), "adopted live config must survive");
-        assert!(unmanaged.exists(), "unmanaged files must survive");
-        assert!(respawned_json.exists(), "file created after snapshot must survive");
-        assert!(respawned_tmp.exists(), "in-flight tmp created after snapshot must survive");
-    }
-
-    #[test]
-    fn extra_secrets_are_redacted_alongside_accounts_and_patterns() {
-        struct StaticSecrets(Vec<String>);
-        impl ExtraSecrets for StaticSecrets {
-            fn secrets(&self) -> Vec<String> {
-                self.0.clone()
-            }
-        }
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let registry = testing::injection_registry(home.path());
-        registry.host.attach_extra_secrets(Arc::new(StaticSecrets(vec![
-            "Bearer example-mcp-aaaaaaaa".to_string(),
-            "example-env-bbbbbbbb".to_string(),
-        ])));
-
-        let raw = "401 for Bearer example-mcp-aaaaaaaa (bare: example-mcp-aaaaaaaa) and env example-env-bbbbbbbb plus sk-ant-cccccccccccc";
-        let redacted = registry.host.redact(raw);
-        assert!(!redacted.contains("example-mcp-aaaaaaaa"), "{redacted}");
-        assert!(!redacted.contains("example-env-bbbbbbbb"), "{redacted}");
-        assert!(!redacted.contains("cccccccccccc"), "{redacted}");
-        assert_eq!(
-            redacted,
-            "401 for [redacted] (bare: [redacted]) and env [redacted] plus sk-ant-\u{2026}[redacted]"
-        );
-    }
-}
+mod tests;

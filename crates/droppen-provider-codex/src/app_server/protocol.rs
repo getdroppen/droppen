@@ -172,7 +172,7 @@ impl SandboxPolicy {
     /// The policy a Droppen permission id runs its turns under, as
     /// [`build_message`] sends it. `None` for an id Codex has no mode for,
     /// which [`codex_permission_flags`] refuses.
-    fn of_permission(permission: &str) -> Option<Self> {
+    pub(super) fn of_permission(permission: &str) -> Option<Self> {
         match permission {
             "auto" | "workspace-write" => Some(Self::WorkspaceWrite),
             "read-only" => Some(Self::ReadOnly),
@@ -183,7 +183,7 @@ impl SandboxPolicy {
 
     /// The policy a turn or a thread is under, in either shape Codex writes
     /// it: a `sandboxPolicy` object's `type`, or a thread's `sandbox` string.
-    fn of_value(value: &Value) -> Option<Self> {
+    pub(super) fn of_value(value: &Value) -> Option<Self> {
         match value.get("type").and_then(Value::as_str).or_else(|| value.as_str())? {
             "workspaceWrite" | "workspace-write" => Some(Self::WorkspaceWrite),
             "readOnly" | "read-only" => Some(Self::ReadOnly),

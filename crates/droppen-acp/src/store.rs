@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
@@ -16,6 +15,10 @@ use serde_json::{Map, Value};
 use crate::transcript::{
     parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id, AcpResumable,
 };
+
+mod archive;
+
+pub use archive::{archive_file, is_same_hard_linked_file, unarchive_file};
 
 /// Maximum length of an ACP agent id slug.
 pub const MAX_AGENT_ID: usize = 64;
@@ -242,16 +245,22 @@ impl TranscriptStore {
         }
     }
 
-    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`.
-    pub async fn purge_archived(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
+    /// Delete archived transcripts whose mtime is at or before `cutoff_ms`,
+    /// calling `acquire_lock` once per candidate file before re-checking and
+    /// deleting.
+    pub async fn purge_archived<L, Fut>(&self, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), acquire_lock: L) -> Purged
+    where
+        L: Fn() -> Fut,
+        Fut: std::future::Future,
+    {
         let mut purged = Purged::default();
         match self.layout {
             Layout::Flat => {
-                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &mut purged).await;
+                purge_archived_dir(&self.root.join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
             }
             Layout::PerAgent => {
                 for agent in self.agent_dirs().await {
-                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &mut purged).await;
+                    purge_archived_dir(&self.root.join(&agent).join("archived"), cutoff_ms, skip, &acquire_lock, &mut purged).await;
                 }
             }
         }
@@ -307,29 +316,6 @@ impl TranscriptStore {
         }
         false
     }
-}
-
-/// Move `from` into `to` (creating `to`'s parent directory) and stamp `to`'s
-/// mtime to `SystemTime::now()` so `purge_archived` measures age from the
-/// archive instant rather than the session's last edit.
-pub async fn archive_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    if let Some(parent) = to.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::rename(from, to).await?;
-    let path = to.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
-    })
-    .await;
-    Ok(())
-}
-
-/// Move an archived transcript back to its active path.
-pub async fn unarchive_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    tokio::fs::rename(from, to).await
 }
 
 async fn probe_candidates(candidates: &[PathBuf; 2], id: &str) -> DiskPresence {
@@ -495,89 +481,4 @@ impl Transcripts for AcpTranscriptSource {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_transcript(id: &str, agent: &str) -> String {
-        format!(
-            "{{\"type\":\"session\",\"id\":\"{id}\",\"agent\":\"{agent}\",\"agentSessionId\":\"a-1\",\"cwd\":\"/tmp\",\"timestamp\":\"2026-01-01T00:00:00Z\"}}\n\
-             {{\"type\":\"user\",\"text\":\"hello world\",\"images\":[],\"files\":[],\"timestamp\":\"2026-01-01T00:00:01Z\"}}\n\
-             {{\"type\":\"assistant\",\"text\":\"hi back\",\"timestamp\":\"2026-01-01T00:00:02Z\"}}\n"
-        )
-    }
-
-    #[test]
-    fn valid_agent_id_enforces_slug_rules() {
-        assert!(valid_agent_id("my-agent-1"));
-        assert!(valid_agent_id("0a"));
-        assert!(!valid_agent_id(""));
-        assert!(!valid_agent_id("-leading"));
-        assert!(!valid_agent_id("Upper"));
-        assert!(!valid_agent_id("has_under"));
-        assert!(!valid_agent_id(&"a".repeat(MAX_AGENT_ID + 1)));
-    }
-
-    #[tokio::test]
-    async fn flat_store_locate_archive_unarchive_and_purge() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(home.path().to_path_buf());
-        let store = TranscriptStore::of(&paths, "agy-transcripts", Layout::Flat);
-        let id = "11111111-2222-3333-4444-555555555555";
-        let path = store.flat_file(id).expect("valid flat path");
-        tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
-        tokio::fs::write(&path, sample_transcript(id, "agy")).await.unwrap();
-
-        assert_eq!(store.locate_flat(id).await, Some(path.clone()));
-        assert!(store.has_any_active().await);
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-        assert_eq!(store.disk_presence("../escape").await, DiskPresence::Missing);
-        assert!(store.find_session(&paths, Source::Agy, id).await.is_some());
-        assert_eq!(store.list_sessions(&paths, Source::Agy, false, None).await.len(), 1);
-
-        // Archive moves file under archived/ and preserves disk presence.
-        let archived = store.flat_archived_file(id).expect("archived path");
-        archive_file(&path, &archived).await.expect("archive");
-        assert!(store.locate_flat(id).await.is_none());
-        assert!(!store.has_any_active().await);
-        assert_eq!(store.locate_flat_archived(id).await, Some(archived.clone()));
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-        assert_eq!(store.list_sessions(&paths, Source::Agy, true, None).await.len(), 1);
-
-        // Purge with skip=true keeps it; skip=false deletes it when cutoff is in the future.
-        let future_ms = i64::MAX / 2;
-        let skipped = store.purge_archived(future_ms, &|_| true).await;
-        assert_eq!(skipped.sessions, 0);
-        assert!(store.locate_flat_archived(id).await.is_some());
-
-        // Unarchive restores active path.
-        unarchive_file(&archived, &path).await.expect("unarchive");
-        assert!(store.locate_flat(id).await.is_some());
-        assert!(store.locate_flat_archived(id).await.is_none());
-
-        archive_file(&path, &archived).await.expect("re-archive");
-        let purged = store.purge_archived(future_ms, &|_| false).await;
-        assert_eq!(purged.sessions, 1);
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Missing);
-    }
-
-    #[tokio::test]
-    async fn per_agent_store_discovers_and_archives_across_agents() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(home.path().to_path_buf());
-        let store = TranscriptStore::of(&paths, "acp-transcripts", Layout::PerAgent);
-        let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let agent_dir = store.agent_dir("alpha").expect("valid agent");
-        tokio::fs::create_dir_all(&agent_dir).await.unwrap();
-        let file = agent_dir.join(format!("{id}.jsonl"));
-        tokio::fs::write(&file, sample_transcript(id, "alpha")).await.unwrap();
-
-        assert_eq!(store.agent_dirs().await, vec!["alpha"]);
-        assert_eq!(store.locate_agent(id).await, Some(("alpha".to_string(), file.clone())));
-        assert_eq!(store.disk_presence(id).await, DiskPresence::Present);
-
-        let archived = agent_dir.join("archived").join(format!("{id}.jsonl"));
-        archive_file(&file, &archived).await.expect("archive");
-        assert!(store.locate_agent(id).await.is_none());
-        assert_eq!(store.locate_agent_archived(id).await.map(|(a, _)| a), Some("alpha".to_string()));
-    }
-}
+mod tests;

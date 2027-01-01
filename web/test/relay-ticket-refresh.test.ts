@@ -366,6 +366,7 @@ interface HarnessOptions {
   now?: () => number;
   useRealTicketHttp?: boolean;
   renewTimeoutMs?: number;
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
 async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOptions = {}) {
@@ -473,7 +474,7 @@ async function setupHarness(t: { after(fn: () => void): void }, opts: HarnessOpt
     account,
     storage: null,
     now: opts.now,
-    fetchImpl: async () => new Response(null, { status: 204 }),
+    fetchImpl: opts.fetchImpl ?? (async () => new Response(null, { status: 204 })),
     makeLink: (entry, ticket) =>
       new RelayLink({
         relay: entry.id,
@@ -735,7 +736,12 @@ test("ticket refresh on 401 session expired: auto-renews session and connects; i
 });
 
 test("onlyRelay move refreshes stale ticket on target relay and moves cleanly without disturbing refusal state", async (t) => {
-  const h = await setupHarness(t, { relays: [RELAY1, RELAY2] });
+  let allowR2Ping = false;
+  const h = await setupHarness(t, {
+    relays: [RELAY1, RELAY2],
+    // Keep r-2 unmeasured during the initial connect so m-2 deterministically lands on r-1 instead of racing ping jitter.
+    fetchImpl: async (input) => new Response(null, { status: !allowR2Ping && input.startsWith("https://r-2.test/") ? 503 : 204 }),
+  });
   // Open both r-1 and r-2 while only m-1 exists (so r-2 holds an open link with peers = [m-1]).
   const r2 = h.relayMap.get("r-2")!;
   await h.pool.ready();
@@ -753,6 +759,7 @@ test("onlyRelay move refreshes stale ticket on target relay and moves cleanly wi
   assert.equal(ch2.route?.kind === "relay" ? ch2.route.relay.id : null, "r-1");
 
   // Auto-failback moves ch2 onto r-2 via onlyRelay="r-2" (r-2 still holds the old [m-1] ticket!).
+  allowR2Ping = true;
   const moved = await ch2.move(new Set(["r-1"]), "r-2");
   assert.equal(moved, true, "onlyRelay move refreshed r-2 ticket and succeeded");
   assert.equal(ch2.route?.kind === "relay" ? ch2.route.relay.id : null, "r-2");

@@ -509,6 +509,7 @@ const archiveHere = async () => {
 };
 /** The row's or the folder's own menu in the list. */
 async function rowMenu(row: string) {
+  await until(`row ${row}`, () => $(`[data-ctx-row="${row}"]`) !== null);
   const el = $(`[data-ctx-row="${row}"]`);
   assert.ok(el, `no row ${row}`);
   await act(async () => {
@@ -516,6 +517,18 @@ async function rowMenu(row: string) {
     await sleep(30);
   });
   await until("the row's menu", () => items().length > 0);
+}
+
+/** Wait for directory grouping to render the folder header ending with `suffix`. */
+async function folderRow(suffix: string): Promise<string> {
+  let folder: string | undefined;
+  await until(`folder ${suffix}`, () => {
+    folder = $$("[data-ctx-row]")
+      .map((el) => el.dataset.ctxRow!)
+      .find((row) => row.startsWith("h:") && row.endsWith(suffix));
+    return folder !== undefined;
+  });
+  return folder!;
 }
 
 test("archiving from the session's page: the tasks that go on sending to it are named first", async (t) => {
@@ -753,8 +766,7 @@ test("a whole folder, and gone from the list before the question: it is asked no
         if (!tasks) state.schedules = { ...state.schedules, schedules: [] };
       });
       const release = held(answers, "GET /api/schedules");
-      const folder = $$("[data-ctx-row]").map((el) => el.dataset.ctxRow!).find((row) => row.startsWith("h:") && row.endsWith("/shop-api"));
-      await rowMenu(folder!);
+      await rowMenu(await folderRow("/shop-api"));
       await choose("archive all (2)");
       await go("/settings");
       await until("another page", () => $("[data-ctx-row]") === null);
@@ -777,8 +789,7 @@ test("archiving a whole folder: the tasks are added to the question it always as
     // Out of the pinned ones, into its folder.
     state.sessions.get(HERE)!.summary.pinned = false;
   });
-  const folder = $$("[data-ctx-row]").map((el) => el.dataset.ctxRow!).find((row) => row.startsWith("h:") && row.endsWith("/shop-api"));
-  await rowMenu(folder!);
+  await rowMenu(await folderRow("/shop-api"));
   await choose("archive all (2)");
   await until("the question", () => $(QUESTION) !== null);
   assert.equal($$(QUESTION).length, 1);

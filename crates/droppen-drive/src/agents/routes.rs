@@ -113,7 +113,7 @@ use super::store::{self, AgentAccount, AgentSessionMeta};
 #[cfg(test)]
 use super::token::AgentsCaller;
 #[cfg(test)]
-use lifecycle::register_archive_task_done_waiter;
+use lifecycle::{register_archive_task_done_waiter, register_unarchive_task_done_waiter};
 #[cfg(test)]
 use resolve::{account_pick, AccountPick};
 

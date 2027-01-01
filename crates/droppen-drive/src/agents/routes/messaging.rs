@@ -62,6 +62,7 @@ pub async fn list_agents(
         bindings,
         sessions,
         caller_summary,
+        ..
     } = AgentRequestCtx::load(drive, &caller, scope_filter).await?;
 
     let pending_perms = drive.injections.host.permissions().all_pending();
@@ -202,7 +203,10 @@ pub async fn send_agent_message(
 ) -> Result<Json<SendAgentMessageResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions, caller_summary, ..
+        scope,
+        sessions,
+        caller_summary,
+        ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let message = body.message.trim();
@@ -239,7 +243,7 @@ pub async fn send_agent_message(
 
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible_targets, &all_meta).await?;
 
     if resolved.source() == caller.source() && resolved.id() == caller.id() {
         return Err(ApiError::bad_request("cannot send a message to yourself"));
@@ -283,7 +287,7 @@ pub async fn cancel_agent_queued_message(
     ApiJson(body): ApiJson<CancelQueuedMessageBody>,
 ) -> Result<Json<CancelQueuedMessageResponse>, ApiError> {
     let drive = &state.drive;
-    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
+    let AgentRequestCtx { scope, sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let qid = body.qid.trim();
     if qid.is_empty() {
@@ -299,7 +303,7 @@ pub async fn cancel_agent_queued_message(
 
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible_targets, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible_targets, &all_meta).await?;
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
@@ -386,14 +390,14 @@ async fn read_transcript_common(
 ) -> Result<Json<ReadAgentTranscriptResponse>, ApiError> {
     let drive = &state.drive;
     // Read-only access admits non-chat external sessions as well as owned sessions.
-    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
+    let AgentRequestCtx { scope, sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let limit = limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT).clamp(1, MAX_TRANSCRIPT_LIMIT);
     let include_tools = include_tools.unwrap_or(false);
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &target, scope, &eligible, &all_meta).await?;
     let source = resolved.source();
     let id = resolved.id().to_string();
     let target_ref = key_of(source, &id);

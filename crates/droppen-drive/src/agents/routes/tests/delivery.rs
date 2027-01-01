@@ -758,3 +758,435 @@ async fn what_a_send_answers_wraps_and_records_word_for_word() {
         "and none for what was refused"
     );
 }
+
+/// Run `req` on a spawned task while holding `MockReader::find` for `id`,
+/// invoke `land` once the request enters the recheck window (after `listed()`
+/// has already returned), release the gate, and return the handler's result.
+async fn resolve_with_transcript_landing<F, T>(cfg: &Arc<Mutex<HarnessConfig>>, id: &str, req: F, land: impl FnOnce()) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let (entered, release) = gate_find(cfg, id);
+    let handle = tokio::spawn(req);
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("recheck reached find_summary")
+        .expect("entered");
+    land();
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("request finished in time")
+        .expect("joined")
+}
+
+/// Seed a mock session file with customizable `cwd` and `parent_id` fields.
+fn add_session_with_fields(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>, id: &str, scope: SessionScope, cwd: Option<&str>, parent_id: Option<&str>) {
+    let file = dir.join(format!("claude-{id}.jsonl"));
+    std::fs::write(&file, format!("hello from {id}\n")).expect("write transcript");
+    cfg.lock().unwrap().sessions.insert(
+        (Source::Claude, id.to_string()),
+        MockSession {
+            source: Source::Claude,
+            id: id.to_string(),
+            scope,
+            cwd: cwd.map(str::to_owned),
+            parent_id: parent_id.map(str::to_owned),
+            file,
+            agent_name: None,
+            status: SessionStatus::Idle,
+            updated_at: "2026-10-10T00:00:00.000Z".to_string(),
+        },
+    );
+}
+
+/// A freshly started owned session whose transcript hits disk after `listed()`
+/// ran and before `resolve_target`'s `find_summary` recheck is still admitted
+/// under the list's rules rather than rejected as 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_resident_whose_transcript_lands_before_recheck_is_delivered() {
+    use crate::agents::status::{subscribe_agent_status, SubscribeStatusBody};
+
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "target".to_string()));
+
+    let sent = resolve_with_transcript_landing(
+        &cfg,
+        "target",
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(to_target("arrived mid-resolve", SendDeliveryMode::Queue, None)),
+        ),
+        || add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo"),
+    )
+    .await
+    .expect("owned transcript landing before recheck must not 404")
+    .0;
+    assert!(sent.accepted);
+    assert_eq!(sent.target, "claude/target");
+    assert_eq!(delivered(&cfg, "target", "arrived mid-resolve"), 1);
+
+    // A freshly started session with known non-chat `meta.cwd` is still
+    // admitted when its on-disk transcript lands before writing its `cwd` line.
+    cfg.lock().unwrap().residents.insert((Source::Claude, "meta-no-cwd".to_string()));
+    store::save_meta(
+        &state.paths,
+        Source::Claude,
+        "meta-no-cwd",
+        &AgentSessionMeta {
+            created_by: "claude/sender".to_string(),
+            report_to: "claude/sender".to_string(),
+            cwd: Some("/repo".to_string()),
+            agent_name: None,
+            account: None,
+            permission: None,
+            permission_source: None,
+            created_at: "2026-10-10T00:00:00.000Z".to_string(),
+        },
+    );
+    let sent_meta = resolve_with_transcript_landing(
+        &cfg,
+        "meta-no-cwd",
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SendAgentMessageBody {
+                target: "claude/meta-no-cwd".to_string(),
+                message: "meta cwd covers early transcript".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                queue_position: None,
+                reason: None,
+                idempotency_key: None,
+            }),
+        ),
+        || add_session_with_fields(dir.path(), &cfg, "meta-no-cwd", SessionScope::Owned, None, None),
+    )
+    .await
+    .expect("owned resident with known non-chat meta.cwd must be admitted")
+    .0;
+    assert!(sent_meta.accepted);
+    assert_eq!(delivered(&cfg, "meta-no-cwd", "meta cwd covers early transcript"), 1);
+
+    // The `ScopeFilter::All` callers (`read_session` and `subscribe_status`)
+    // admit an owned resident landing in the same window too.
+    for id in ["read-fresh", "watch-fresh"] {
+        cfg.lock().unwrap().residents.insert((Source::Claude, id.to_string()));
+    }
+
+    let read_resp = resolve_with_transcript_landing(
+        &cfg,
+        "read-fresh",
+        read_agent_transcript_by_target(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiQuery(ReadAgentTranscriptByTargetQuery {
+                target: "claude/read-fresh".to_string(),
+                limit: None,
+                include_tools: None,
+            }),
+        ),
+        || add_session(dir.path(), &cfg, "read-fresh", SessionScope::Owned, "/repo"),
+    )
+    .await
+    .expect("owned transcript landing before recheck must be readable")
+    .0;
+    assert_eq!(read_resp.target, "claude/read-fresh");
+
+    let sub_resp = resolve_with_transcript_landing(
+        &cfg,
+        "watch-fresh",
+        subscribe_agent_status(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SubscribeStatusBody {
+                target: "claude/watch-fresh".to_string(),
+                events: vec!["waiting".to_string()],
+                waiting_after_seconds: None,
+            }),
+        ),
+        || add_session(dir.path(), &cfg, "watch-fresh", SessionScope::Owned, "/repo"),
+    )
+    .await
+    .expect("owned transcript landing before recheck must be subscribable")
+    .0;
+    assert_eq!(sub_resp.target, "claude/watch-fresh");
+}
+
+/// An instant chat (direct path, symlinked path, or opening lines before `cwd`
+/// is written) whose transcript lands between `listed()` and `resolve_target`'s
+/// `find_summary` recheck is still rejected with 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn instant_chat_whose_transcript_lands_before_recheck_still_returns_404() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+
+    let chats = chats_cwd(&state.paths);
+    std::fs::create_dir_all(&chats).expect("chats dir");
+    let linked = dir.path().join("chat-link");
+    std::os::unix::fs::symlink(&chats, &linked).expect("chat symlink");
+
+    let direct = chats.to_string_lossy().into_owned();
+    let symlinked = linked.to_string_lossy().into_owned();
+
+    for (id, cwd) in [
+        ("chat-fresh", Some(direct.as_str())),
+        ("chat-link-fresh", Some(symlinked.as_str())),
+        ("chat-no-cwd-yet", None),
+    ] {
+        cfg.lock().unwrap().residents.insert((Source::Claude, id.to_string()));
+        let err = resolve_with_transcript_landing(
+            &cfg,
+            id,
+            send_agent_message(
+                State(state.clone()),
+                caller_of("sender"),
+                ApiJson(SendAgentMessageBody {
+                    target: format!("claude/{id}"),
+                    message: "must not reach instant chat".to_string(),
+                    delivery: SendDeliveryMode::Queue,
+                    queue_position: None,
+                    reason: None,
+                    idempotency_key: None,
+                }),
+            ),
+            || add_session_with_fields(dir.path(), &cfg, id, SessionScope::Owned, cwd, None),
+        )
+        .await
+        .expect_err("instant chat must stay 404");
+        assert_eq!(err.status(), StatusCode::NOT_FOUND, "{id}: {}", err.body());
+        assert_eq!(
+            err.body()["error"].as_str(),
+            Some(format!("target session not found: claude/{id}").as_str())
+        );
+        assert_eq!(delivered(&cfg, id, "must not reach instant chat"), 0);
+    }
+}
+
+/// An external session whose transcript lands between `listed()` and
+/// `resolve_target`'s `find_summary` recheck is still rejected with 404 on
+/// owned-only routes, and rejected as external on status subscriptions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_session_whose_transcript_lands_before_recheck_still_returns_404() {
+    use crate::agents::status::{subscribe_agent_status, SubscribeStatusBody};
+
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "ext-fresh".to_string()));
+
+    let err = resolve_with_transcript_landing(
+        &cfg,
+        "ext-fresh",
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SendAgentMessageBody {
+                target: "claude/ext-fresh".to_string(),
+                message: "must not reach external".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                queue_position: None,
+                reason: None,
+                idempotency_key: None,
+            }),
+        ),
+        || add_session(dir.path(), &cfg, "ext-fresh", SessionScope::External, "/repo"),
+    )
+    .await
+    .expect_err("external session must stay 404 on send");
+    assert_eq!(err.status(), StatusCode::NOT_FOUND, "{}", err.body());
+    assert_eq!(err.body()["error"].as_str(), Some("target session not found: claude/ext-fresh"));
+    assert_eq!(delivered(&cfg, "ext-fresh", "must not reach external"), 0);
+
+    // On `ScopeFilter::All` (`subscribe_status`), an external session landing
+    // in the same window must still hit the external-session refusal rather
+    // than falling through to `FreshResident`.
+    cfg.lock().unwrap().residents.insert((Source::Claude, "ext-sub".to_string()));
+    let err = resolve_with_transcript_landing(
+        &cfg,
+        "ext-sub",
+        subscribe_agent_status(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SubscribeStatusBody {
+                target: "claude/ext-sub".to_string(),
+                events: vec!["waiting".to_string()],
+                waiting_after_seconds: None,
+            }),
+        ),
+        || add_session(dir.path(), &cfg, "ext-sub", SessionScope::External, "/repo"),
+    )
+    .await
+    .expect_err("external session must still be refused for status subscription");
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{}", err.body());
+    assert_eq!(
+        err.body()["error"].as_str(),
+        Some("an external session is not driven by Droppen and never sends status events")
+    );
+}
+
+/// A delegated subagent thread (`parent_id` set) whose transcript lands before
+/// `resolve_target`'s `find_summary` recheck is still rejected with 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegated_subagent_whose_transcript_lands_before_recheck_still_returns_404() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "subagent-fresh".to_string()));
+
+    let err = resolve_with_transcript_landing(
+        &cfg,
+        "subagent-fresh",
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(SendAgentMessageBody {
+                target: "claude/subagent-fresh".to_string(),
+                message: "must not reach subagent".to_string(),
+                delivery: SendDeliveryMode::Queue,
+                queue_position: None,
+                reason: None,
+                idempotency_key: None,
+            }),
+        ),
+        || add_session_with_fields(dir.path(), &cfg, "subagent-fresh", SessionScope::Owned, Some("/repo"), Some("parent-1")),
+    )
+    .await
+    .expect_err("delegated subagent must stay 404");
+    assert_eq!(err.status(), StatusCode::NOT_FOUND, "{}", err.body());
+    assert_eq!(err.body()["error"].as_str(), Some("target session not found: claude/subagent-fresh"));
+    assert_eq!(delivered(&cfg, "subagent-fresh", "must not reach subagent"), 0);
+}
+
+/// A summary admitted via `find_summary` receives the live driver state overlay
+/// (`status`, `activity`, `resident`) matching rows from `listed()`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_resident_summary_landing_before_recheck_gets_driver_overlay() {
+    use droppen_sessions::{ScopeFilter, SessionActivity};
+
+    let (dir, state, cfg) = build_harness();
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert((Source::Claude, "busy-fresh".to_string()));
+        guard.busy_sessions.insert((Source::Claude, "busy-fresh".to_string()));
+    }
+
+    let drive = state.drive.clone();
+    let resolved = resolve_with_transcript_landing(
+        &cfg,
+        "busy-fresh",
+        async move { resolve_target(&drive, "claude/busy-fresh", ScopeFilter::Owned, &[], &HashMap::new()).await },
+        || add_session(dir.path(), &cfg, "busy-fresh", SessionScope::Owned, "/repo"),
+    )
+    .await
+    .expect("busy fresh resident must resolve to Summary");
+
+    let ResolvedTarget::Summary(summary) = resolved else {
+        panic!("expected ResolvedTarget::Summary after transcript landed");
+    };
+    assert_eq!(summary.status, SessionStatus::Running);
+    assert_eq!(summary.activity, SessionActivity::Working);
+    assert!(summary.resident.0.is_some(), "live resident overlay must be populated");
+}
+
+/// `list_pending` filtered by `target` includes a session resolved through the
+/// `find_summary` recheck even when it was absent from the earlier `listed()`
+/// snapshot and has no `agent-meta` entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_pending_includes_target_whose_transcript_lands_before_recheck() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    cfg.lock().unwrap().residents.insert((Source::Claude, "pending-fresh".to_string()));
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-fresh", "pending-fresh", "Bash: ls"), 10_000);
+
+    let resp = resolve_with_transcript_landing(
+        &cfg,
+        "pending-fresh",
+        list_pending(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiQuery(ListPendingQuery {
+                target: Some("claude/pending-fresh".to_string()),
+                cwd: None,
+            }),
+        ),
+        || add_session(dir.path(), &cfg, "pending-fresh", SessionScope::Owned, "/repo"),
+    )
+    .await
+    .expect("list_pending must resolve and return pending prompt")
+    .0;
+    assert_eq!(resp.total, 1);
+    assert_eq!(resp.permissions.len(), 1);
+    assert_eq!(resp.permissions[0].request_id, "perm-fresh");
+    assert_eq!(resp.permissions[0].session_ref, "claude/pending-fresh");
+
+    // An unwritten live resident with no `agent-meta` (indistinguishable from
+    // an instant chat before its transcript lands) stays excluded (`total == 0`),
+    // while an unwritten resident spawned via `start_session` (`agent-meta`
+    // present) continues to report its pending prompt.
+    {
+        let mut guard = cfg.lock().unwrap();
+        guard.residents.insert((Source::Claude, "unwritten-no-meta".to_string()));
+        guard.residents.insert((Source::Claude, "unwritten-with-meta".to_string()));
+    }
+    store::save_meta(
+        &state.paths,
+        Source::Claude,
+        "unwritten-with-meta",
+        &AgentSessionMeta {
+            created_by: "claude/sender".to_string(),
+            report_to: "claude/sender".to_string(),
+            cwd: Some("/repo".to_string()),
+            agent_name: None,
+            account: None,
+            permission: None,
+            permission_source: None,
+            created_at: "2026-10-10T00:00:00.000Z".to_string(),
+        },
+    );
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-no-meta", "unwritten-no-meta", "Bash: id"), 10_000);
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("perm-with-meta", "unwritten-with-meta", "Bash: pwd"), 10_000);
+
+    let without_meta = list_pending(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiQuery(ListPendingQuery {
+            target: Some("claude/unwritten-no-meta".to_string()),
+            cwd: None,
+        }),
+    )
+    .await
+    .expect("list_pending without meta succeeds")
+    .0;
+    assert_eq!(without_meta.total, 0);
+    assert!(without_meta.permissions.is_empty());
+
+    let with_meta = list_pending(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiQuery(ListPendingQuery {
+            target: Some("claude/unwritten-with-meta".to_string()),
+            cwd: None,
+        }),
+    )
+    .await
+    .expect("list_pending with meta succeeds")
+    .0;
+    assert_eq!(with_meta.total, 1);
+    assert_eq!(with_meta.permissions[0].request_id, "perm-with-meta");
+}

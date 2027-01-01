@@ -26,8 +26,8 @@ use super::super::store::{self, AuditAction};
 use super::super::token::AgentsCaller;
 use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
 use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
-use super::store::{Held, WatchStore, HELD_PREFIX};
-use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, POLL_INTERVAL};
+use super::store::{effective_waiting_after, Held, WatchStore, HELD_PREFIX};
+use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, MAX_WAITING_AFTER_SECONDS, MIN_WAITING_AFTER_SECONDS, POLL_INTERVAL};
 
 /// Choose which status events of another session (or `"*"` for all) the caller receives.
 pub const AGENTS_STATUS_SUBSCRIBE_PATH: &str = "/api/agents/status/subscribe";
@@ -243,6 +243,10 @@ pub struct SubscribeStatusBody {
     /// Exactly the events to receive (`turn_end`, `error`, `exit`, `waiting`);
     /// empty unsubscribes.
     pub events: Vec<String>,
+    /// Optional per-subscription `waiting` threshold in seconds (`10..=86400`);
+    /// valid only when `events` includes `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_after_seconds: Option<u32>,
 }
 
 /// Response of `POST /api/agents/status/subscribe`.
@@ -255,6 +259,10 @@ pub struct SubscribeStatusResponse {
     pub events: Vec<StatusEvent>,
     /// Whether the caller is the target's `reportTo`, whose default this replaced.
     pub report_to: bool,
+    /// Effective `waiting` threshold in seconds for this target, or omitted if
+    /// no `waiting` receipts will be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_after_seconds: Option<u32>,
 }
 
 /// Request body of `POST /api/agents/status/receipts`.
@@ -282,6 +290,73 @@ fn parse_events(raw: &[String]) -> Result<BTreeSet<StatusEvent>, ApiError> {
         .collect()
 }
 
+fn validate_waiting_after(events: &BTreeSet<StatusEvent>, waiting_after_seconds: Option<u32>) -> Result<Option<u32>, ApiError> {
+    let Some(seconds) = waiting_after_seconds else {
+        return Ok(None);
+    };
+    if !events.contains(&StatusEvent::Waiting) {
+        return Err(ApiError::bad_request("waitingAfterSeconds requires 'waiting' in events"));
+    }
+    if !(MIN_WAITING_AFTER_SECONDS..=MAX_WAITING_AFTER_SECONDS).contains(&seconds) {
+        return Err(ApiError::bad_request(format!(
+            "waitingAfterSeconds must be between {MIN_WAITING_AFTER_SECONDS} and {MAX_WAITING_AFTER_SECONDS}"
+        )));
+    }
+    Ok(Some(seconds))
+}
+
+fn format_subscribe_audit(scope: &str, names: &[&str], waiting_after_seconds: Option<u32>) -> (String, String) {
+    match waiting_after_seconds {
+        Some(secs) => (
+            format!("status events{scope}: [{}] (waitingAfterSeconds={secs})", names.join(", ")),
+            format!("{};waitingAfterSeconds={secs}", names.join(",")),
+        ),
+        None => (format!("status events{scope}: [{}]", names.join(", ")), names.join(",")),
+    }
+}
+
+async fn subscribe_wildcard(
+    drive: &Drive,
+    caller: &AgentsCaller,
+    events: BTreeSet<StatusEvent>,
+    waiting_after_seconds: Option<u32>,
+    default_waiting: Option<std::time::Duration>,
+) -> Result<Json<SubscribeStatusResponse>, ApiError> {
+    validate_caller(drive, caller, None).await?;
+    if events.iter().any(|event| !event.allowed_for_wildcard()) {
+        return Err(ApiError::bad_request(
+            "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
+        ));
+    }
+    let caller_ref = caller.key();
+    WatchStore(&drive.paths).set_wildcard(&caller_ref, &events, waiting_after_seconds);
+    drive.agent_status.invalidate();
+    let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
+    let (summary, content) = format_subscribe_audit(" (*)", &names, waiting_after_seconds);
+    store::record_audit(
+        &drive.paths,
+        &AuditAction {
+            caller_ref: &caller_ref,
+            action: "subscribe_status",
+            target_ref: Some(WILDCARD_TARGET),
+            request_id: None,
+            summary: &summary,
+            reason: None,
+            content: &content,
+        },
+    );
+    let effective = events
+        .contains(&StatusEvent::Waiting)
+        .then(|| effective_waiting_after(None, waiting_after_seconds, default_waiting))
+        .flatten();
+    Ok(Json(SubscribeStatusResponse {
+        target: WILDCARD_TARGET.to_string(),
+        events: events.into_iter().collect(),
+        report_to: false,
+        waiting_after_seconds: effective,
+    }))
+}
+
 /// `POST /api/agents/status/subscribe` — receive exactly the named status
 /// events of a session the caller could `read_session` and Droppen drives, or
 /// of all such sessions (including future ones, never itself) when `target` is `"*"`.
@@ -292,41 +367,19 @@ pub async fn subscribe_agent_status(
 ) -> Result<Json<SubscribeStatusResponse>, ApiError> {
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
-    let caller_ref = caller.key();
+    let waiting_after_seconds = validate_waiting_after(&events, body.waiting_after_seconds)?;
+    let default_waiting = drive.agent_status.settings().waiting_after;
     if body.target.trim() == WILDCARD_TARGET {
-        validate_caller(drive, &caller, None).await?;
-        if events.iter().any(|event| !event.allowed_for_wildcard()) {
-            return Err(ApiError::bad_request(
-                "wildcard subscription ('*') does not support 'turn_end'; supported wildcard events are waiting, error and exit",
-            ));
-        }
-        WatchStore(&drive.paths).set_wildcard(&caller_ref, &events);
-        drive.agent_status.invalidate();
-        let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
-        store::record_audit(
-            &drive.paths,
-            &AuditAction {
-                caller_ref: &caller_ref,
-                action: "subscribe_status",
-                target_ref: Some(WILDCARD_TARGET),
-                request_id: None,
-                summary: &format!("status events (*): [{}]", names.join(", ")),
-                reason: None,
-                content: &names.join(","),
-            },
-        );
-        return Ok(Json(SubscribeStatusResponse {
-            target: WILDCARD_TARGET.to_string(),
-            events: events.into_iter().collect(),
-            report_to: false,
-        }));
+        return subscribe_wildcard(drive, &caller, events, waiting_after_seconds, default_waiting).await;
     }
+    let caller_ref = caller.key();
+    let watch_store = WatchStore(&drive.paths);
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
-    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
+    let AgentRequestCtx { scope, sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
-    let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
+    let resolved = resolve_target(drive, &body.target, scope, &eligible, &all_meta).await?;
     // Readable, but never driven here: no event of an external session's
     // reaches Droppen, and a subscription that can never fire is a promise
     // that cannot be kept.
@@ -340,10 +393,11 @@ pub async fn subscribe_agent_status(
         return Err(ApiError::bad_request("cannot subscribe to your own status"));
     }
     let report_to = all_meta.get(&target).is_some_and(|meta| meta.report_to.trim() == caller_ref);
-    WatchStore(&drive.paths).set_subscription(&target, &caller_ref, &events, report_to);
+    watch_store.set_subscription(&target, &caller_ref, &events, waiting_after_seconds, report_to);
     drive.agent_status.invalidate();
 
     let names: Vec<&str> = events.iter().map(|event| event.as_str()).collect();
+    let (summary, content) = format_subscribe_audit("", &names, waiting_after_seconds);
     store::record_audit(
         &drive.paths,
         &AuditAction {
@@ -351,15 +405,28 @@ pub async fn subscribe_agent_status(
             action: "subscribe_status",
             target_ref: Some(&target),
             request_id: None,
-            summary: &format!("status events: [{}]", names.join(", ")),
+            summary: &summary,
             reason: None,
-            content: &names.join(","),
+            content: &content,
         },
     );
+    let wildcard_sub = watch_store.wildcard_of(&caller_ref);
+    let receives_waiting =
+        events.contains(&StatusEvent::Waiting) || wildcard_sub.as_ref().is_some_and(|sub| sub.events.contains(&StatusEvent::Waiting));
+    let effective = receives_waiting
+        .then(|| {
+            effective_waiting_after(
+                waiting_after_seconds,
+                wildcard_sub.as_ref().and_then(|sub| sub.waiting_after_seconds),
+                default_waiting,
+            )
+        })
+        .flatten();
     Ok(Json(SubscribeStatusResponse {
         target,
         events: events.into_iter().collect(),
         report_to,
+        waiting_after_seconds: effective,
     }))
 }
 

@@ -988,3 +988,125 @@ fn a_schedule_sends_one_message_at_a_time() {
     drop(first);
     assert!(bus.sending("schedule/1").is_some());
 }
+
+#[tokio::test]
+async fn pending_recovery_strips_real_schedule_peer_and_start_session_envelopes() {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use droppen_provider::{DriverStatesBuilder, ProviderRuns, RunHost};
+    use droppen_sessions::Source;
+    use futures_util::future::BoxFuture;
+
+    struct CaptureRuns {
+        host: Arc<RunHost>,
+        notices: Mutex<Vec<(String, String)>>,
+    }
+
+    impl ProviderRuns for CaptureRuns {
+        fn source(&self) -> Source {
+            Source::Acp
+        }
+        fn host(&self) -> &Arc<RunHost> {
+            &self.host
+        }
+        fn add_to(&self, _states: &mut DriverStatesBuilder) {}
+        fn cli_name(&self) -> &'static str {
+            "fake"
+        }
+        fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+            self.notices.lock().expect("notices").push((session_id.to_owned(), message.to_owned()));
+            Box::pin(std::future::ready(true))
+        }
+    }
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let injections = droppen_provider::testing::injection_registry(home.path());
+    let host = injections.host.clone();
+    let runs = Arc::new(CaptureRuns {
+        host: host.clone(),
+        notices: Mutex::new(Vec::new()),
+    });
+
+    let long_sched_name =
+        "nightly-production-database-health-and-backup-verification-sweep-with-a-very-long-descriptive-name-over-120-chars-1234567890";
+    let run = ScheduledRun {
+        schedule_id: "sched-long-1",
+        schedule_name: long_sched_name,
+        run_id: "run-20261231-051200",
+        trigger: "timer",
+        scheduled_for: "2026-12-31T05:12:00Z",
+        late_by: Duration::from_secs(3),
+    };
+    let sched_msg = wrap_scheduled_message(&run, "claude/owner-session-12345678", "check nightly backups now");
+    let sched_start = wrap_schedule_prompt(
+        &ScheduleEnvelope {
+            run,
+            report_to: Some("claude/owner-session-12345678"),
+            account: Some(&AgentAccount {
+                id: Some("acct-12345678".into()),
+                name: "PrimaryProductionAccount".into(),
+            }),
+            permission: Some("plan"),
+            permission_source: "explicit",
+        },
+        "start weekly compliance audit",
+    );
+    let peer_msg = wrap_cross_session_message(
+        "claude/00000000-0000-4000-8000-000000000001",
+        "coordinator-session-with-an-extremely-long-descriptive-name-that-would-otherwise-fill-all-200-preview-chars-1234567890",
+        2,
+        "please verify the deployment checklist",
+    );
+    let start_msg = wrap_initial_agent_prompt(
+        "claude/00000000-0000-4000-8000-000000000001",
+        "coordinator-session-with-an-extremely-long-descriptive-name-that-would-otherwise-fill-all-200-preview-chars-1234567890",
+        "claude/00000000-0000-4000-8000-000000000001",
+        Some(&AgentAccount {
+            id: Some("acct-12345678".into()),
+            name: "PrimaryProductionAccount".into(),
+        }),
+        Some("auto"),
+        "default",
+        "begin fresh worker investigation",
+    );
+    let plain_msg = "plain user message without envelope";
+    let unclosed_msg = "<cross-session-message from=\"acp/peer\" from-name=\"never-closed\"";
+
+    host.note_waiting(Source::Acp, "s-envelopes", "q1", &sched_msg);
+    host.note_waiting(Source::Acp, "s-envelopes", "q2", &sched_start);
+    host.note_waiting(Source::Acp, "s-envelopes", "q3", &peer_msg);
+    host.note_waiting(Source::Acp, "s-envelopes", "q4", &start_msg);
+    host.note_waiting(Source::Acp, "s-plain", "q5", plain_msg);
+    host.note_waiting(Source::Acp, "s-plain", "q6", unclosed_msg);
+
+    let mut by_source: BTreeMap<Source, Arc<dyn ProviderRuns>> = BTreeMap::new();
+    by_source.insert(Source::Acp, runs.clone());
+    droppen_provider::testing::recover_pending(&host, &by_source).await;
+
+    let notices = runs.notices.lock().expect("notices").clone();
+    let env_notice = notices
+        .iter()
+        .find(|(s, _)| s == "s-envelopes")
+        .map(|(_, n)| n.as_str())
+        .expect("envelopes notice");
+    assert!(env_notice.contains("UTC: check nightly backups now"), "{env_notice}");
+    assert!(env_notice.contains("UTC: start weekly compliance audit"), "{env_notice}");
+    assert!(env_notice.contains("UTC: please verify the deployment checklist"), "{env_notice}");
+    assert!(env_notice.contains("UTC: begin fresh worker investigation"), "{env_notice}");
+    assert!(
+        !env_notice.contains("<cross-session-message"),
+        "real envelopes must be stripped from recovery notice: {env_notice}"
+    );
+
+    let plain_notice = notices
+        .iter()
+        .find(|(s, _)| s == "s-plain")
+        .map(|(_, n)| n.as_str())
+        .expect("plain notice");
+    assert!(plain_notice.contains("UTC: plain user message without envelope"), "{plain_notice}");
+    assert!(
+        plain_notice.contains("UTC: <cross-session-message from=\"acp/peer\" from-name=\"never-closed\""),
+        "{plain_notice}"
+    );
+}

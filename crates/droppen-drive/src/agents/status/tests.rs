@@ -126,7 +126,8 @@ fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
         vec![Watcher {
             receiver: "claude/boss".into(),
             events: all.clone(),
-            report_to: true
+            report_to: true,
+            waiting_after_seconds: None,
         }]
     );
 
@@ -156,12 +157,14 @@ fn a_report_to_hears_everything_only_when_its_session_was_started_watched() {
             Watcher {
                 receiver: "claude/boss".into(),
                 events: BTreeSet::from([StatusEvent::Error]),
-                report_to: false
+                report_to: false,
+                waiting_after_seconds: None,
             },
             Watcher {
                 receiver: "codex/inbox".into(),
                 events: BTreeSet::from([StatusEvent::Exit, StatusEvent::Waiting]),
-                report_to: false
+                report_to: false,
+                waiting_after_seconds: None,
             },
         ],
         "a subscription replaces the reportTo default, and an empty one is nobody"
@@ -180,9 +183,27 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
         ..WatchRow::default()
     };
     let mut wildcard = Wildcard::new();
-    wildcard.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Waiting]));
-    wildcard.insert("claude/watcher".into(), BTreeSet::from([StatusEvent::Waiting]));
-    wildcard.insert("claude/w".into(), BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]));
+    wildcard.insert(
+        "claude/boss".into(),
+        WildcardSub {
+            events: BTreeSet::from([StatusEvent::Waiting]),
+            waiting_after_seconds: None,
+        },
+    );
+    wildcard.insert(
+        "claude/watcher".into(),
+        WildcardSub {
+            events: BTreeSet::from([StatusEvent::Waiting]),
+            waiting_after_seconds: None,
+        },
+    );
+    wildcard.insert(
+        "claude/w".into(),
+        WildcardSub {
+            events: BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]),
+            waiting_after_seconds: None,
+        },
+    );
 
     // reportTo + wildcard on the same receiver produces ONE Watcher, keeping report_to = true.
     let found = watchers("claude/w", Some(&lineage), &on, &wildcard, &never);
@@ -193,11 +214,13 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
                 receiver: "claude/boss".into(),
                 events: StatusEvent::ALL.into_iter().collect(),
                 report_to: true,
+                waiting_after_seconds: None,
             },
             Watcher {
                 receiver: "claude/watcher".into(),
                 events: BTreeSet::from([StatusEvent::Waiting]),
                 report_to: false,
+                waiting_after_seconds: None,
             },
         ],
         "deduplicated per receiver and never includes self (claude/w)"
@@ -207,7 +230,13 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
     // with the union of per-session + wildcard events and report_to = false.
     let mut row = on.clone();
     row.subscribers.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Error]));
-    wildcard.insert("claude/boss".into(), BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]));
+    wildcard.insert(
+        "claude/boss".into(),
+        WildcardSub {
+            events: BTreeSet::from([StatusEvent::Waiting, StatusEvent::Error]),
+            waiting_after_seconds: None,
+        },
+    );
     let stacked = watchers("claude/w", Some(&lineage), &row, &wildcard, &never);
     assert_eq!(
         stacked,
@@ -216,11 +245,13 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
                 receiver: "claude/boss".into(),
                 events: BTreeSet::from([StatusEvent::Error, StatusEvent::Waiting]),
                 report_to: false,
+                waiting_after_seconds: None,
             },
             Watcher {
                 receiver: "claude/watcher".into(),
                 events: BTreeSet::from([StatusEvent::Waiting]),
                 report_to: false,
+                waiting_after_seconds: None,
             },
         ]
     );
@@ -234,14 +265,119 @@ fn wildcard_watchers_combine_additively_deduplicate_per_receiver_and_exclude_sel
                 receiver: "claude/boss".into(),
                 events: BTreeSet::from([StatusEvent::Error, StatusEvent::Waiting]),
                 report_to: false,
+                waiting_after_seconds: None,
             },
             Watcher {
                 receiver: "claude/watcher".into(),
                 events: BTreeSet::from([StatusEvent::Waiting]),
                 report_to: false,
+                waiting_after_seconds: None,
             },
         ]
     );
+}
+
+#[test]
+fn waiting_after_precedence_and_byte_compatible_watch_row_serialization() {
+    let default_2m = Some(Duration::from_secs(120));
+    assert_eq!(effective_waiting_after(Some(20), Some(60), default_2m), Some(20));
+    assert_eq!(effective_waiting_after(Some(1800), Some(60), default_2m), Some(1800));
+    assert_eq!(effective_waiting_after(None, Some(60), default_2m), Some(60));
+    assert_eq!(effective_waiting_after(None, None, default_2m), Some(120));
+    assert_eq!(effective_waiting_after(None, None, None), None);
+    assert_eq!(effective_waiting_after(Some(30), None, None), Some(30));
+    assert_eq!(effective_waiting_after(None, Some(45), None), Some(45));
+
+    // Byte-for-byte identical serialization when no custom waiting time is present.
+    let mut plain = WatchRow {
+        report_to_receipts: true,
+        ..WatchRow::default()
+    };
+    plain.subscribers.insert("claude/a".into(), BTreeSet::from([StatusEvent::Waiting]));
+    let encoded = serde_json::to_string(&plain).expect("encode");
+    assert_eq!(encoded, r#"{"reportToReceipts":true,"subscribers":{"claude/a":["waiting"]}}"#);
+    let decoded: WatchRow = serde_json::from_str(&encoded).expect("decode legacy");
+    assert_eq!(decoded, plain);
+
+    // Precedence through `watchers()`: per-session overrides wildcard; reportTo keeps report_to=true with wildcard wait.
+    let lineage = meta("claude/boss");
+    let never = |_: &str| false;
+    let mut row = WatchRow {
+        report_to_receipts: true,
+        ..WatchRow::default()
+    };
+    row.subscribers.insert("claude/fast".into(), BTreeSet::from([StatusEvent::Waiting]));
+    row.waiting_after_seconds.insert("claude/fast".into(), 20);
+    row.subscribers.insert("claude/slow".into(), BTreeSet::from([StatusEvent::Waiting]));
+    row.waiting_after_seconds.insert("claude/slow".into(), 1800);
+    row.subscribers.insert("claude/inherit".into(), BTreeSet::from([StatusEvent::Waiting]));
+
+    let mut wc = Wildcard::new();
+    for receiver in ["claude/boss", "claude/fast", "claude/slow", "claude/inherit", "claude/only_wc"] {
+        wc.insert(
+            receiver.into(),
+            WildcardSub {
+                events: BTreeSet::from([StatusEvent::Waiting]),
+                waiting_after_seconds: Some(60),
+            },
+        );
+    }
+    let found = watchers("claude/w", Some(&lineage), &row, &wc, &never);
+    let by_name: HashMap<String, Watcher> = found.into_iter().map(|w| (w.receiver.clone(), w)).collect();
+    assert_eq!(by_name["claude/fast"].waiting_after_ms(default_2m), Some(20_000));
+    assert_eq!(by_name["claude/slow"].waiting_after_ms(default_2m), Some(1_800_000));
+    assert_eq!(by_name["claude/inherit"].waiting_after_ms(default_2m), Some(60_000));
+    assert_eq!(by_name["claude/only_wc"].waiting_after_ms(default_2m), Some(60_000));
+    assert!(by_name["claude/boss"].report_to, "reportTo default preserved with wildcard");
+    assert_eq!(by_name["claude/boss"].waiting_after_ms(default_2m), Some(60_000));
+}
+
+#[test]
+fn last_receipt_tracks_waiting_receivers_and_honors_legacy_and_monotonic_at() {
+    // Legacy marker without waitingReceivers counts as every receiver notified.
+    let legacy: LastReceipt = serde_json::from_str(r#"{"waiting":"perm-1","waitingAt":1000}"#).expect("legacy");
+    assert!(legacy.waiting_notified("perm-1", "claude/alice"));
+    assert!(legacy.waiting_notified("perm-1", "claude/bob"));
+    assert!(!legacy.waiting_notified("perm-2", "claude/alice"));
+
+    // Per-receiver tracking records receivers independently and refuses older prompts.
+    let mut last = LastReceipt::default();
+    assert!(!last.waiting_notified("perm-1", "claude/alice"));
+    last.record_waiting_receiver("perm-1", 2000, "claude/alice");
+    assert!(last.waiting_notified("perm-1", "claude/alice"));
+    assert!(!last.waiting_notified("perm-1", "claude/bob"));
+
+    // Late settlement from an older prompt does not clobber the newer marker.
+    last.record_waiting_receiver("perm-0", 1500, "claude/bob");
+    assert_eq!(last.waiting.as_deref(), Some("perm-1"));
+    assert_eq!(last.waiting_at, 2000);
+    assert!(last.waiting_notified("perm-1", "claude/alice"));
+    assert!(!last.waiting_notified("perm-1", "claude/bob"));
+
+    // Second receiver settles for the same prompt.
+    last.record_waiting_receiver("perm-1", 2000, "claude/bob");
+    assert!(last.waiting_notified("perm-1", "claude/alice"));
+    assert!(last.waiting_notified("perm-1", "claude/bob"));
+    assert!(!last.waiting_notified("perm-1", "claude/charlie"));
+
+    // A newer prompt resets the receiver set.
+    last.record_waiting_receiver("perm-2", 3000, "claude/charlie");
+    assert!(last.waiting_notified("perm-2", "claude/charlie"));
+    assert!(!last.waiting_notified("perm-2", "claude/alice"));
+
+    // Same-millisecond tie-break follows `(created_ms, request_id)` order:
+    // an older request id at the same timestamp does not overwrite a newer one.
+    last.record_waiting_receiver("perm-1", 3000, "claude/alice");
+    assert_eq!(last.waiting.as_deref(), Some("perm-2"));
+    assert!(last.waiting_notified("perm-2", "claude/charlie"));
+    assert!(!last.waiting_notified("perm-2", "claude/alice"));
+
+    // Legacy Slot::Waiting deserializes and per-receiver flights are distinct.
+    let old_slot: delivery::Slot = serde_json::from_str(r#"{"waiting":["perm-1",1000]}"#).expect("old slot");
+    assert_eq!(old_slot.flight("claude/w"), "claude/w|waiting|perm-1");
+    let alice_slot = delivery::Slot::WaitingFor("perm-1".into(), 1000, "claude/alice".into());
+    let bob_slot = delivery::Slot::WaitingFor("perm-1".into(), 1000, "claude/bob".into());
+    assert_ne!(alice_slot.flight("claude/w"), bob_slot.flight("claude/w"));
 }
 
 #[test]
