@@ -208,8 +208,10 @@ impl TestDriver {
     }
 
     fn pending_with_account(&self, text: &str, account: Option<&str>) -> Pending {
-        let mut fp = Fingerprint::default();
-        fp.account = account.map(str::to_owned);
+        let fp = Fingerprint {
+            account: account.map(str::to_owned),
+            ..Fingerprint::default()
+        };
         let recipe = test_harness::recipe(
             &self._home.path().join("bin"),
             &self._home.path().join("spawns.txt"),
@@ -395,8 +397,10 @@ async fn seed_expired_wakeup(scheduled: &mut ScheduledTasks) {
     assert!(!scheduled.has_active(Instant::now()), "wakeup must already be expired");
 }
 
+type WakeCallback = Box<dyn FnOnce() + Send>;
+
 struct CallbackWaker {
-    on_wake: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_wake: Mutex<Option<WakeCallback>>,
 }
 
 impl Wake for CallbackWaker {
