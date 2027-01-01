@@ -397,10 +397,10 @@ async fn seed_expired_wakeup(scheduled: &mut ScheduledTasks) {
     assert!(!scheduled.has_active(Instant::now()), "wakeup must already be expired");
 }
 
-type WakeCallback = Box<dyn FnOnce() + Send>;
+type WakeSlot = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 struct CallbackWaker {
-    on_wake: Mutex<Option<WakeCallback>>,
+    on_wake: WakeSlot,
 }
 
 impl Wake for CallbackWaker {
@@ -759,7 +759,14 @@ async fn deliver_ordering_publishes_and_journals_before_reply_and_reply_before_i
     let host_ref = td.registry.host.clone();
     let run_ref = td.driver.turn.as_ref().expect("turn").run.clone();
 
-    let snapshot = Arc::new(Mutex::new(None::<(usize, usize, Option<u64>, bool)>));
+    #[derive(Debug, PartialEq, Eq)]
+    struct OrderingSnap {
+        queued_mirror: usize,
+        journal_queued: usize,
+        turn_at: Option<u64>,
+        run_interrupted: bool,
+    }
+    let snapshot: Arc<Mutex<Option<OrderingSnap>>> = Arc::new(Mutex::new(None));
     let snapshot_cb = snapshot.clone();
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -775,7 +782,12 @@ async fn deliver_ordering_publishes_and_journals_before_reply_and_reply_before_i
             .expect("decode")
             .payload;
         let run_interrupted = run_ref.state.lock().expect("run").interrupted;
-        *snapshot_cb.lock().expect("snap") = Some((queued_mirror, payload.queued.len(), payload.turn_at, run_interrupted));
+        *snapshot_cb.lock().expect("snap") = Some(OrderingSnap {
+            queued_mirror,
+            journal_queued: payload.queued.len(),
+            turn_at: payload.turn_at,
+            run_interrupted,
+        });
     });
 
     let pending = td.pending("ordered-interrupt");
@@ -790,10 +802,15 @@ async fn deliver_ordering_publishes_and_journals_before_reply_and_reply_before_i
         })
         .await;
 
-    let observed = snapshot.lock().expect("snap").expect("recorded.send must wake receiver");
+    let observed = snapshot.lock().expect("snap").take().expect("recorded.send must wake receiver");
     assert_eq!(
         observed,
-        (1, 1, Some(99), false),
+        OrderingSnap {
+            queued_mirror: 1,
+            journal_queued: 1,
+            turn_at: Some(99),
+            run_interrupted: false,
+        },
         "at recorded.send: publish and note_progress must have run, interrupt must NOT have run yet"
     );
     assert_eq!(
@@ -817,7 +834,14 @@ async fn deliver_ordering_replies_before_pump_starts_turn() {
     let shared_ref = td.driver.shared.clone();
     let host_ref = td.registry.host.clone();
 
-    let snapshot = Arc::new(Mutex::new(None::<(Phase, usize, usize, Option<u64>)>));
+    #[derive(Debug, PartialEq, Eq)]
+    struct PumpSnap {
+        phase: Phase,
+        queued_mirror: usize,
+        journal_queued: usize,
+        turn_at: Option<u64>,
+    }
+    let snapshot: Arc<Mutex<Option<PumpSnap>>> = Arc::new(Mutex::new(None));
     let snapshot_cb = snapshot.clone();
 
     let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -832,7 +856,12 @@ async fn deliver_ordering_replies_before_pump_starts_turn() {
             .decode::<ClaudeRun>()
             .expect("decode")
             .payload;
-        *snapshot_cb.lock().expect("snap") = Some((s.phase, s.queued, payload.queued.len(), payload.turn_at));
+        *snapshot_cb.lock().expect("snap") = Some(PumpSnap {
+            phase: s.phase,
+            queued_mirror: s.queued,
+            journal_queued: payload.queued.len(),
+            turn_at: payload.turn_at,
+        });
     });
 
     let pending = td.pending("ordered-pump");
@@ -844,10 +873,15 @@ async fn deliver_ordering_replies_before_pump_starts_turn() {
         })
         .await;
 
-    let observed = snapshot.lock().expect("snap").expect("recorded.send must wake receiver");
+    let observed = snapshot.lock().expect("snap").take().expect("recorded.send must wake receiver");
     assert_eq!(
         observed,
-        (Phase::Idle, 1, 1, None),
+        PumpSnap {
+            phase: Phase::Idle,
+            queued_mirror: 1,
+            journal_queued: 1,
+            turn_at: None,
+        },
         "at recorded.send: message must be published and journaled before pump pops it and starts a turn"
     );
     assert_eq!(
