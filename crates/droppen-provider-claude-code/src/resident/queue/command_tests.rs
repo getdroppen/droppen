@@ -12,11 +12,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use super::*;
 use crate::resident::tests::Capture;
 
-const FAKE_PID: u32 = 42_000;
+const FAKE_PID: u32 = 2_000_000_000;
 const EXPECTED_ARCHIVE_DELIVER_ERR: &str = "Claude session is being archived; unarchive it before sending a message";
 
+type RetireAckRx = tokio::sync::oneshot::Receiver<Result<(), ArchiveRefusal>>;
+type RetireDoneRx = tokio::sync::oneshot::Receiver<Result<ArchiveCleanup, ArchiveRefusal>>;
+
 struct TestDriver {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     registry: Arc<ClaudeCodeRuns>,
     _providers: Arc<droppen_provider::ProviderRegistry>,
     driver: Driver,
@@ -195,7 +198,7 @@ impl TestDriver {
         };
 
         TestDriver {
-            _home: home,
+            home,
             registry,
             _providers: providers,
             driver,
@@ -214,12 +217,75 @@ impl TestDriver {
             ..Fingerprint::default()
         };
         let recipe = test_harness::recipe(
-            &self._home.path().join("bin"),
-            &self._home.path().join("spawns.txt"),
-            &self._home.path().join("after.log"),
+            &self.home.path().join("bin"),
+            &self.home.path().join("spawns.txt"),
+            &self.home.path().join("after.log"),
             fp,
         );
         Pending::new(text, recipe)
+    }
+
+    async fn deliver(&mut self, pending: Pending, placement: Placement) -> tokio::sync::oneshot::Receiver<LandOutcome> {
+        let (recorded, rx) = tokio::sync::oneshot::channel();
+        self.driver
+            .on_command(Cmd::Deliver {
+                pending: Box::new(pending),
+                placement,
+                recorded,
+            })
+            .await;
+        rx
+    }
+
+    async fn retire(&mut self, reason: RetireReason) -> (RetireAckRx, RetireDoneRx) {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        self.driver
+            .on_command(Cmd::Retire {
+                reason,
+                ack: Some(ack_tx),
+                done: Some(done_tx),
+            })
+            .await;
+        (ack_rx, done_rx)
+    }
+
+    async fn retire_ack_only(&mut self, reason: RetireReason) -> RetireAckRx {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        self.driver
+            .on_command(Cmd::Retire {
+                reason,
+                ack: Some(ack_tx),
+                done: None,
+            })
+            .await;
+        ack_rx
+    }
+
+    async fn retire_done_only(&mut self, reason: RetireReason) -> RetireDoneRx {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        self.driver
+            .on_command(Cmd::Retire {
+                reason,
+                ack: None,
+                done: Some(done_tx),
+            })
+            .await;
+        done_rx
+    }
+
+    async fn retire_closed_ack(&mut self, reason: RetireReason) -> RetireDoneRx {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        drop(ack_rx);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        self.driver
+            .on_command(Cmd::Retire {
+                reason,
+                ack: Some(ack_tx),
+                done: Some(done_tx),
+            })
+            .await;
+        done_rx
     }
 
     fn journal_payload(&self) -> ClaudeRun {
@@ -406,10 +472,7 @@ struct CallbackWaker {
 
 impl Wake for CallbackWaker {
     fn wake(self: Arc<Self>) {
-        let cb = self.on_wake.lock().expect("waker lock").take();
-        if let Some(WakeCallback(cb)) = cb {
-            cb();
-        }
+        self.wake_by_ref();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
@@ -448,15 +511,8 @@ async fn deliver_during_archive_retire_beats_timed_out_and_leaves_state_untouche
         td.driver.boot_retire_waiter = Some(waiter);
         td.driver.idle_guard.note_async_guard_blocked();
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let pending = td.pending("blocked by archive");
-        td.driver
-            .on_command(Cmd::Deliver {
-                pending: Box::new(pending),
-                placement: Placement::default(),
-                recorded: tx,
-            })
-            .await;
+        let rx = td.deliver(pending, Placement::default()).await;
 
         assert_eq!(
             rx.await.expect("answered"),
@@ -494,15 +550,8 @@ async fn deliver_during_timed_out_non_archive_retire_rejects_immediately_with_si
         td.driver.idle_since = Some(idle_mark);
         td.driver.set_hold(Some(hold.clone()));
 
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let pending = td.pending("after timeout");
-        td.driver
-            .on_command(Cmd::Deliver {
-                pending: Box::new(pending),
-                placement: Placement::default(),
-                recorded: tx,
-            })
-            .await;
+        let rx = td.deliver(pending, Placement::default()).await;
 
         let expected =
             format!("Claude session (pid {FAKE_PID}) did not stop after {expected_sig}; end pid {FAKE_PID} manually or retry once it exits");
@@ -537,17 +586,15 @@ async fn deliver_during_non_archive_in_progress_retire_parks_without_mutating_qu
         td.driver.boot_retire_waiter = Some(waiter);
         td.driver.idle_guard.note_async_guard_blocked();
 
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
         let pending = td.pending("park me");
-        td.driver
-            .on_command(Cmd::Deliver {
-                pending: Box::new(pending),
-                placement: Placement {
+        let mut rx = td
+            .deliver(
+                pending,
+                Placement {
                     at: QueueAt::Head,
                     interrupt: true,
                 },
-                recorded: tx,
-            })
+            )
             .await;
 
         assert_eq!(td.driver.parked_deliveries.len(), 1);
@@ -578,17 +625,15 @@ async fn deliver_placements_count_delivered_ahead_and_interrupt_only_when_reques
     td.driver.queue.push_back(td.pending("queued-0"));
 
     // 1. Tail placement: index 1 -> position = 2 + 1 + 1 = 4, interrupted = false.
-    let (tx_tail, rx_tail) = tokio::sync::oneshot::channel();
     let msg_tail = td.pending("tail-msg");
-    td.driver
-        .on_command(Cmd::Deliver {
-            pending: Box::new(msg_tail),
-            placement: Placement {
+    let rx_tail = td
+        .deliver(
+            msg_tail,
+            Placement {
                 at: QueueAt::Tail,
                 interrupt: false,
             },
-            recorded: tx_tail,
-        })
+        )
         .await;
     assert_eq!(
         rx_tail.await.expect("tail reply"),
@@ -602,17 +647,15 @@ async fn deliver_placements_count_delivered_ahead_and_interrupt_only_when_reques
     td.assert_no_peer_lines().await;
 
     // 2. Head placement without interrupt: index 0 -> position = 2 + 0 + 1 = 3, interrupted = false.
-    let (tx_head, rx_head) = tokio::sync::oneshot::channel();
     let msg_head = td.pending("head-msg");
-    td.driver
-        .on_command(Cmd::Deliver {
-            pending: Box::new(msg_head),
-            placement: Placement {
+    let rx_head = td
+        .deliver(
+            msg_head,
+            Placement {
                 at: QueueAt::Head,
                 interrupt: false,
             },
-            recorded: tx_head,
-        })
+        )
         .await;
     assert_eq!(
         rx_head.await.expect("head reply"),
@@ -626,17 +669,15 @@ async fn deliver_placements_count_delivered_ahead_and_interrupt_only_when_reques
     td.assert_no_peer_lines().await;
 
     // 3. Head + interrupt with active turn: index 0 -> position = 3, interrupted = true.
-    let (tx_int, rx_int) = tokio::sync::oneshot::channel();
     let msg_int = td.pending("urgent-msg");
-    td.driver
-        .on_command(Cmd::Deliver {
-            pending: Box::new(msg_int),
-            placement: Placement {
+    let rx_int = td
+        .deliver(
+            msg_int,
+            Placement {
                 at: QueueAt::Head,
                 interrupt: true,
             },
-            recorded: tx_int,
-        })
+        )
         .await;
     assert_eq!(
         rx_int.await.expect("interrupt reply"),
@@ -678,17 +719,15 @@ async fn deliver_tail_placement_with_interrupt_still_interrupts_active_turn() {
     td.install_active_turn(7);
     let existing = td.pending("first");
     td.driver.queue.push_back(existing);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let pending = Box::new(td.pending("last"));
-    td.driver
-        .on_command(Cmd::Deliver {
+    let pending = td.pending("last");
+    let rx = td
+        .deliver(
             pending,
-            placement: Placement {
+            Placement {
                 at: QueueAt::Tail,
                 interrupt: true,
             },
-            recorded: tx,
-        })
+        )
         .await;
 
     assert_eq!(
@@ -710,17 +749,15 @@ async fn deliver_interrupt_without_active_turn_reports_not_interrupted_and_does_
     td.driver.ready = false;
     td.driver.replaying = true;
 
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let pending = td.pending("no turn to stop");
-    td.driver
-        .on_command(Cmd::Deliver {
-            pending: Box::new(pending),
-            placement: Placement {
+    let rx = td
+        .deliver(
+            pending,
+            Placement {
                 at: QueueAt::Head,
                 interrupt: true,
             },
-            recorded: tx,
-        })
+        )
         .await;
 
     assert_eq!(
@@ -750,15 +787,8 @@ async fn deliver_clears_idle_clock_boot_waiter_async_guard_and_releases_hold_ret
     let existing = td.pending_with_account("held-msg", Some("acct-old"));
     td.driver.queue.push_back(existing);
 
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let newcomer = td.pending_with_account("newcomer", Some("acct-new"));
-    td.driver
-        .on_command(Cmd::Deliver {
-            pending: Box::new(newcomer),
-            placement: Placement::default(),
-            recorded: tx,
-        })
-        .await;
+    let rx = td.deliver(newcomer, Placement::default()).await;
 
     assert_eq!(
         rx.await.expect("answered"),
@@ -993,18 +1023,8 @@ async fn retire_with_closed_ack_when_not_retiring_is_no_op_and_notes_drop() {
     let mut td = TestDriver::with_process_cache(cache).await;
     observe_active_cron(&mut td.driver.scheduled, "tu-1", "cron-1", "every 5 min");
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    drop(ack_rx);
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let dropped_before = td.registry.retire_dropped_closed();
-
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let done_rx = td.retire_closed_ack(RetireReason::Archive).await;
 
     assert_eq!(td.registry.retire_dropped_closed(), dropped_before + 1);
     assert!(!td.driver.retiring);
@@ -1027,18 +1047,8 @@ async fn retire_with_closed_ack_when_already_retiring_does_not_upgrade_drain_or_
         let (parked_tx, mut parked_rx) = tokio::sync::oneshot::channel();
         td.driver.parked_deliveries.push(parked_tx);
 
-        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        drop(ack_rx);
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let dropped_before = td.registry.retire_dropped_closed();
-
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Archive,
-                ack: Some(ack_tx),
-                done: Some(done_tx),
-            })
-            .await;
+        let done_rx = td.retire_closed_ack(RetireReason::Archive).await;
 
         assert_eq!(td.registry.retire_dropped_closed(), dropped_before + 1);
         assert_eq!(td.driver.retire_reason, Some(RetireReason::Idle));
@@ -1062,15 +1072,7 @@ async fn retire_while_retiring_timed_out_beats_apply_settings_refusal_and_replie
     let (parked_tx, mut parked_rx) = tokio::sync::oneshot::channel();
     td.driver.parked_deliveries.push(parked_tx);
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let (ack_rx, done_rx) = td.retire(RetireReason::Archive).await;
 
     let expected_sigkill = ArchiveRefusal::Other(format!(
         "Claude session (pid {FAKE_PID}) did not stop after SIGKILL; end pid {FAKE_PID} manually or retry once it exits"
@@ -1083,27 +1085,13 @@ async fn retire_while_retiring_timed_out_beats_apply_settings_refusal_and_replie
     assert!(td.driver.retire_waiters.is_empty());
 
     // 2. `ack: None, done: Some`: `done` receives the refusal.
-    let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: None,
-            done: Some(done_tx2),
-        })
-        .await;
+    let done_rx2 = td.retire_done_only(RetireReason::Archive).await;
     assert_eq!(done_rx2.await.expect("done"), Err(expected_sigkill));
     assert!(td.driver.retire_waiters.is_empty());
 
     // 3. TimedOut during Idle retirement refuses non-Archive reason too with SIGTERM message.
     td.driver.retire_reason = Some(RetireReason::Idle);
-    let (done_tx3, done_rx3) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Idle,
-            ack: None,
-            done: Some(done_tx3),
-        })
-        .await;
+    let done_rx3 = td.retire_done_only(RetireReason::Idle).await;
     let expected_sigterm = ArchiveRefusal::Other(format!(
         "Claude session (pid {FAKE_PID}) did not stop after SIGTERM; end pid {FAKE_PID} manually or retry once it exits"
     ));
@@ -1120,15 +1108,7 @@ async fn retire_archive_while_applying_settings_refuses_ack_or_done_and_preserve
     td.driver.parked_deliveries.push(parked_tx);
 
     // 1. Both ack and done: only ack gets Busy(ARCHIVE_WHILE_APPLYING_ERR).
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let (ack_rx, done_rx) = td.retire(RetireReason::Archive).await;
     assert_eq!(
         ack_rx.await.expect("ack"),
         Err(ArchiveRefusal::Busy(ARCHIVE_WHILE_APPLYING_ERR.to_string()))
@@ -1140,14 +1120,7 @@ async fn retire_archive_while_applying_settings_refuses_ack_or_done_and_preserve
     assert!(td.driver.retire_waiters.is_empty());
 
     // 2. ack: None, done: Some -> done gets the refusal.
-    let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: None,
-            done: Some(done_tx2),
-        })
-        .await;
+    let done_rx2 = td.retire_done_only(RetireReason::Archive).await;
     assert_eq!(
         done_rx2.await.expect("done"),
         Err(ArchiveRefusal::Busy(ARCHIVE_WHILE_APPLYING_ERR.to_string()))
@@ -1155,15 +1128,7 @@ async fn retire_archive_while_applying_settings_refuses_ack_or_done_and_preserve
     assert!(td.driver.retire_waiters.is_empty());
 
     // 3. Non-Archive retire while ApplySettings is active attaches cleanly without refusal.
-    let (ack_tx3, ack_rx3) = tokio::sync::oneshot::channel();
-    let (done_tx3, mut done_rx3) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Idle,
-            ack: Some(ack_tx3),
-            done: Some(done_tx3),
-        })
-        .await;
+    let (ack_rx3, mut done_rx3) = td.retire(RetireReason::Idle).await;
     assert_eq!(ack_rx3.await.expect("ack"), Ok(()));
     assert_eq!(td.driver.retire_reason, Some(RetireReason::ApplySettings));
     assert_eq!(td.driver.parked_deliveries.len(), 1);
@@ -1182,15 +1147,7 @@ async fn retire_archive_upgrades_in_progress_idle_retire_and_rejects_all_parked_
     td.driver.parked_deliveries.push(p1_tx);
     td.driver.parked_deliveries.push(p2_tx);
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let (ack_rx, mut done_rx) = td.retire(RetireReason::Archive).await;
 
     assert_eq!(ack_rx.await.expect("ack"), Ok(()));
     assert_eq!(td.driver.retire_reason, Some(RetireReason::Archive));
@@ -1215,14 +1172,7 @@ async fn retire_archive_upgrades_in_progress_idle_retire_and_rejects_all_parked_
     td2.driver.retire_stage = RetireStage::StdinClosed;
     let (p3_tx, p3_rx) = tokio::sync::oneshot::channel();
     td2.driver.parked_deliveries.push(p3_tx);
-    let (done_tx2, mut done_rx2) = tokio::sync::oneshot::channel();
-    td2.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: None,
-            done: Some(done_tx2),
-        })
-        .await;
+    let mut done_rx2 = td2.retire_done_only(RetireReason::Archive).await;
     assert_eq!(td2.driver.retire_reason, Some(RetireReason::Archive));
     assert!(td2.driver.parked_deliveries.is_empty());
     assert_eq!(
@@ -1282,15 +1232,7 @@ async fn retire_archive_joins_active_archive_and_upgrades_adopted_archived() {
         let (earlier, _earlier_rx) = tokio::sync::oneshot::channel();
         td.driver.retire_waiters.push(earlier);
 
-        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Archive,
-                ack: Some(ack_tx),
-                done: Some(done_tx),
-            })
-            .await;
+        let (ack_rx, mut done_rx) = td.retire(RetireReason::Archive).await;
 
         assert_eq!(ack_rx.await.expect("ack"), Ok(()));
         assert_eq!(td.driver.retire_reason, Some(RetireReason::Archive));
@@ -1310,15 +1252,7 @@ async fn retire_non_archive_while_retiring_does_not_upgrade_downgrade_or_drain_p
         let (p_tx, mut p_rx) = tokio::sync::oneshot::channel();
         td.driver.parked_deliveries.push(p_tx);
 
-        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Idle,
-                ack: Some(ack_tx),
-                done: Some(done_tx),
-            })
-            .await;
+        let (ack_rx, mut done_rx) = td.retire(RetireReason::Idle).await;
 
         assert_eq!(ack_rx.await.expect("ack"), Ok(()));
         assert_eq!(td.driver.retire_reason, Some(initial));
@@ -1408,15 +1342,7 @@ async fn retire_archive_refuses_each_of_the_nine_busy_conditions_individually() 
         observe_active_cron(&mut td.driver.scheduled, "tu-b", "cron-b", "every 5 min");
         make_busy(&mut td);
 
-        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Archive,
-                ack: Some(ack_tx),
-                done: Some(done_tx),
-            })
-            .await;
+        let (ack_rx, done_rx) = td.retire(RetireReason::Archive).await;
 
         assert_eq!(
             ack_rx.await.expect("ack"),
@@ -1431,14 +1357,7 @@ async fn retire_archive_refuses_each_of_the_nine_busy_conditions_individually() 
         td.assert_no_peer_lines().await;
 
         // 2. ack: None, done: Some -> done gets Busy(ARCHIVE_BUSY_ERR).
-        let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Archive,
-                ack: None,
-                done: Some(done_tx2),
-            })
-            .await;
+        let done_rx2 = td.retire_done_only(RetireReason::Archive).await;
         assert_eq!(
             done_rx2.await.expect("done"),
             Err(ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string())),
@@ -1456,15 +1375,7 @@ async fn retire_archive_prunes_expired_scheduled_tasks_before_busy_check_and_cle
     seed_expired_wakeup(&mut td_busy.driver.scheduled).await;
     td_busy.install_active_turn(1);
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    td_busy
-        .driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: None,
-        })
-        .await;
+    let ack_rx = td_busy.retire_ack_only(RetireReason::Archive).await;
     assert_eq!(ack_rx.await.expect("ack"), Err(ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string())));
     assert!(
         format!("{:?}", td_busy.driver.scheduled).contains("wakeup_until: None"),
@@ -1476,15 +1387,7 @@ async fn retire_archive_prunes_expired_scheduled_tasks_before_busy_check_and_cle
     let mut td_idle = TestDriver::new().await;
     seed_expired_wakeup(&mut td_idle.driver.scheduled).await;
 
-    let (ack_tx2, ack_rx2) = tokio::sync::oneshot::channel();
-    td_idle
-        .driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx2),
-            done: None,
-        })
-        .await;
+    let ack_rx2 = td_idle.retire_ack_only(RetireReason::Archive).await;
     assert_eq!(ack_rx2.await.expect("ack"), Ok(()));
     assert!(td_idle.driver.retiring);
     assert_eq!(td_idle.driver.retire_cleanup, ArchiveCleanup::default());
@@ -1500,15 +1403,7 @@ async fn retire_archive_proceeds_when_process_table_read_fails() {
     let cache = ProcessTableCache::with_lister(Arc::new(|| Box::pin(async { None })));
     let mut td = TestDriver::with_process_cache(cache).await;
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let (ack_rx, mut done_rx) = td.retire(RetireReason::Archive).await;
 
     assert_eq!(ack_rx.await.expect("ack"), Ok(()));
     assert!(td.driver.retiring);
@@ -1635,21 +1530,12 @@ async fn retire_archive_cleanup_matrix_for_scheduled_tasks_and_non_mcp_children(
             observe_active_wakeup(&mut td.driver.scheduled, "tu-m2");
         }
 
-        let (ack, ack_rx) = if with_ack {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            (Some(tx), Some(rx))
+        let (ack_rx, mut done_rx) = if with_ack {
+            let (ack_rx, done_rx) = td.retire(RetireReason::Archive).await;
+            (Some(ack_rx), done_rx)
         } else {
-            (None, None)
+            (None, td.retire_done_only(RetireReason::Archive).await)
         };
-        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-
-        td.driver
-            .on_command(Cmd::Retire {
-                reason: RetireReason::Archive,
-                ack,
-                done: Some(done_tx),
-            })
-            .await;
 
         if let Some(rx) = ack_rx {
             assert_eq!(rx.await.expect("ack"), Ok(()));
@@ -1727,14 +1613,7 @@ async fn retire_archive_reports_wakeup_that_expires_during_process_probe() {
     }));
     *until.lock().expect("deadline") = Some(td.driver.scheduled.next_expiry(Instant::now()).expect("still active"));
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Archive,
-            ack: Some(ack_tx),
-            done: None,
-        })
-        .await;
+    let ack_rx = td.retire_ack_only(RetireReason::Archive).await;
     assert_eq!(ack_rx.await.expect("ack"), Ok(()));
     assert_eq!(td.driver.retire_cleanup.cancelled_scheduled_tasks, vec!["scheduled wakeup".to_string()]);
 }
@@ -1823,15 +1702,7 @@ async fn retire_first_non_archive_handles_open_ack_none_ack_and_closed_ack() {
     td.install_active_turn(10);
     observe_active_cron(&mut td.driver.scheduled, "tu-na", "cron-na", "every 5 min");
 
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
-    td.driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Idle,
-            ack: Some(ack_tx),
-            done: Some(done_tx),
-        })
-        .await;
+    let (ack_rx, mut done_rx) = td.retire(RetireReason::Idle).await;
 
     assert_eq!(ack_rx.await.expect("ack"), Ok(()));
     assert!(td.driver.retiring);
@@ -1852,15 +1723,7 @@ async fn retire_first_non_archive_handles_open_ack_none_ack_and_closed_ack() {
 
     // 2. ack: None, done: Some -> starts retirement and registers waiter.
     let mut td_none = TestDriver::new().await;
-    let (done_tx2, mut done_rx2) = tokio::sync::oneshot::channel();
-    td_none
-        .driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::ApplySettings,
-            ack: None,
-            done: Some(done_tx2),
-        })
-        .await;
+    let mut done_rx2 = td_none.retire_done_only(RetireReason::ApplySettings).await;
     assert!(td_none.driver.retiring);
     assert_eq!(td_none.driver.retire_reason, Some(RetireReason::ApplySettings));
     assert_eq!(td_none.driver.retire_stage, RetireStage::StdinClosed);
@@ -1870,18 +1733,8 @@ async fn retire_first_non_archive_handles_open_ack_none_ack_and_closed_ack() {
 
     // 3. Closed ack + done: notes drop, does not start retirement or register waiter.
     let mut td_closed = TestDriver::new().await;
-    let (ack_tx3, ack_rx3) = tokio::sync::oneshot::channel();
-    drop(ack_rx3);
-    let (done_tx3, done_rx3) = tokio::sync::oneshot::channel();
     let dropped_before = td_closed.registry.retire_dropped_closed();
-    td_closed
-        .driver
-        .on_command(Cmd::Retire {
-            reason: RetireReason::Idle,
-            ack: Some(ack_tx3),
-            done: Some(done_tx3),
-        })
-        .await;
+    let done_rx3 = td_closed.retire_closed_ack(RetireReason::Idle).await;
     assert_eq!(td_closed.registry.retire_dropped_closed(), dropped_before + 1);
     assert!(!td_closed.driver.retiring);
     assert_eq!(td_closed.driver.retire_reason, None);
