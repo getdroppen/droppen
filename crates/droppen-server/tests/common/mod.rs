@@ -743,7 +743,7 @@ pub async fn spawn_server(home: &Path, instance: &str, extra_env: &[(&str, &str)
         // tests that explicitly want an override pass it via `extra_env`.
         .env_remove("DROPPEN_RESIDENT_IDLE_MS")
         .env_remove("DROPPEN_IDLE_CHILD_BLOCK_MAX_MS")
-        // No login: not a test of authentication (`tests/auth.rs` is).
+        // No login: not a test of authentication (`tests/integration/auth.rs` is).
         .env("APP_AUTH__ENABLED", "false")
         .env("APP_SERVER__PORT", "0")
         .env("APP_SERVER__HOST", "127.0.0.1")

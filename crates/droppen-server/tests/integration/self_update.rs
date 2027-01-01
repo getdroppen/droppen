@@ -257,7 +257,7 @@ impl Supervisor {
         command
             .args(["up", "--", "serve"])
             .env("APP_HOME_DIR", home)
-            // No login: not a test of authentication (`tests/auth.rs` is).
+            // No login: not a test of authentication (`tests/integration/auth.rs` is).
             .env("APP_AUTH__ENABLED", "false")
             .env("APP_SERVER__PORT", "0")
             .env("APP_SERVER__HOST", "127.0.0.1")
@@ -664,7 +664,7 @@ impl Unsupervised {
         command
             .arg("serve")
             .env("APP_HOME_DIR", home)
-            // No login: not a test of authentication (`tests/auth.rs` is).
+            // No login: not a test of authentication (`tests/integration/auth.rs` is).
             .env("APP_AUTH__ENABLED", "false")
             .env("APP_SERVER__PORT", "0")
             .env("APP_SERVER__HOST", "127.0.0.1")
