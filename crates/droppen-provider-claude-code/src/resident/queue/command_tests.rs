@@ -405,13 +405,15 @@ struct CallbackWaker {
 
 impl Wake for CallbackWaker {
     fn wake(self: Arc<Self>) {
-        if let Some(WakeCallback(cb)) = self.on_wake.lock().expect("waker lock").take() {
+        let cb = self.on_wake.lock().expect("waker lock").take();
+        if let Some(WakeCallback(cb)) = cb {
             cb();
         }
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        if let Some(WakeCallback(cb)) = self.on_wake.lock().expect("waker lock").take() {
+        let cb = self.on_wake.lock().expect("waker lock").take();
+        if let Some(WakeCallback(cb)) = cb {
             cb();
         }
     }
