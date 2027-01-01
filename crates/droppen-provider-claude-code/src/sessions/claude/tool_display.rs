@@ -631,3 +631,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tool_use_tests;
