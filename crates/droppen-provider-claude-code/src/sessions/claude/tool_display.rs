@@ -22,6 +22,15 @@ fn command_line(command: &str) -> String {
     format!("$ {}{}", first_line_of(command, 180), if command.contains('\n') { " ⋯" } else { "" })
 }
 
+fn format_question_option(option: &Value) -> Option<String> {
+    let option = option.as_object()?;
+    let description = match option.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        Some(description) => format!(" — {description}"),
+        None => String::new(),
+    };
+    Some(format!("◦ {}{description}", as_display_string(option.get("label"))))
+}
+
 /// Display fields of a tool call before attaching the shortened tool name.
 struct CallView {
     text: String,
@@ -30,12 +39,8 @@ struct CallView {
 }
 
 impl CallView {
-    fn new(text: impl Into<String>, meta: Option<String>, detail: Option<String>) -> Self {
-        Self {
-            text: text.into(),
-            meta,
-            detail,
-        }
+    fn new(text: String, meta: Option<String>, detail: Option<String>) -> Self {
+        Self { text, meta, detail }
     }
 }
 
@@ -44,6 +49,7 @@ impl CallView {
 struct ToolInput<'a>(&'a Json);
 
 impl<'a> ToolInput<'a> {
+    /// String field at `key`, returning `None` when absent or not a JSON string.
     fn string(self, key: &str) -> Option<String> {
         self.0.get(key).and_then(Value::as_str).map(str::to_owned)
     }
@@ -53,6 +59,7 @@ impl<'a> ToolInput<'a> {
         self.string(key).filter(|value| !value.trim().is_empty())
     }
 
+    /// Field at `key` rendered as text for any non-null JSON value, or empty when absent or `null`.
     fn display(self, key: &str) -> String {
         as_display_string(self.0.get(key))
     }
@@ -65,6 +72,8 @@ impl<'a> ToolInput<'a> {
             .filter(|id| !id.trim().is_empty())
     }
 
+    /// Display a `Bash` or `Monitor` call.
+    ///
     /// A description says what the call is *for*, which reads better in a
     /// collapsed list than the shell line, so it takes the row and the
     /// command drops to the caption. The caption is clipped to a third of the
@@ -164,7 +173,7 @@ impl<'a> ToolInput<'a> {
         let lines = questions
             .iter()
             .filter_map(Value::as_object)
-            .question_lines(|question| ToolInput(question).display("question"), Self::format_question_option);
+            .question_lines(|question| ToolInput(question).display("question"), format_question_option);
         let headline = match first.and_then(|q| q.get("question")).filter(|value| !value.is_null()) {
             Some(question) => as_display_string(Some(question)),
             None => fallback.clone(),
@@ -181,33 +190,15 @@ impl<'a> ToolInput<'a> {
         )
     }
 
-    fn format_question_option(option: &Value) -> Option<String> {
-        let option = option.as_object()?;
-        let description = match option.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()) {
-            Some(description) => format!(" — {description}"),
-            None => String::new(),
-        };
-        Some(format!("◦ {}{description}", as_display_string(option.get("label"))))
-    }
-
     fn grep(self) -> CallView {
-        let pattern = self.non_blank("pattern");
         let path = self.non_blank("path");
-        let (text, include_path_in_meta) = match pattern {
-            Some(pattern) => (first_line_of(&pattern, 180), true),
-            None => (path.as_deref().map(|p| first_line_of(p, 180)).unwrap_or_default(), false),
+        let (headline, path) = match self.non_blank("pattern") {
+            Some(pattern) => (pattern, path),
+            None => (path.unwrap_or_default(), None),
         };
-        let mut parts = Vec::new();
-        if include_path_in_meta {
-            if let Some(path) = path {
-                parts.push(path);
-            }
-        }
-        for key in ["glob", "type"] {
-            if let Some(value) = self.non_blank(key) {
-                parts.push(value);
-            }
-        }
+        let text = first_line_of(&headline, 180);
+        let filters = ["glob", "type"].into_iter().filter_map(|key| self.non_blank(key));
+        let parts: Vec<String> = path.into_iter().chain(filters).collect();
         CallView::new(
             text,
             (!parts.is_empty()).then(|| parts.join(" · ")),
