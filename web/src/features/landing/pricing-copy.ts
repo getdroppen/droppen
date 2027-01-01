@@ -347,10 +347,10 @@ const LINES: readonly CopyRow[] = [
     "Railway（シンガポール）が Droppen Hub をホストし、セッションの暗号化されたページを保存しています（ストレージは Tigris）。そのエッジのログには、droppen.app、api.droppen.app、および Railway がホストする中継への各リクエストの IP アドレスと User-Agent が最長 {{days}} 日間記録されます。",
   ],
   [
-    "PlanetScale runs our database (Postgres), in Sydney.",
-    "PlanetScale 替我们运行数据库（Postgres），位于悉尼。",
-    "PlanetScale 替我們運行資料庫（Postgres），位於雪梨。",
-    "PlanetScale が、私たちのデータベース（Postgres）をシドニーで運用しています。",
+    "PlanetScale runs our database (Postgres), in Singapore.",
+    "PlanetScale 替我们运行数据库（Postgres），位于新加坡。",
+    "PlanetScale 替我們運行資料庫（Postgres），位於新加坡。",
+    "PlanetScale が、私たちのデータベース（Postgres）をシンガポールで運用しています。",
   ],
   [
     "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web server in front of the Tokyo relay keeps no access log. The one in front of the Guangzhou relay does, with the IP address and User-Agent of each connection. When a connection fails, either may also record its IP address in an error log; Tokyo's is kept for about two weeks.",
