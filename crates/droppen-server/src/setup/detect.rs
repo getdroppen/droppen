@@ -37,7 +37,7 @@ use droppen_base::process_env::{resolve_on_path, Env};
 /// --output-format stream-json --verbose` (read against claude 2.1.231,
 /// `crates/droppen-provider-claude-code/src/resident.rs`) and, since `AskUserQuestion` landed, with
 /// `--permission-prompt-tool stdio`, whose `control_request` protocol the driver
-/// answers was read off claude 2.1.295 (`provider/questions.rs`). Every spawn
+/// answers was read off claude 2.1.295 (`crates/droppen-provider/src/questions.rs`). Every spawn
 /// depends on both, so the floor is the later of the two: an older CLI may
 /// accept the flag and answer the protocol differently, which would reach the
 /// user as sessions that fail for no visible reason. Claude Code updates itself
