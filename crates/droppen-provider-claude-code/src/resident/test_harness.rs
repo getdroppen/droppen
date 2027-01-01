@@ -15,10 +15,10 @@ use droppen_instance::paths::Paths;
 mod scripts;
 
 pub use scripts::thinks_until_released;
+#[cfg(any(test, doc))]
+pub(super) use scripts::wakes_itself_for_a_finished_task;
 use scripts::WAIT_GUARD;
-pub(super) use scripts::{
-    hold_until_released, preamble, recipe, replacement_claude, wakes_itself_for_a_finished_task, write_claude, Adoption, Witness,
-};
+pub(super) use scripts::{hold_until_released, preamble, recipe, replacement_claude, write_claude, Adoption, Witness};
 
 /// The id every fake claude in this module answers under.
 pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";
