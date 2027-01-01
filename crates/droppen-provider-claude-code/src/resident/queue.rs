@@ -3,8 +3,17 @@
 mod delivery;
 mod pump;
 
+use std::ops::ControlFlow;
+
 use super::*;
 pub(super) use delivery::AbsorbWatch;
+
+/// Rejection returned to a send that arrives during an archive retirement, or
+/// that was already parked when a retirement is upgraded to archive.
+const ARCHIVE_DELIVER_REJECTED_ERR: &str = "Claude session is being archived; unarchive it before sending a message";
+
+type RetireAck = tokio::sync::oneshot::Sender<Result<(), droppen_provider::ArchiveRefusal>>;
+type RetireDone = tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>;
 
 impl Driver {
     // ------------------------------------------------------------ commands
@@ -15,64 +24,7 @@ impl Driver {
                 pending,
                 placement,
                 recorded,
-            } => {
-                if self.retiring {
-                    // M1: a send arriving during an archive retirement must
-                    // NOT cold-resume onto the archived session.
-                    if self.retire_reason == Some(RetireReason::Archive) {
-                        let _ = recorded.send(LandOutcome::Rejected(
-                            "Claude session is being archived; unarchive it before sending a message".to_string(),
-                        ));
-                        return;
-                    }
-                    // M3: once the last signal's grace has timed out, fail
-                    // immediately rather than hanging forever.
-                    if self.retire_stage == RetireStage::TimedOut {
-                        let _ = recorded.send(LandOutcome::Rejected(self.retire_timeout_message()));
-                        return;
-                    }
-                    // Idle / boot retirement still shutting down: park
-                    // `recorded` until `finish()` releases `lease` and
-                    // `residents`, then drop it so `deliver_with_cold` cleanly
-                    // cold-resumes on pass 2 without hitting `ClaimError::Busy`.
-                    self.parked_deliveries.push(recorded);
-                    return;
-                }
-                self.idle_since = None;
-                self.cancel_boot_retire_waiter();
-                self.idle_guard.clear_async_guard();
-                if let Some(hold) = self.take_hold() {
-                    self.release_hold(hold, Some(&pending), "a new message was sent");
-                }
-                // The queue holds only what is written nowhere yet, so its head
-                // is the next message the pump takes: behind the steered ones,
-                // which are in claude's stdin already.
-                let at = placement.index(0, self.queue.len());
-                self.queue.insert(at, *pending);
-                self.publish();
-                // Recorded before it is pumped, so a message that ends up
-                // waiting behind a turn is on disk from the moment it arrives
-                // rather than from whenever the turn in front of it ends. The
-                // pump rewrites it a moment later if it goes straight in.
-                self.note_progress(self.turn.as_ref().map(|turn| turn.at));
-                // The turn it lands behind, stopped in this same step: a
-                // `result` read in between would otherwise end that turn by
-                // itself and hand the stop to this message's own.
-                let interrupted = placement.interrupt && self.turn.is_some();
-                // And only now may the send be answered: the commit above has
-                // returned, so a server killed after the `200` leaves this
-                // message where the next one reads. Before the pump, because a
-                // pump that has to respawn for it can take seconds, and the
-                // message is already safe.
-                let _ = recorded.send(LandOutcome::Landed(Landed {
-                    position: self.delivered_ahead.len() + at + 1,
-                    interrupted,
-                }));
-                if interrupted {
-                    self.interrupt().await;
-                }
-                self.pump().await;
-            }
+            } => self.on_deliver(pending, placement, recorded).await,
             Cmd::Drop { qid, reply } => {
                 let outcome = self.drop_queued(&qid).await;
                 let _ = reply.send(outcome);
@@ -105,149 +57,234 @@ impl Driver {
                 let outcome = self.respond_permission(&request_id, reply, by).await;
                 let _ = respond.send(outcome);
             }
-            Cmd::Retire { reason, ack, done } => {
-                if ack.as_ref().is_some_and(tokio::sync::oneshot::Sender::is_closed) {
-                    #[cfg(any(test, feature = "test-support"))]
-                    self.runs.note_retire_dropped_closed();
-                    return;
-                }
-                if self.retiring {
-                    let refusal = if self.retire_stage == RetireStage::TimedOut {
-                        Some(droppen_provider::ArchiveRefusal::Other(self.retire_timeout_message()))
-                    } else if reason == RetireReason::Archive && self.retire_reason == Some(RetireReason::ApplySettings) {
-                        // Taking the retirement over would drop the `SIGKILL`
-                        // the settings change is owed and skip the checks an
-                        // archive makes of a live process: refused, to be
-                        // asked again once the process has gone.
-                        Some(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_WHILE_APPLYING_ERR.to_string()))
-                    } else {
-                        None
-                    };
-                    if let Some(refusal) = refusal {
-                        if let Some(tx) = ack {
-                            let _ = tx.send(Err(refusal));
-                        } else if let Some(tx) = done {
-                            let _ = tx.send(Err(refusal));
-                        }
-                        return;
-                    }
-                    if let Some(tx) = ack {
-                        if tx.send(Ok(())).is_err() {
-                            #[cfg(any(test, feature = "test-support"))]
-                            self.runs.note_retire_dropped_closed();
-                            return;
-                        }
-                    }
-                    if reason == RetireReason::Archive {
-                        // M1: upgrading an in-progress idle retirement to Archive
-                        // rejects any deliveries already parked so they cannot
-                        // spawn a replacement after the archive marker lands.
-                        self.retire_reason = Some(RetireReason::Archive);
-                        for tx in self.parked_deliveries.drain(..) {
-                            let _ = tx.send(LandOutcome::Rejected(
-                                "Claude session is being archived; unarchive it before sending a message".to_string(),
-                            ));
-                        }
-                    }
-                    if let Some(tx) = done {
-                        self.retire_waiters.push(tx);
-                    }
-                    return;
-                }
-                if reason == RetireReason::Archive {
-                    let now = Instant::now();
-                    self.scheduled.prune_expired(now);
-                    // N3: Archive refuses ONLY genuinely busy sessions (active turn,
-                    // queue, pending prompts, or tracked background tasks — matching
-                    // Codex and ACP). Session-only scheduled tasks and non-MCP
-                    // descendant processes do NOT block archive and never depend on
-                    // fail-closed process probing: scheduled tasks are cancelled,
-                    // children are recorded best-effort, and both are returned in
-                    // `ArchiveCleanup` so UI and MCP callers see what was cleaned up.
-                    let busy = self.turn.is_some()
-                        || !self.ready
-                        || self.replaying
-                        || !self.queue.is_empty()
-                        || !self.delivered_ahead.is_empty()
-                        || self.hold.is_some()
-                        || self.awaiting_user()
-                        || !self.background.is_empty()
-                        || self.awaiting_background;
-                    if busy {
-                        let refusal = droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string());
-                        if let Some(tx) = ack {
-                            let _ = tx.send(Err(refusal));
-                        } else if let Some(tx) = done {
-                            let _ = tx.send(Err(refusal));
-                        }
-                        return;
-                    }
-                    let child_targets = match self.non_mcp_children().await {
-                        Ok(list) => list,
-                        Err(()) => {
-                            tracing::warn!(
-                                session = %self.id,
-                                "could not read process table while archiving Claude session; proceeding with graceful retirement"
-                            );
-                            Vec::new()
-                        }
-                    };
-                    // Commit acceptance atomically before mutating scheduled tasks
-                    // or starting retirement: if the caller already timed out or
-                    // disconnected while we snapshotted children, drop with zero
-                    // side effects.
-                    if let Some(tx) = ack {
-                        if tx.send(Ok(())).is_err() {
-                            #[cfg(any(test, feature = "test-support"))]
-                            self.runs.note_retire_dropped_closed();
-                            return;
-                        }
-                    }
-                    let cancelled_scheduled_tasks = self.scheduled.active_descriptions(now);
-                    if !cancelled_scheduled_tasks.is_empty() {
-                        tracing::info!(
-                            session = %self.id,
-                            tasks = %cancelled_scheduled_tasks.join(", "),
-                            "cancelling session-only scheduled tasks on archive"
-                        );
-                        self.scheduled.clear();
-                    }
-                    if !child_targets.is_empty() {
-                        let labels: Vec<String> = child_targets.iter().map(|c| c.safe_label()).collect();
-                        tracing::info!(
-                            session = %self.id,
-                            children = %labels.join("; "),
-                            "archiving Claude session with running non-MCP child processes"
-                        );
-                    }
-                    self.retire_claude_pid = self.link.claude_pid();
-                    self.retire_child_targets = child_targets;
-                    self.retire_cleanup = droppen_provider::ArchiveCleanup {
-                        cancelled_scheduled_tasks,
-                        terminated_children: Vec::new(),
-                        surviving_children: Vec::new(),
-                        force_killed: None,
-                    };
-                } else if let Some(tx) = ack {
-                    if tx.send(Ok(())).is_err() {
-                        #[cfg(any(test, feature = "test-support"))]
-                        self.runs.note_retire_dropped_closed();
-                        return;
-                    }
-                }
-                if let Some(tx) = done {
-                    self.retire_waiters.push(tx);
-                }
-                let _ = self.begin_retire(reason).await;
-            }
-            Cmd::BootRetirePermit(permit) => {
-                self.on_boot_retire_permit(permit).await;
-            }
+            Cmd::Retire { reason, ack, done } => self.on_retire(reason, ack, done).await,
+            Cmd::BootRetirePermit(permit) => self.on_boot_retire_permit(permit).await,
             Cmd::RefreshMcp => self.on_refresh_mcp().await,
             Cmd::ApplySettings { reply } => self.apply_settings(reply).await,
             Cmd::PermissionPicked { permission, beside } => self.on_permission_picked(&permission, &beside).await,
             Cmd::SwitchTimedOut { request_id } => self.on_switch_timeout(&request_id).await,
         }
+    }
+
+    /// Queue an incoming message, publish and journal it, reply once it is on
+    /// disk, then interrupt if requested and pump; while retiring, reject or
+    /// park it instead.
+    async fn on_deliver(&mut self, pending: Box<Pending>, placement: Placement, recorded: tokio::sync::oneshot::Sender<LandOutcome>) {
+        if self.retiring {
+            // A send arriving during an archive retirement must NOT cold-resume
+            // onto the archived session.
+            if self.retire_reason == Some(RetireReason::Archive) {
+                let _ = recorded.send(LandOutcome::Rejected(ARCHIVE_DELIVER_REJECTED_ERR.to_string()));
+                return;
+            }
+            // Once the last signal's grace has timed out, fail immediately
+            // rather than hanging forever.
+            if self.retire_stage == RetireStage::TimedOut {
+                let _ = recorded.send(LandOutcome::Rejected(self.retire_timeout_message()));
+                return;
+            }
+            // Idle / boot retirement still shutting down: park `recorded` until
+            // `finish()` releases `lease` and `residents`, then drop it so
+            // `deliver_with_cold` cleanly cold-resumes on pass 2 without hitting
+            // `ClaimError::Busy`.
+            self.parked_deliveries.push(recorded);
+            return;
+        }
+        self.idle_since = None;
+        self.cancel_boot_retire_waiter();
+        self.idle_guard.clear_async_guard();
+        if let Some(hold) = self.take_hold() {
+            self.release_hold(hold, Some(&pending), "a new message was sent");
+        }
+        // The queue holds only what is written nowhere yet, so its head is the
+        // next message the pump takes: behind the steered ones, which are in
+        // claude's stdin already.
+        let at = placement.index(0, self.queue.len());
+        self.queue.insert(at, *pending);
+        self.publish();
+        // Recorded before it is pumped, so a message that ends up waiting behind
+        // a turn is on disk from the moment it arrives rather than from whenever
+        // the turn in front of it ends. The pump rewrites it a moment later if
+        // it goes straight in.
+        self.note_progress(self.turn.as_ref().map(|turn| turn.at));
+        // The turn it lands behind, stopped in this same step: a `result` read
+        // in between would otherwise end that turn by itself and hand the stop
+        // to this message's own.
+        let interrupted = placement.interrupt && self.turn.is_some();
+        // And only now may the send be answered: the commit above has returned,
+        // so a server killed after the `200` leaves this message where the next
+        // one reads. Before the pump, because a pump that has to respawn for it
+        // can take seconds, and the message is already safe.
+        let _ = recorded.send(LandOutcome::Landed(Landed {
+            position: self.delivered_ahead.len() + at + 1,
+            interrupted,
+        }));
+        if interrupted {
+            self.interrupt().await;
+        }
+        self.pump().await;
+    }
+
+    /// Retire the process, or join the retirement already under way. A request
+    /// whose caller has left by the time it would be accepted changes nothing.
+    async fn on_retire(&mut self, reason: RetireReason, ack: Option<RetireAck>, done: Option<RetireDone>) {
+        if ack.as_ref().is_some_and(tokio::sync::oneshot::Sender::is_closed) {
+            self.note_retire_dropped_closed();
+            return;
+        }
+        if self.retiring {
+            self.join_active_retire(reason, ack, done);
+            return;
+        }
+        let now = Instant::now();
+        let mut child_targets = Vec::new();
+        if reason == RetireReason::Archive {
+            self.scheduled.prune_expired(now);
+            if self.is_busy_for_archive() {
+                Self::send_retire_refusal(ack, done, droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string()));
+                return;
+            }
+            child_targets = self.archive_child_targets().await;
+        }
+        // Commit acceptance atomically before mutating scheduled tasks or
+        // starting retirement: if the caller already timed out or disconnected
+        // while we snapshotted children, drop with zero side effects.
+        if self.try_ack_retire(ack).is_break() {
+            return;
+        }
+        if reason == RetireReason::Archive {
+            self.record_archive_cleanup(now, child_targets);
+        }
+        if let Some(tx) = done {
+            self.retire_waiters.push(tx);
+        }
+        let _ = self.begin_retire(reason).await;
+    }
+
+    /// Attach a retirement request to one already in progress.
+    fn join_active_retire(&mut self, reason: RetireReason, ack: Option<RetireAck>, done: Option<RetireDone>) {
+        let refusal = if self.retire_stage == RetireStage::TimedOut {
+            Some(droppen_provider::ArchiveRefusal::Other(self.retire_timeout_message()))
+        } else if reason == RetireReason::Archive && self.retire_reason == Some(RetireReason::ApplySettings) {
+            // Taking the retirement over would drop the `SIGKILL` the settings
+            // change is owed and skip the checks an archive makes of a live
+            // process: refused, to be asked again once the process has gone.
+            Some(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_WHILE_APPLYING_ERR.to_string()))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            Self::send_retire_refusal(ack, done, refusal);
+            return;
+        }
+        if self.try_ack_retire(ack).is_break() {
+            return;
+        }
+        if reason == RetireReason::Archive {
+            // Upgrading an in-progress idle retirement to Archive rejects any
+            // deliveries already parked so they cannot spawn a replacement after
+            // the archive marker lands.
+            self.retire_reason = Some(RetireReason::Archive);
+            for tx in self.parked_deliveries.drain(..) {
+                let _ = tx.send(LandOutcome::Rejected(ARCHIVE_DELIVER_REJECTED_ERR.to_string()));
+            }
+        }
+        if let Some(tx) = done {
+            self.retire_waiters.push(tx);
+        }
+    }
+
+    /// The non-MCP children an archive would leave behind; none when the
+    /// process table cannot be read, which never blocks an archive.
+    async fn archive_child_targets(&self) -> Vec<children::ChildProcess> {
+        match self.non_mcp_children().await {
+            Ok(list) => list,
+            Err(()) => {
+                tracing::warn!(
+                    session = %self.id,
+                    "could not read process table while archiving Claude session; proceeding with graceful retirement"
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Cancel the session-only scheduled tasks active at `now`, and keep what
+    /// this archive cleans up for `finish()` to act on and report.
+    fn record_archive_cleanup(&mut self, now: Instant, child_targets: Vec<children::ChildProcess>) {
+        let cancelled_scheduled_tasks = self.scheduled.active_descriptions(now);
+        if !cancelled_scheduled_tasks.is_empty() {
+            tracing::info!(
+                session = %self.id,
+                tasks = %cancelled_scheduled_tasks.join(", "),
+                "cancelling session-only scheduled tasks on archive"
+            );
+            self.scheduled.clear();
+        }
+        if !child_targets.is_empty() {
+            let labels: Vec<String> = child_targets.iter().map(|c| c.safe_label()).collect();
+            tracing::info!(
+                session = %self.id,
+                children = %labels.join("; "),
+                "archiving Claude session with running non-MCP child processes"
+            );
+        }
+        self.retire_claude_pid = self.link.claude_pid();
+        self.retire_child_targets = child_targets;
+        self.retire_cleanup = droppen_provider::ArchiveCleanup {
+            cancelled_scheduled_tasks,
+            terminated_children: Vec::new(),
+            surviving_children: Vec::new(),
+            force_killed: None,
+        };
+    }
+
+    /// Whether the session has active work that blocks archiving.
+    ///
+    /// Archive refuses ONLY genuinely busy sessions (active turn, queue,
+    /// pending prompts, or tracked background tasks — matching Codex and ACP).
+    /// Session-only scheduled tasks and non-MCP descendant processes do NOT
+    /// block archive and never depend on fail-closed process probing: scheduled
+    /// tasks are cancelled, children are recorded best-effort, and both are
+    /// returned in `ArchiveCleanup` so UI and MCP callers see what was cleaned
+    /// up.
+    fn is_busy_for_archive(&self) -> bool {
+        self.turn.is_some()
+            || !self.ready
+            || self.replaying
+            || !self.queue.is_empty()
+            || !self.delivered_ahead.is_empty()
+            || self.hold.is_some()
+            || self.awaiting_user()
+            || !self.background.is_empty()
+            || self.awaiting_background
+    }
+
+    /// Reply with a retirement refusal on `ack`, or on `done` when no `ack` was supplied.
+    fn send_retire_refusal(ack: Option<RetireAck>, done: Option<RetireDone>, refusal: droppen_provider::ArchiveRefusal) {
+        if let Some(tx) = ack {
+            let _ = tx.send(Err(refusal));
+        } else if let Some(tx) = done {
+            let _ = tx.send(Err(refusal));
+        }
+    }
+
+    /// Acknowledge retirement on `ack`, returning `Break` if the receiver already closed.
+    fn try_ack_retire(&self, ack: Option<RetireAck>) -> ControlFlow<()> {
+        if let Some(tx) = ack {
+            if tx.send(Ok(())).is_err() {
+                self.note_retire_dropped_closed();
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Count a retirement dropped because its `ack` receiver closed before
+    /// acceptance; a no-op outside tests and `test-support`.
+    fn note_retire_dropped_closed(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.runs.note_retire_dropped_closed();
     }
 
     /// Take a message out of the queue before it is written anywhere.
@@ -641,5 +678,7 @@ pub(super) fn ladder_wait(step: Duration, steer_settle: Duration, rung: u8, prov
     }
 }
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod ladder_tests;
