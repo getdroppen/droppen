@@ -1,6 +1,19 @@
+import { useId } from "react";
 import { CalendarBlankIcon, CalendarDotsIcon, ClockIcon, TimerIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
+import {
+  displayColumns,
+  estimateRowInlineRem,
+  inlineResetBreakpointClass,
+  parseQuotaWindowLabel,
+  planAccountQuotaLayout,
+  sideBySideGroupsClass,
+  type AccountQuotaLayout,
+  type ParsedQuotaLabel,
+  type QuotaModelGroup,
+  type QuotaWindowItem,
+} from "@/features/accounts/quota-layout";
 import {
   accountKindLabel,
   accountUsageState,
@@ -182,10 +195,91 @@ export function QuotaGauges({
   );
 }
 
+export {
+  parseQuotaWindowLabel,
+  planAccountQuotaLayout,
+  type AccountQuotaLayout,
+  type ParsedQuotaLabel,
+  type QuotaModelGroup,
+  type QuotaWindowItem,
+};
+
+interface PreparedQuotaItem {
+  item: QuotaWindowItem;
+  remaining: number;
+  rounded: number;
+  resetText: string;
+  signal: "failed" | "warn" | undefined;
+  pctColor: string;
+  rowTitle: string;
+}
+
+function prepareQuotaItem(item: QuotaWindowItem, t: QuotaTranslate): PreparedQuotaItem {
+  const w = item.window;
+  const remaining = Math.max(0, Math.min(100, w.remainingPercent));
+  const rounded = Math.round(remaining);
+  const resetRel = w.resetsAt ? formatUntil(w.resetsAt) : "";
+  const resetAbs = formatResetAt(w.resetsAt);
+  const resetLabel = resetRel && resetAbs ? `${resetRel} · ${resetAbs}` : resetAbs || resetRel;
+  const resetText = resetLabel ? `↻ ${resetLabel}` : "";
+  const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
+  const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
+  const rowTitle = w.resetsAt
+    ? `${w.label}: ${rounded}% ${t("left")} · ${resetRel}${resetAbs ? ` (${resetAbs})` : ""}`
+    : `${w.label}: ${rounded}% ${t("left")}`;
+  return { item, remaining, rounded, resetText, signal, pctColor, rowTitle };
+}
+
+function AccountQuotaWindowRow({
+  entry,
+  inlineResetClass,
+}: {
+  entry: PreparedQuotaItem;
+  inlineResetClass: string;
+}) {
+  const { item, remaining, rounded, resetText, signal, pctColor, rowTitle } = entry;
+  const w = item.window;
+  return (
+    <div
+      data-quota-window={w.label}
+      title={rowTitle}
+      className="col-span-full grid min-w-0 grid-cols-subgrid items-center gap-y-0.5 font-mono text-2xs leading-4"
+    >
+      <div className="min-w-0">
+        {item.model && <span className="sr-only">{item.model} </span>}
+        <span data-quota-label="" className="inline-block max-w-full break-words align-top text-faint">
+          {item.label}
+        </span>
+      </div>
+      <span data-signal="quota" className="block h-[3px] w-10 shrink-0 overflow-hidden bg-border">
+        <span
+          className={cn("block h-full", remainingTone(remaining))}
+          style={{ width: remaining > 0 ? `max(2px, ${remaining}%)` : "0%" }}
+        />
+      </span>
+      <span data-signal={signal} className={cn("shrink-0 text-right tabular-nums", pctColor)}>
+        {rounded}%
+      </span>
+      {resetText && (
+        <span
+          data-quota-reset=""
+          className={cn(
+            "col-span-full block min-w-0 whitespace-nowrap font-mono text-3xs leading-3.5 tabular-nums text-faint",
+            inlineResetClass,
+          )}
+        >
+          {resetText}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
- * Compact inline quota meters for Settings › Agents & accounts rows: each
- * active window renders its label, 40px×3px bar, remaining %, and visible reset
- * timestamp when reported, while keeping the fuller breakdown in hover tooltips.
+ * Compact quota meters for Settings › Agents & accounts rows: labels (period
+ * and model) never truncate; when the column is narrow, reset timestamps wrap
+ * cleanly underneath based on the column's own container width (`@container/quota`).
+ * Multi-model accounts with multiple periods per model group under model headings.
  */
 export function AccountQuotaBars({
   windows,
@@ -199,6 +293,7 @@ export function AccountQuotaBars({
   className?: string;
 }) {
   const { t } = useTranslation();
+  const groupIdPrefix = useId();
   const live = activeWindows(windows);
   if (live.length === 0) return null;
   const age = quotaAge(updatedAt);
@@ -207,66 +302,93 @@ export function AccountQuotaBars({
     stale && updatedAt
       ? `${t("stale")} · ${t("read {{ago}} ago", { ago: formatRelative(updatedAt) })}`
       : undefined;
-  const multiRow = live.length > 2;
+  const layout = planAccountQuotaLayout(live);
+
+  if (layout.kind === "grouped") {
+    const preparedGroups = layout.groups.map((group) => {
+      const entries = group.items.map((item) => prepareQuotaItem(item, t));
+      const rowRem = estimateRowInlineRem(
+        entries.map((e) => e.item.label),
+        entries.map((e) => e.resetText),
+        0.5,
+      );
+      const headingRem = displayColumns(group.model) * 0.44 + 0.5;
+      return {
+        model: group.model,
+        entries,
+        inlineRem: Math.max(rowRem, headingRem),
+      };
+    });
+    const maxInlineRem = preparedGroups.reduce((max, g) => Math.max(max, g.inlineRem), 0);
+    const inlineResetClass = inlineResetBreakpointClass(maxInlineRem);
+    const sideBySideClass = sideBySideGroupsClass(preparedGroups.map((g) => g.inlineRem));
+
+    return (
+      <div
+        data-account-quota=""
+        data-quota-layout="grouped"
+        title={staleTitle}
+        className={cn("@container/quota w-full min-w-0", (dimmed || stale) && "opacity-60", className)}
+      >
+        <div className={cn("flex min-w-0 flex-col items-start gap-y-2", sideBySideClass)}>
+          {preparedGroups.map((group, idx) => {
+            const headingId = `${groupIdPrefix}-group-${idx}`;
+            return (
+              <div
+                key={group.model}
+                role="group"
+                aria-labelledby={headingId}
+                data-quota-group={group.model}
+                className="min-w-0 max-w-full"
+              >
+                <div
+                  id={headingId}
+                  data-quota-group-title=""
+                  className="mb-0.5 min-w-0 break-words font-mono text-2xs font-medium leading-4 text-muted"
+                >
+                  {group.model}
+                </div>
+                <div className="grid min-w-0 grid-cols-[minmax(0,max-content)_2.5rem_2.1rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1 pl-2">
+                  {group.entries.map((entry) => (
+                    <AccountQuotaWindowRow
+                      key={`${entry.item.window.label} ${entry.item.window.windowMinutes}`}
+                      entry={entry}
+                      inlineResetClass={inlineResetClass}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  const entries = layout.items.map((item) => prepareQuotaItem(item, t));
+  const inlineRem = estimateRowInlineRem(
+    entries.map((e) => e.item.label),
+    entries.map((e) => e.resetText),
+    0,
+  );
+  const inlineResetClass = inlineResetBreakpointClass(inlineRem);
 
   return (
     <div
       data-account-quota=""
+      data-quota-layout="flat"
       title={staleTitle}
-      className={cn(
-        multiRow
-          ? "grid w-fit max-w-full grid-cols-1 items-start gap-x-5 gap-y-1.5 sm:grid-cols-2"
-          : "flex flex-wrap items-center gap-x-4 gap-y-1",
-        (dimmed || stale) && "opacity-60",
-        className,
-      )}
+      className={cn("@container/quota w-full min-w-0", (dimmed || stale) && "opacity-60", className)}
     >
-      {live.map((w) => {
-        const remaining = Math.max(0, Math.min(100, w.remainingPercent));
-        const rounded = Math.round(remaining);
-        const resetRel = w.resetsAt ? formatUntil(w.resetsAt) : "";
-        const resetAbs = formatResetAt(w.resetsAt);
-        const resetLabel = resetRel && resetAbs ? `${resetRel} · ${resetAbs}` : resetAbs || resetRel;
-        const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
-        const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
-        const rowTitle = w.resetsAt
-          ? `${w.label}: ${rounded}% ${t("left")} · ${resetRel}${resetAbs ? ` (${resetAbs})` : ""}`
-          : `${w.label}: ${rounded}% ${t("left")}`;
-
-        return (
-          <div
-            key={`${w.label} ${w.windowMinutes}`}
-            data-quota-window={w.label}
-            title={rowTitle}
-            className={cn(
-              "min-w-0 items-center gap-x-2 font-mono text-2xs leading-4",
-              multiRow ? "grid grid-cols-[minmax(0,1fr)_2.5rem_2.1rem]" : "inline-flex",
-            )}
-          >
-            <span className="min-w-0 truncate text-faint">{w.label}</span>
-            <span data-signal="quota" className="block h-[3px] w-10 shrink-0 overflow-hidden bg-border">
-              <span
-                className={cn("block h-full", remainingTone(remaining))}
-                style={{ width: remaining > 0 ? `max(2px, ${remaining}%)` : "0%" }}
-              />
-            </span>
-            <span data-signal={signal} className={cn("shrink-0 text-right tabular-nums", pctColor)}>
-              {rounded}%
-            </span>
-            {resetLabel && (
-              <span
-                data-quota-reset=""
-                className={cn(
-                  "whitespace-nowrap tabular-nums text-[10px] text-faint",
-                  multiRow ? "col-span-full leading-3.5" : "shrink-0 leading-4",
-                )}
-              >
-                ↻ {resetLabel}
-              </span>
-            )}
-          </div>
-        );
-      })}
+      <div className="grid min-w-0 grid-cols-[minmax(0,max-content)_2.5rem_2.1rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1">
+        {entries.map((entry) => (
+          <AccountQuotaWindowRow
+            key={`${entry.item.window.label} ${entry.item.window.windowMinutes}`}
+            entry={entry}
+            inlineResetClass={inlineResetClass}
+          />
+        ))}
+      </div>
     </div>
   );
 }
