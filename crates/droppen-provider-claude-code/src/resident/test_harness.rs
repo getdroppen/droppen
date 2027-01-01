@@ -9,9 +9,16 @@
 use super::*;
 use std::collections::HashMap;
 use std::path::Path;
-use droppen_base::process_env::Env;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
+
+mod scripts;
+
+pub use scripts::thinks_until_released;
+use scripts::WAIT_GUARD;
+pub(super) use scripts::{
+    hold_until_released, preamble, recipe, replacement_claude, wakes_itself_for_a_finished_task, write_claude, Adoption, Witness,
+};
 
 /// The id every fake claude in this module answers under.
 pub const SESSION: &str = "11111111-1111-4111-8111-111111111111";

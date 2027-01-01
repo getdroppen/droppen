@@ -1,3 +1,19 @@
+//! Fake `claude` CLI scripts, process recipes, and adoption/witness
+//! fixtures for the resident test harness.
+
+use std::path::Path;
+use std::time::Duration;
+
+use droppen_base::process_env::Env;
+use droppen_provider::children;
+
+#[cfg(doc)]
+use super::super::{ClaudeCodeRuns, Driver, TRANSCRIPT_SETTLES_AFTER};
+use super::super::{Fingerprint, Hold, Queued, Recipe, BOOT_RETIRE_CONCURRENCY, CLOSE_GRACE, DEFAULT_STALE_ARCHIVED, RETIRE_TERM_GRACE};
+use super::SESSION;
+#[cfg(doc)]
+use super::{until, Harness, NEVER_SETTLES};
+
 /// The bounded wait every fake CLI in here uses to sit on `$GO`, prepended
 /// to every script [`Harness::build`] writes.
 ///
@@ -24,7 +40,7 @@
 /// near them would race them for which failure gets reported. Giving up
 /// *exits* rather than falling through, and with a code no test expects, so
 /// a genuine hang still fails loudly instead of passing quietly.
-pub(super) const WAIT_GUARD: &str = r#"
+pub(in crate::resident) const WAIT_GUARD: &str = r#"
 GO_DIR=$(dirname "$GO")
 await_go() {
   n=0
@@ -52,7 +68,7 @@ n=$((n + 1))
 /// a driver that took the first line as the handshake would already be
 /// wrong; and the junk line proves the tolerant parse, since a reader that
 /// refused it would never reach the init behind it.
-pub(super) fn preamble() -> String {
+pub(in crate::resident) fn preamble() -> String {
     [
         r#"printf '%s\n' '{"type":"system","subtype":"hook_started"}'"#.to_string(),
         r#"printf '%s\n' 'this line is not json'"#.to_string(),
@@ -62,7 +78,7 @@ pub(super) fn preamble() -> String {
 }
 
 /// The ordinary body: log every message, hold the turn until released.
-pub(super) fn hold_until_released() -> &'static str {
+pub(in crate::resident) fn hold_until_released() -> &'static str {
     r#"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
@@ -96,7 +112,7 @@ done
 /// on, so a test can wait for "everything up to here has been read" instead
 /// of sleeping and hoping. Every wait is bounded: a test that fails halfway
 /// leaves no subshell polling a `tempdir` that has gone.
-pub(super) fn wakes_itself_for_a_finished_task() -> String {
+pub(in crate::resident) fn wakes_itself_for_a_finished_task() -> String {
     format!(
         r#"
 dir=$(dirname "$GO")
@@ -122,7 +138,7 @@ await() {{ n=0; while [ ! -f "$dir/$1" ] && [ "$n" -lt 400 ]; do [ -d "$dir" ] |
 }
 
 /// Put a `claude` in `bin` that a real spawn will find and run.
-pub(super) fn write_claude(bin: &Path, body: &str) {
+pub(in crate::resident) fn write_claude(bin: &Path, body: &str) {
     let path = bin.join("claude");
     std::fs::write(&path, body).expect("fake claude");
     #[cfg(unix)]
@@ -135,7 +151,7 @@ pub(super) fn write_claude(bin: &Path, body: &str) {
 /// A recipe whose environment can actually start the `claude` in `bin`, with
 /// the auto-compact window its fingerprint names in it, as an account's
 /// launch puts it there on the send path.
-pub(super) fn recipe(bin: &Path, spawns: &Path, after: &Path, fingerprint: Fingerprint) -> Recipe {
+pub(in crate::resident) fn recipe(bin: &Path, spawns: &Path, after: &Path, fingerprint: Fingerprint) -> Recipe {
     let mut env = Env::new();
     env.insert("PATH".into(), format!("{}:/bin:/usr/bin", bin.display()));
     env.insert("SPAWNS".into(), spawns.to_string_lossy().into_owned());
@@ -160,7 +176,7 @@ pub(super) fn recipe(bin: &Path, spawns: &Path, after: &Path, fingerprint: Finge
 /// replacement answered under. A `--fork-session` announces a *different* id,
 /// because that is exactly what the real CLI does and what makes the second
 /// rung worth having.
-pub(super) fn replacement_claude(session: &str, forked: &str) -> String {
+pub(in crate::resident) fn replacement_claude(session: &str, forked: &str) -> String {
     format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$SPAWNS"
@@ -194,7 +210,7 @@ done
 /// a directory whose mtime is minutes old routinely holds a file written a
 /// second ago. A probe that reads only the directory calls that quiet.
 #[derive(Clone, Copy)]
-pub(super) enum Witness {
+pub(in crate::resident) enum Witness {
     /// Nothing was written anywhere: the task is a ghost.
     None,
     /// A transcript written now, in a directory created now — a task that
@@ -220,7 +236,7 @@ impl Witness {
     /// *after* the file is created is what makes the two differ at all —
     /// creating an entry is precisely what moves a directory's mtime, so the
     /// order is the test.
-    pub(super) fn script(self, subagents: &Path, tasks: &Path) -> String {
+    pub(in crate::resident) fn script(self, subagents: &Path, tasks: &Path) -> String {
         const LONG_AGO: &str = "202001010000";
         let (dir, file) = (subagents.display(), "agent-ghost.jsonl");
         match self {
@@ -238,28 +254,28 @@ impl Witness {
     }
 }
 
-pub(super) struct Adoption {
+pub(in crate::resident) struct Adoption {
     /// `Some(witness)` for a driver that finds history waiting for it,
     /// `None` for a fresh spawn; see [`Harness::start_attached`].
-    pub(super) attach: Option<Witness>,
+    pub(in crate::resident) attach: Option<Witness>,
     /// What the record says the running process was started with. `None` is
     /// a record from before the journal held a fingerprint.
-    pub(super) live: Option<Fingerprint>,
+    pub(in crate::resident) live: Option<Fingerprint>,
     /// The backlog the record was holding, as the journal kept it: no
     /// recipe, because a journal cannot carry an environment.
-    pub(super) queued: Vec<Queued>,
+    pub(in crate::resident) queued: Vec<Queued>,
     /// The fingerprint of the recipe the driver holds, when it is not the
     /// default: a process started under an account, for the rotation tests.
-    pub(super) recipe: Option<Fingerprint>,
+    pub(in crate::resident) recipe: Option<Fingerprint>,
     /// The command-line settings of the recipe the driver holds: what a
     /// recovery respawn passes before the session selector's flags.
-    pub(super) recipe_args: Vec<String>,
+    pub(in crate::resident) recipe_args: Vec<String>,
     /// A queue the record says was held after a limit, as a server that
     /// restarted mid-hold finds it.
-    pub(super) hold: Option<Hold>,
+    pub(in crate::resident) hold: Option<Hold>,
     /// The shim's replay ring, when a test needs one small enough to lose
     /// the start of the history; `None` is the production size.
-    pub(super) ring: Option<usize>,
+    pub(in crate::resident) ring: Option<usize>,
     /// What the session's transcript says when the driver attaches, written
     /// and backdated past [`TRANSCRIPT_SETTLES_AFTER`] — so the transcript is
     /// a witness the replay's settle really asks. Attach only.
@@ -268,27 +284,27 @@ pub(super) struct Adoption {
     /// by default, so a test watching for one sees it inside its own wait;
     /// [`NEVER_SETTLES`] for a test that has to show the feed's nudge alone
     /// is enough.
-    pub(super) absorb_poll: Duration,
+    pub(in crate::resident) absorb_poll: Duration,
     /// Idle grace period for this harness (`None` by default so unrelated tests
     /// stay resident indefinitely).
-    pub(super) resident_idle: Option<Duration>,
+    pub(in crate::resident) resident_idle: Option<Duration>,
     /// Graceful stdin-EOF wait before escalating to `SIGTERM`.
-    pub(super) close_grace: Duration,
+    pub(in crate::resident) close_grace: Duration,
     /// Graceful `SIGTERM` wait before timing out and releasing the boot permit.
-    pub(super) retire_term_grace: Duration,
+    pub(in crate::resident) retire_term_grace: Duration,
     /// Stale threshold for archived sessions stuck in turn/question.
-    pub(super) stale_archived_after: Duration,
+    pub(in crate::resident) stale_archived_after: Duration,
     /// Boot retirement concurrency cap.
-    pub(super) boot_retire_concurrency: usize,
+    pub(in crate::resident) boot_retire_concurrency: usize,
     /// Optional custom process table cache (for testing H1 fail-closed).
-    pub(super) process_cache: Option<children::ProcessTableCache>,
+    pub(in crate::resident) process_cache: Option<children::ProcessTableCache>,
     /// Mark `SESSION` archived before the driver starts (simulating boot adoption
     /// of an already-archived session).
-    pub(super) archived: bool,
+    pub(in crate::resident) archived: bool,
     /// Journal `turn_at` mark inherited by an adopted driver.
-    pub(super) pending_turn: Option<u64>,
+    pub(in crate::resident) pending_turn: Option<u64>,
     /// Optional crash-recovery backoff ladder override.
-    pub(super) recovery_backoff: Option<[Duration; 3]>,
+    pub(in crate::resident) recovery_backoff: Option<[Duration; 3]>,
 }
 
 impl Default for Adoption {
