@@ -642,4 +642,6 @@ pub(super) fn ladder_wait(step: Duration, steer_settle: Duration, rung: u8, prov
 }
 
 #[cfg(test)]
+mod command_tests;
+#[cfg(test)]
 mod ladder_tests;
