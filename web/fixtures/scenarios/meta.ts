@@ -45,6 +45,7 @@ export type PreviewScenarioId =
   | "settings-multi-device"
   | "settings-accounts"
   | "accounts-quota-alerts"
+  | "accounts-quota-layout"
   | "accounts-empty"
   | "settings-mcp-empty"
   | "settings-mcp"
@@ -452,6 +453,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     label: "Accounts · Quota & alert states",
     group: "settings",
     description: "5h+weekly, weekly-only, no-data, 3d stale probe, expired /usage, 7d local, rest chips, signed-out local",
+    defaultRoute: "/settings?section=accounts",
+  },
+  {
+    id: "accounts-quota-layout",
+    label: "Accounts · Quota bar layout",
+    group: "settings",
+    description: "Multi-model Antigravity quotas, long-date weekly (Fable), single-window, stale dimmed, and 0%/100% bars",
     defaultRoute: "/settings?section=accounts",
   },
   {
