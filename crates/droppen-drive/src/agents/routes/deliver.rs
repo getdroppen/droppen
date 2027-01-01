@@ -219,9 +219,10 @@ pub(crate) async fn find(drive: &Drive, target: &str) -> Result<ResolvedTarget, 
             return Err(ApiError::conflict(format!("the session {} is archived", session.key())));
         }
     }
-    let (_, sessions) = listed(drive, ScopeFilter::Owned).await;
+    let scope = ScopeFilter::Owned;
+    let (_, sessions) = listed(drive, scope).await;
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|session| !is_chat(&drive.paths, session)).collect();
-    resolve_target(drive, target, &eligible, &store::all_meta(&drive.paths)).await
+    resolve_target(drive, target, scope, &eligible, &store::all_meta(&drive.paths)).await
 }
 
 /// Refuse a target that takes no message from another session, now or later.

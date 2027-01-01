@@ -219,9 +219,9 @@ impl Fingerprint {
     }
 
     /// Whether a message wanting `self` would fit a process running `live` if
-    /// only the login were set aside — the shape of a message an account
-    /// rotation, or a binding changed by hand, pointed at another account
-    /// while the process it was queued behind kept running on the old one.
+    /// only the login (and, for non-chats, its own permission mode) were set
+    /// aside; chats keep comparing permission so a legacy chat row carrying a
+    /// mode is dropped on restart instead of respawning in a loop.
     pub(super) fn fits_but_for_login(&self, live: &Fingerprint) -> bool {
         let unlogged = |fingerprint: &Fingerprint| Fingerprint {
             account: None,
@@ -229,7 +229,8 @@ impl Fingerprint {
             compact_window: None,
             ..fingerprint.clone()
         };
-        self.account.is_some() && unlogged(self).satisfied_by(&unlogged(live))
+        self.account.is_some()
+            && Fingerprint { permission: self.permission.clone().filter(|_| self.chat), ..unlogged(self) }.satisfied_by(&unlogged(live))
     }
 
     /// Whether a message wanting `self` would fit a process running `live` but

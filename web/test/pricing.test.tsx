@@ -477,7 +477,7 @@ test("the privacy notice: what the waitlist keeps and why, for how long, how to 
   }
   assert.doesNotMatch(words, /in padded sizes|gone at once and for good|nobody, us included, can bring it back|internal plan|3650/);
   assert.doesNotMatch(words, /a matter of minutes/, "the ids are kept as long as the address's hash, not minutes");
-  assert.equal(PRIVACY_UPDATED, "2026-12-28");
+  assert.equal(PRIVACY_UPDATED, "2027-01-01");
   assert.match(html, new RegExp(`<a href="mailto:${PRIVACY_EMAIL}"`));
   assert.equal(primaries(html), 0, "nothing to do here but read");
   const cn = text(drawPrivacy("zh-CN"));
@@ -514,7 +514,7 @@ test("the privacy notice names the providers that run parts of the service, wher
   for (const line of [
     "These services run parts of Droppen for us, or receive data when you use it. Like our servers, none of them holds a key to your end-to-end encrypted sessions. In a browser you also trust the page code, which Cloudflare builds and hosts for us: the security page explains the limits. Bark, if you set it up, gets its notifications unencrypted.",
     `Railway, in Singapore, hosts Droppen Hub and stores the encrypted pages of your sessions (backed by Tigris). Its edge logs record the IP address and User-Agent of each request to droppen.app, api.droppen.app and the relay it hosts, for up to ${PROVIDER_LOG_DAYS} days.`,
-    "PlanetScale runs our database (Postgres), in Sydney.",
+    "PlanetScale runs our database (Postgres), in Singapore.",
     "Droppen relays run on Railway (Singapore), Vultr (Tokyo) and Alibaba Cloud (Guangzhou, China). A relay sees both ends' IP addresses, your browser's User-Agent, your account's and devices' random ids, and the size and timing of what it carries, never the content. Signed-in devices and browsers regularly time their connection to every listed relay, so your IP address reaches all three, not only the one carrying your session; a device not signed in to an account does not contact them. The web server in front of the Tokyo relay keeps no access log. The one in front of the Guangzhou relay does, with the IP address and User-Agent of each connection. When a connection fails, either may also record its IP address in an error log; Tokyo's is kept for about two weeks.",
     "Cloudflare hosts www.droppen.app and my.droppen.app (seeing each request's IP address and User-Agent), runs our DNS, sends and routes our e-mail, and runs one of the STUN servers for direct connections (Google runs the other: a STUN server sees your device's public IP address).",
     "GitHub hosts the files you download: the download buttons and the install script fetch them from GitHub, which sees your IP address and User-Agent. The Mac app and the AppImage also check GitHub for updates.",
@@ -531,7 +531,7 @@ test("the privacy notice names the providers that run parts of the service, wher
   const p2p = readFileSync(new URL("../src/lib/transport/p2p.ts", import.meta.url), "utf8");
   assert.match(p2p, /STUN_SERVERS[^\n]*stun\.cloudflare\.com[^\n]*stun\.l\.google\.com/);
   const cn = text(drawPrivacy("zh-CN"));
-  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于悉尼", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京中继前面的网页服务器不保留访问日志。广州中继前面的网页服务器会保留访问日志，记录每次连接的 IP 地址和 User-Agent。连接失败时，两台都可能把这次连接的 IP 地址记进错误日志，其中东京这台的保留约两周。", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
+  for (const line of ["服务商与保存期限", "Railway（位于新加坡）托管 Droppen Hub", "以及它所托管中继", "PlanetScale 替我们运行数据库（Postgres），位于新加坡", "阿里云（中国广州）", "定时测试与名单中每台中继的连接速度", "东京中继前面的网页服务器不保留访问日志。广州中继前面的网页服务器会保留访问日志，记录每次连接的 IP 地址和 User-Agent。连接失败时，两台都可能把这次连接的 IP 地址记进错误日志，其中东京这台的保留约两周。", "也会向 GitHub 检查更新", "Bark 服务器", "免费版保存最近 7 天，Pro 保存 30 天", "会在 7 天后删除"]) assert.ok(cn.includes(line), `zh-CN missing: ${line}`);
   const tw = text(drawPrivacy("zh-TW"));
   assert.ok(tw.includes("東京中繼前面的網頁伺服器不保留存取日誌。廣州中繼前面的網頁伺服器會保留存取日誌，記錄每次連線的 IP 位址和 User-Agent。連線失敗時，兩台都可能把這次連線的 IP 位址記進錯誤日誌，其中東京這台的保留約兩週。"), "zh-TW missing relay log sentences");
   const ja = text(drawPrivacy("ja"));

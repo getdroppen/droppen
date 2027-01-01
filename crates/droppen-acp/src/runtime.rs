@@ -16,7 +16,7 @@ use droppen_provider::chat_attachments::{
     read_chat_image, read_chat_text_file, ChatAttachmentError, MAX_IMAGE_TOTAL_BYTES,
 };
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Child;
 
 use crate::protocol::PromptCapabilities;
@@ -293,15 +293,31 @@ pub async fn build_prompt_blocks(
 pub struct Transcript {
     path: PathBuf,
     file: tokio::fs::File,
+    /// Check the file's final byte before the next write so a trailing half-line
+    /// gets a leading `\n` (set on open and after any failed write; cleared on
+    /// success so steady-state appends do not read disk).
+    check_newline: bool,
 }
 
 impl Transcript {
     /// Open or create `path` for appending JSONL records.
     pub async fn open(path: &Path) -> std::io::Result<Self> {
-        let file = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await?;
+        let file = tokio::fs::OpenOptions::new().read(true).create(true).append(true).open(path).await?;
         Ok(Self {
             path: path.to_path_buf(),
             file,
+            check_newline: true,
+        })
+    }
+
+    /// Open an existing transcript at `path` for appending JSONL records
+    /// without creating a new file if it has been moved or removed.
+    pub async fn open_existing(path: &Path) -> std::io::Result<Self> {
+        let file = tokio::fs::OpenOptions::new().read(true).append(true).open(path).await?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            check_newline: true,
         })
     }
 
@@ -310,29 +326,52 @@ impl Transcript {
         &self.path
     }
 
-    /// Append records. They are in the file when this returns: the feed is
-    /// poked, or the session seen gone, right after, and whoever reads the
+    /// Append records. They are in the file when this returns `true`: the feed
+    /// is poked, or the session seen gone, right after, and whoever reads the
     /// transcript then must find them. A failed write is logged and the turn
     /// goes on: losing a line of the view is better than stopping the work it
-    /// describes.
-    pub async fn append(&mut self, records: &[Value]) {
+    /// describes — and this returns `false` so callers know the transcript was
+    /// not updated.
+    pub async fn append(&mut self, records: &[Value]) -> bool {
         if records.is_empty() {
-            return;
+            return true;
         }
-        let mut text = String::new();
-        for record in records {
-            text.push_str(&record.to_string());
-            text.push('\n');
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(false) = crate::testing::intercept_append_at(&self.path, records).await {
+            self.check_newline = true;
+            return false;
         }
         // A tokio file's write only hands the bytes to a blocking task; the
         // flush waits for that write to finish.
-        let written = async {
+        let check_newline = self.check_newline;
+        let written: std::io::Result<()> = async {
+            let mut text = String::new();
+            if check_newline {
+                let len = self.file.metadata().await?.len();
+                if len > 0 {
+                    let mut last = [0u8; 1];
+                    self.file.seek(std::io::SeekFrom::Start(len - 1)).await?;
+                    self.file.read_exact(&mut last).await?;
+                    if last[0] != b'\n' {
+                        text.push('\n');
+                    }
+                }
+            }
+            for record in records {
+                text.push_str(&record.to_string());
+                text.push('\n');
+            }
             self.file.write_all(text.as_bytes()).await?;
             self.file.flush().await
-        };
-        if let Err(error) = written.await {
-            tracing::warn!(%error, "cannot write an ACP transcript");
         }
+        .await;
+        if let Err(error) = written {
+            self.check_newline = true;
+            tracing::warn!(%error, "cannot write an ACP transcript");
+            return false;
+        }
+        self.check_newline = false;
+        true
     }
 
     /// Translate and append `replay` updates only when the transcript on disk
@@ -347,6 +386,65 @@ impl Transcript {
         records.extend(translator.flush());
         self.append(&records).await;
     }
+
+    /// Best-effort clear of a dangerous permission mode (`turbo`, `yolo`, etc.)
+    /// from an existing ACP-format transcript while preserving its `model`,
+    /// `effort`, original record timestamp (`at`), file modification time, and
+    /// any safe permission selection.
+    ///
+    /// Appends a clearing `config` record without creating a missing file;
+    /// write errors are logged by [`Self::append`].
+    pub async fn clear_dangerous_permission(path: &Path) {
+        let Some(choice) = crate::transcript::read_cli_choice(path).await else {
+            return;
+        };
+        if !choice
+            .permission
+            .0
+            .as_deref()
+            .is_some_and(droppen_provider::models::is_dangerous_permission)
+        {
+            return;
+        }
+        let original_mtime = tokio::fs::metadata(path).await.ok().and_then(|meta| meta.modified().ok());
+        let Ok(mut transcript) = Self::open_existing(path).await else {
+            return;
+        };
+        transcript
+            .append(&[crate::transcript::Record::Config {
+                model: choice.model.0.as_deref(),
+                effort: choice.effort.0.as_deref(),
+                permission: None,
+            }
+            .stamped_at(choice.at.0.as_deref())])
+            .await;
+        drop(transcript);
+        if let Some(mtime) = original_mtime {
+            let restore_path = path.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(file) = std::fs::File::options().write(true).open(&restore_path) {
+                    let _ = file.set_modified(mtime);
+                }
+            })
+            .await;
+        }
+    }
+}
+
+/// Append an `error` record to an existing active transcript without creating
+/// missing files or modifying archived ones. Returns `true` when written or
+/// when no active transcript exists; returns `false` on I/O failure.
+pub async fn append_active_error(store: &crate::store::TranscriptStore, session_id: &str, message: &str) -> bool {
+    let Some((_, path)) = store.locate(session_id).await else { return true };
+    let mut transcript = match Transcript::open_existing(&path).await {
+        Ok(transcript) => transcript,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            tracing::warn!(session = %session_id, %error, "cannot open active transcript for restart notice");
+            return false;
+        }
+    };
+    transcript.append(&[crate::transcript::Record::Error { message }.stamped()]).await
 }
 
 #[cfg(test)]
@@ -430,5 +528,198 @@ mod tests {
         assert_eq!(encoded[1]["type"], "resource_link");
         assert_eq!(encoded[2]["type"], "resource_link");
         assert_eq!(encoded[3]["type"], "resource_link");
+    }
+
+    #[tokio::test]
+    async fn open_existing_does_not_create_missing_file_and_appends_to_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("moved.jsonl");
+        let err = Transcript::open_existing(&missing).await.err().expect("missing file must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!missing.exists(), "open_existing must never create a missing transcript file");
+
+        let existing = dir.path().join("active.jsonl");
+        std::fs::write(&existing, "{\"type\":\"session\"}\n").expect("seed file");
+        let mut transcript = Transcript::open_existing(&existing).await.expect("open existing");
+        transcript.append(&[serde_json::json!({"type": "config", "permission": "plan"})]).await;
+        let content = std::fs::read_to_string(&existing).expect("read back");
+        assert_eq!(content.lines().count(), 2);
+        assert!(content.contains("\"permission\":\"plan\""));
+    }
+
+    #[tokio::test]
+    async fn clear_dangerous_permission_preserves_timestamp_and_mtime_and_leaves_safe_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("danger.jsonl");
+        let old_ts = "2025-01-01T00:00:00.000Z";
+        let old_mtime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_735_689_600);
+        let mut transcript = Transcript::open(&path).await.expect("open");
+        transcript
+            .append(&[crate::transcript::Record::Config {
+                model: Some("m:old"),
+                effort: Some("high"),
+                permission: Some("turbo"),
+            }
+            .stamped_at(Some(old_ts))])
+            .await;
+        drop(transcript);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open for mtime")
+            .set_modified(old_mtime)
+            .expect("set mtime");
+
+        Transcript::clear_dangerous_permission(&path).await;
+
+        let choice = crate::transcript::read_cli_choice(&path).await.expect("choice");
+        assert_eq!(choice.model.0.as_deref(), Some("m:old"));
+        assert_eq!(choice.effort.0.as_deref(), Some("high"));
+        assert_eq!(choice.permission.0.as_deref(), None);
+        assert_eq!(
+            choice.at.0.as_deref(),
+            Some(old_ts),
+            "clearing record must preserve original config timestamp"
+        );
+        let mtime_after = std::fs::metadata(&path).expect("meta").modified().expect("mtime");
+        assert_eq!(mtime_after, old_mtime, "clearing record must preserve transcript mtime");
+
+        // A config record without a timestamp must remain without a timestamp.
+        let untimed = dir.path().join("untimed.jsonl");
+        let mut t2 = Transcript::open(&untimed).await.expect("open untimed");
+        t2.append(&[crate::transcript::Record::Config {
+            model: Some("m:old"),
+            effort: None,
+            permission: Some("yolo"),
+        }
+        .stamped_at(None)])
+        .await;
+        drop(t2);
+        Transcript::clear_dangerous_permission(&untimed).await;
+        let untimed_choice = crate::transcript::read_cli_choice(&untimed).await.expect("untimed choice");
+        assert_eq!(untimed_choice.permission.0.as_deref(), None);
+        assert_eq!(untimed_choice.at.0.as_deref(), None);
+
+        // Safe permission files are left byte-for-byte untouched.
+        let safe = dir.path().join("safe.jsonl");
+        let mut t3 = Transcript::open(&safe).await.expect("open safe");
+        t3.append(&[crate::transcript::Record::Config {
+            model: Some("m:old"),
+            effort: None,
+            permission: Some("plan"),
+        }
+        .stamped_at(Some(old_ts))])
+        .await;
+        drop(t3);
+        let safe_before = std::fs::read(&safe).expect("read safe");
+        Transcript::clear_dangerous_permission(&safe).await;
+        assert_eq!(std::fs::read(&safe).expect("read safe after"), safe_before);
+    }
+
+    #[tokio::test]
+    async fn transcript_recovers_after_partial_write_failure_on_same_handle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("partial.jsonl");
+        let mut transcript = Transcript::open(&path).await.expect("open");
+        assert!(
+            transcript
+                .append(&[crate::transcript::Record::User {
+                    text: "first ok",
+                    images: &[],
+                    files: &[],
+                }
+                .stamped()])
+                .await
+        );
+
+        // Simulate a failed write on the same handle that left a half-line without `\n`.
+        let (reached, release) = crate::testing::intercept_append(&path, "user");
+        let failed_rec = [crate::transcript::Record::User {
+            text: "fails mid-write",
+            images: &[],
+            files: &[],
+        }
+        .stamped()];
+        let fail_fut = transcript.append(&failed_rec);
+        let path_for_partial = path.clone();
+        let (ok, ()) = tokio::join!(fail_fut, async move {
+            reached.await.expect("reached");
+            use std::io::Write;
+            let mut fh = std::fs::OpenOptions::new().append(true).open(&path_for_partial).expect("open");
+            fh.write_all(br#"{"type":"user","text":"half-written"#).expect("write half");
+            fh.flush().expect("flush");
+            release.send(false).expect("release false");
+        });
+        assert!(!ok, "failed write must return false");
+
+        // Next append on the exact same handle must prepend `\n` so the new record is readable.
+        assert!(
+            transcript
+                .append(&[crate::transcript::Record::User {
+                    text: "readable after partial failure",
+                    images: &[],
+                    files: &[],
+                }
+                .stamped()])
+                .await
+        );
+        let items = crate::transcript::parse_transcript(&path).await.expect("parse");
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert!(texts.contains(&"first ok"), "{texts:?}");
+        assert!(
+            texts.contains(&"readable after partial failure"),
+            "record after partial failure must be readable in transcript: {texts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_recovers_trailing_half_line_on_reopen_and_adds_no_blank_line_after_newline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Case 1: file already ends in a half-line when reopened.
+        let half = dir.path().join("half.jsonl");
+        let first = crate::transcript::Record::User {
+            text: "before cut",
+            images: &[],
+            files: &[],
+        }
+        .stamped();
+        std::fs::write(&half, format!("{first}\n{{\"type\":\"user\",\"text\":\"cut")).expect("seed half");
+        let mut t_half = Transcript::open_existing(&half).await.expect("open half");
+        assert!(
+            t_half
+                .append(&[crate::transcript::Record::User {
+                    text: "after reopen",
+                    images: &[],
+                    files: &[],
+                }
+                .stamped()])
+                .await
+        );
+        let items = crate::transcript::parse_transcript(&half).await.expect("parse");
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert!(texts.contains(&"before cut"), "{texts:?}");
+        assert!(
+            texts.contains(&"after reopen"),
+            "record after reopened half-line must be readable in transcript: {texts:?}"
+        );
+
+        // Case 2: file ends with `\n` -> reopening and appending must not insert a blank line.
+        let clean = dir.path().join("clean.jsonl");
+        std::fs::write(&clean, format!("{first}\n")).expect("seed clean");
+        let mut t_clean = Transcript::open_existing(&clean).await.expect("open clean");
+        assert!(
+            t_clean
+                .append(&[crate::transcript::Record::User {
+                    text: "second clean line",
+                    images: &[],
+                    files: &[],
+                }
+                .stamped()])
+                .await
+        );
+        let raw = std::fs::read_to_string(&clean).expect("read clean");
+        assert!(!raw.contains("\n\n"), "must not insert blank line when file ends in newline: {raw:?}");
+        assert_eq!(raw.lines().count(), 2, "expected exactly 2 JSONL lines: {raw:?}");
     }
 }

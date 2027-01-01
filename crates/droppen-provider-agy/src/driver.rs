@@ -13,6 +13,9 @@ mod idle;
 mod mcp;
 mod rotation;
 mod soft_limit;
+mod stall;
+mod steer;
+mod turn;
 
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::store::AccountProvider;
@@ -25,8 +28,9 @@ use droppen_acp::runtime::{build_prompt_blocks, Transcript};
 use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::{InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent};
-use droppen_sessions::delivery::ReceiptStatus;
+use droppen_provider::{
+    InjectError, LivePermission, LivePermissionPolicy, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
+};
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -37,56 +41,20 @@ pub(crate) use handle::{Cmd, Handle, Message, State};
 use idle::IdleState;
 use mcp::{AgyRuntime, McpRenewal};
 use rotation::{RotationAction, RotationState};
-use soft_limit::LastWords;
+use steer::Steers;
+use turn::{Finished, TurnState};
+
+/// Source of a dequeued turn's permission mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnPermissionSource {
+    Message,
+    Stored,
+}
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
 const TURBO_MODE: &str = "auto";
 const MAX_RESPAWNS_PER_TURN: usize = 4;
-
-/// Per-turn in-flight message, monotonic turn id, cancel-escalation clock,
-/// and what the turn said last (kept past its end, until the next starts).
-#[derive(Default)]
-struct TurnState {
-    in_flight: Option<Message>,
-    turn_id: u64,
-    interrupted: bool,
-    interrupt_since: Option<Instant>,
-    said: LastWords,
-}
-
-impl TurnState {
-    fn start(&mut self, msg: Message, turn_id: u64) {
-        self.in_flight = Some(msg);
-        self.turn_id = turn_id;
-        self.interrupted = false;
-        self.interrupt_since = None;
-        self.said.clear();
-    }
-
-    fn mark_cancelled(&mut self) {
-        self.interrupted = true;
-        self.interrupt_since = Some(Instant::now());
-    }
-
-    fn clear_interrupt(&mut self) {
-        self.interrupted = false;
-        self.interrupt_since = None;
-    }
-
-    fn finish(&mut self) -> Option<(Message, bool)> {
-        let msg = self.in_flight.take()?;
-        let was_interrupted = self.interrupted;
-        self.turn_id = 0;
-        self.interrupted = false;
-        self.interrupt_since = None;
-        Some((msg, was_interrupted))
-    }
-
-    fn deadline(&self, step: Duration) -> Option<Instant> {
-        self.interrupt_since.map(|at| at + step)
-    }
-}
 
 /// Result of handling the end of a turn in [`Driver::handle_turn_end_inner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +69,13 @@ enum TurnEndOutcome {
 struct Ended {
     /// The message the turn ran.
     message: Message,
+    /// What was steered into it.
+    steered: Vec<Message>,
     /// It was asked to stop.
     interrupted: bool,
+    /// The prompt was never handed off to the agent (`conn.prompt` failed), so
+    /// its receipt has not been marked `Sent` yet.
+    unsent: bool,
     /// The model it ran on.
     model: Option<String>,
     /// When it ended.
@@ -150,6 +123,7 @@ pub(crate) struct Driver {
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
     turn: TurnState,
+    steers: Steers,
     rotation: RotationState,
     idle: IdleState,
     mcp: McpRenewal,
@@ -175,6 +149,7 @@ impl Driver {
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             turn: TurnState::default(),
+            steers: Steers::default(),
             rotation: RotationState::default(),
             idle: IdleState::new(),
             mcp: McpRenewal::new(init.mcp_lease, init.mcp_refresh),
@@ -190,25 +165,34 @@ impl Driver {
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut shutdown_reply: Option<oneshot::Sender<bool>> = None;
+        let mut host_dropped = false;
         #[cfg(test)]
-        if let Some(runs) = self.runs.upgrade() {
-            runs.at_driver_start().await;
-        }
+        let mut defer_cmds = match self.runs.upgrade() {
+            Some(runs) => runs.at_driver_start().await.prepare_start(&self.runtime.conn.events).await,
+            None => false,
+        };
 
         loop {
             if let Some(reason) = self.fatal.take() {
                 self.fail_remaining_queue(&reason).await;
                 break;
             }
+            self.steer_next().await;
             if !self.try_renew_mcp() {
                 break;
             }
             let idle_deadline = self.next_idle_deadline();
             let interrupt_deadline = self.turn.deadline(self.host.interrupt_step);
+            let quiet_due = self.quiet_due();
             let commands_due = self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.due();
 
+            #[cfg(test)]
+            let allow_cmds = !defer_cmds;
+            #[cfg(not(test))]
+            let allow_cmds = true;
+
             tokio::select! {
-                cmd = self.cmds.recv() => {
+                cmd = self.cmds.recv(), if allow_cmds => {
                     match cmd {
                         Some(Cmd::Shutdown { only_if_idle, reply }) => {
                             if only_if_idle && !self.is_idle_for_retirement() {
@@ -223,7 +207,7 @@ impl Driver {
                                 break;
                             }
                         }
-                        None => break,
+                        None => { host_dropped = true; break; }
                     }
                 }
                 perm = self.runtime.perms_rx.recv() => {
@@ -232,9 +216,14 @@ impl Driver {
                     }
                 }
                 event = self.runtime.conn.events.recv() => {
+                    #[cfg(test)]
+                    {
+                        defer_cmds = false;
+                    }
                     match event {
                         Some(Event::Update(note)) => {
                             self.turn.said.note(&note.update);
+                            self.turn.stall.note(&note.update);
                             let records = self.translator.update(&note.update);
                             let wrote = !records.is_empty();
                             if wrote {
@@ -246,8 +235,8 @@ impl Driver {
                                 self.host.poke_feed(Source::Agy, &self.session_id);
                             }
                         }
-                        Some(Event::Prompted(result)) => {
-                            self.handle_turn_end(result).await;
+                        Some(Event::Prompted { id, result }) => {
+                            self.prompt_answered(&id, result).await;
                         }
                         Some(Event::Closed) | None => {
                             if !self.handle_closed().await {
@@ -272,8 +261,16 @@ impl Driver {
                         tokio::time::sleep_until(deadline.into()).await;
                     }
                 }, if self.turn.in_flight.is_some() && interrupt_deadline.is_some() => {
-                    self.died("Antigravity did not stop after cancel; terminated").await;
+                    let why = self.turn.stall.failure().unwrap_or("Antigravity did not stop after cancel; terminated");
+                    self.died(why).await;
                     break;
+                }
+                _ = async {
+                    if let Some(due) = quiet_due {
+                        tokio::time::sleep_until(due.into()).await;
+                    }
+                }, if quiet_due.is_some() => {
+                    self.on_quiet().await;
                 }
                 _ = hold_tick.tick(), if self.rotation.hold.is_some() => {
                     self.try_release_hold().await;
@@ -288,7 +285,7 @@ impl Driver {
             }
         }
 
-        if !self.queue_is_empty() {
+        if !host_dropped && !self.queue_is_empty() {
             self.fail_remaining_queue("Antigravity stopped").await;
         }
         self.teardown_runtime().await;
@@ -314,7 +311,7 @@ impl Driver {
             } else {
                 self.host.redact(&err)
             };
-            if self.handle_turn_end_inner(Err(msg), false, false).await == TurnEndOutcome::Switched {
+            if self.handle_turn_end_inner(Err(msg), false, false, false).await == TurnEndOutcome::Switched {
                 return true;
             }
             self.rotation.hold = None;
@@ -355,8 +352,14 @@ impl Driver {
     async fn handle_cmd(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Send { message, placement, reply } => {
-                if placement.interrupt && self.turn.in_flight.is_some() && !self.turn.interrupted {
-                    self.cancel_turn().await;
+                if !message.is_continuation {
+                    self.host.note_waiting(Source::Agy, &self.session_id, &message.id, &message.text);
+                }
+                if placement.interrupt && self.turn.in_flight.is_some() {
+                    self.turn.stall.stopped_by_somebody();
+                    if !self.turn.interrupted {
+                        self.cancel_turn().await;
+                    }
                 }
                 // A user sending a message on a different account lifts a hold.
                 if let Some(hold) = &self.rotation.hold {
@@ -374,7 +377,9 @@ impl Driver {
                     let busy = guard.active || starting || self.rotation.hold.is_some();
                     let idx = placement.index(0, guard.queue.len());
                     guard.queue.insert(idx, message);
-                    (busy, busy.then_some(idx + 1))
+                    // Behind one on its way into the turn, as `queued_messages` lists them.
+                    let ahead = usize::from(guard.steering.is_some()) + idx;
+                    (busy, busy.then_some(ahead + 1))
                 };
                 self.host.poke_feed(Source::Agy, &self.session_id);
                 let _ = reply.send(Ok(Sent {
@@ -393,31 +398,25 @@ impl Driver {
                 };
                 let outcome = if let Some(msg) = dropped {
                     if !msg.is_continuation {
-                        self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
+                        self.host.note_failed(Source::Agy, &self.session_id, &msg.id, true);
                     }
                     self.host.poke_feed(Source::Agy, &self.session_id);
                     QueueOutcome::Done
+                } else if self.was_steered(&qid) {
+                    QueueOutcome::AlreadySteered
                 } else {
                     QueueOutcome::Unknown
                 };
                 let _ = reply.send(outcome);
             }
-            Cmd::SteerQueued { qid, reply } => {
-                let exists = self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.iter().any(|m| m.id == qid);
-                let outcome = if exists {
-                    QueueOutcome::Refused {
-                        reason: "Antigravity takes the next message when the turn in flight ends".to_string(),
-                    }
-                } else {
-                    QueueOutcome::Unknown
-                };
-                let _ = reply.send(outcome);
-            }
+            // Acted on at the top of `Driver::run` by `steer_next`.
+            Cmd::SteerQueued { qid, reply } => self.ask_to_steer(qid, reply),
             Cmd::Interrupt(target_turn) => {
                 if self.turn.in_flight.is_some() && self.turn.turn_id == target_turn {
                     if !self.turn.interrupted {
                         self.cancel_turn().await;
                     } else {
+                        self.turn.stall.stopped_by_somebody();
                         self.died("Antigravity stopped by force").await;
                         return false;
                     }
@@ -465,7 +464,7 @@ impl Driver {
         if self.fatal.is_some() || self.turn.in_flight.is_some() || self.rotation.hold.is_some() {
             return;
         }
-        let (next, turn_id) = {
+        let (mut next, turn_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(msg) = guard.queue.pop_front() else {
                 return;
@@ -474,23 +473,17 @@ impl Driver {
             guard.turns += 1;
             (msg, guard.turns)
         };
+        if !next.is_continuation {
+            self.host.pending().mark_taken(&next.id);
+        }
+        let permission_source = self.resolve_queued_permission(&mut next);
         self.host.poke_feed(Source::Agy, &self.session_id);
 
         // Check if session account binding, Turbo flag, or extra MCP servers
         // changed (or proxy lease expired). Loop to catch any MCP config change
         // that arrives while `respawn` is running.
-        let desired_account = match &next.account {
-            Some(explicit) => Some(explicit.clone()),
-            // The machine's own login, which no binding names.
-            None if next.pinned_account => None,
-            None => self
-                .host
-                .accounts
-                .session_account_id_for(&self.session_id, AccountProvider::Agy)
-                .await
-                .or_else(|| self.account_id.clone()),
-        };
-        let desired_turbo = next.permission.as_deref().map(|p| p == TURBO_PERMISSION).unwrap_or(self.turbo);
+        let desired_account = self.desired_account(&next).await;
+        let desired_turbo = self.desired_turbo(&next);
 
         for _ in 0..MAX_RESPAWNS_PER_TURN {
             let account_changed = desired_account != self.account_id;
@@ -514,21 +507,23 @@ impl Driver {
         self.idle.guard.on_busy();
 
         // Apply model, effort, and permission mode if requested.
-        if let Err(error) = self.configure_turn(&next).await {
+        if let Err(error) = self.configure_turn(&next, permission_source).await {
             self.finish_failed(&next, &error.to_string()).await;
             return;
         }
 
         // Write user record unless this is an internal rotation continuation.
-        if !next.is_continuation {
+        let user_written = if !next.is_continuation {
             self.append_records(&[Record::User {
                 text: &next.text,
                 images: &next.images,
                 files: &next.files,
             }
             .stamped()])
-                .await;
-        }
+                .await
+        } else {
+            true
+        };
 
         // Build ACP prompt content blocks matching the agent's advertised capabilities.
         let caps = self.runtime.conn.prompt_capabilities();
@@ -549,19 +544,39 @@ impl Driver {
             guard.injection = Some(Injection::running(started_at));
         }
 
-        if let Err(error) = self.runtime.conn.prompt(&self.agent_session_id, content).await {
-            if !next.is_continuation {
-                self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Failed);
+        let prompt = match self.runtime.conn.prompt(&self.agent_session_id, content).await {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                self.turn.start(next, turn_id, None);
+                let _ = Box::pin(self.handle_turn_end_inner(Err(error.to_string()), true, true, true)).await;
+                return;
             }
-            self.turn.start(next, turn_id);
-            Box::pin(self.handle_turn_end(Err(error.to_string()))).await;
-            return;
-        }
+        };
         if !next.is_continuation {
-            self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Sent);
+            self.host.note_sent(Source::Agy, &self.session_id, &next.id, user_written);
         }
-        self.turn.start(next, turn_id);
+        self.turn.start(next, turn_id, Some(prompt));
         self.host.poke_feed(Source::Agy, &self.session_id);
+    }
+
+    /// The account `message` runs on.
+    async fn desired_account(&self, message: &Message) -> Option<String> {
+        match &message.account {
+            Some(explicit) => Some(explicit.clone()),
+            // The machine's own login, which no binding names.
+            None if message.pinned_account => None,
+            None => self
+                .host
+                .accounts
+                .session_account_id_for(&self.session_id, AccountProvider::Agy)
+                .await
+                .or_else(|| self.account_id.clone()),
+        }
+    }
+
+    /// Whether `message` runs under Turbo.
+    fn desired_turbo(&self, message: &Message) -> bool {
+        message.permission.as_deref().map_or(self.turbo, |permission| permission == TURBO_PERMISSION)
     }
 
     async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
@@ -587,7 +602,34 @@ impl Driver {
         Ok(true)
     }
 
-    async fn configure_turn(&mut self, msg: &Message) -> Result<(), InjectError> {
+    /// Re-check the stored permission pick at dequeue time for a message without
+    /// an explicit permission, preserving new-message safe→turbo while tightening
+    /// queued messages and never widening a queued message into Turbo.
+    fn resolve_queued_permission(&self, next: &mut Message) -> TurnPermissionSource {
+        if next.explicit_permission {
+            return TurnPermissionSource::Message;
+        }
+        let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
+        match self.host.live_permission(Source::Agy, &self.session_id, None, live_mode.as_deref(), LivePermissionPolicy::ApplyNonWidening) {
+            LivePermission::Stored(stored) => {
+                next.permission = Some(stored);
+                TurnPermissionSource::Stored
+            }
+            LivePermission::KeepLive => {
+                if let Some(enqueued) = next.permission.as_deref() {
+                    if droppen_provider::models::is_dangerous_permission(enqueued)
+                        && !self.host.picks.get().is_none_or(|picks| picks.matches_permission(Source::Agy, &self.session_id, enqueued))
+                    {
+                        next.permission = None;
+                    }
+                }
+                TurnPermissionSource::Message
+            }
+            LivePermission::Explicit(_) => TurnPermissionSource::Message,
+        }
+    }
+
+    async fn configure_turn(&mut self, msg: &Message, permission_source: TurnPermissionSource) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
             changed |= self.set_category_option(category::MODEL, "model", model).await?;
@@ -596,8 +638,25 @@ impl Driver {
             changed |= self.set_category_option(category::THOUGHT_LEVEL, "effort", effort).await?;
         }
         if let Some(permission) = msg.permission.as_deref().filter(|p| *p != TURBO_PERMISSION) {
-            let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
-            if has_mode_option {
+            let (has_mode_option, offered) = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mode_option = option_for(&guard.options, category::MODE);
+                let offered = if let Some(option) = mode_option {
+                    option.accepts(permission)
+                } else if let Some(modes) = &guard.modes {
+                    modes.accepts(permission)
+                } else {
+                    false
+                };
+                (mode_option.is_some(), offered)
+            };
+            if permission_source == TurnPermissionSource::Stored && !offered {
+                // Non-turbo picks already exited Turbo via `respawn` in `pump`,
+                // so the live process is safe and we clear the stale pick like
+                // cold resume.
+                self.host
+                    .clear_stale_live_permission(Source::Agy, &self.session_id, "Antigravity", permission);
+            } else if has_mode_option {
                 changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
             } else {
                 changed |= self.set_legacy_mode(permission).await;
@@ -620,7 +679,7 @@ impl Driver {
     }
 
     async fn handle_turn_end(&mut self, result: Result<droppen_acp::protocol::PromptResponse, String>) {
-        let _ = self.handle_turn_end_inner(result, true, true).await;
+        let _ = self.handle_turn_end_inner(result, true, true, false).await;
     }
 
     async fn handle_turn_end_inner(
@@ -628,8 +687,10 @@ impl Driver {
         result: Result<droppen_acp::protocol::PromptResponse, String>,
         allow_pump: bool,
         allow_hold: bool,
+        unsent: bool,
     ) -> TurnEndOutcome {
-        let Some((message, interrupted)) = self.finish_turn() else {
+        self.end_steering().await;
+        let Some(Finished { message, steered, interrupted }) = self.finish_turn() else {
             return TurnEndOutcome::Finished;
         };
         self.cancel_all_permissions().await;
@@ -641,7 +702,9 @@ impl Driver {
 
         let ended = Ended {
             message,
+            steered,
             interrupted,
+            unsent,
             model: self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model(),
             at: iso8601(SystemTime::now()),
         };
@@ -670,6 +733,7 @@ impl Driver {
     async fn finish_turn_ok(&mut self, resp: droppen_acp::protocol::PromptResponse, ended: Ended, allow_pump: bool) -> TurnEndOutcome {
         let stop = resp.stop_reason.as_str();
         self.append_records(&[Record::TurnEnd { stop_reason: stop }.stamped()]).await;
+        self.rotation.forget_requests();
         let interrupted = stop == "cancelled";
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -699,12 +763,17 @@ impl Driver {
     async fn finish_turn_failed(&mut self, raw_error: String, said: bool, ended: Ended, allow_pump: bool, allow_hold: bool) -> TurnEndOutcome {
         let Ended {
             message: finished_msg,
+            steered,
             interrupted: was_interrupted,
+            unsent,
             model: current_model,
             at: finished_at,
         } = ended;
+        let unsent_qid = (unsent && !finished_msg.is_continuation).then_some(finished_msg.id.as_str());
         let error = self.host.redact(&raw_error);
-        let verdict = classify_agy_error(&error, current_model.as_deref());
+        // Unsent prompt errors only come from `droppen_acp::conn`'s fixed
+        // transport/close errors, never an agent quota reply.
+        let verdict = (!unsent).then(|| classify_agy_error(&error, current_model.as_deref())).flatten();
         let switches = finished_msg.switches;
 
         // Record limit observation (both stored accounts and local:agy).
@@ -725,6 +794,7 @@ impl Driver {
         // Attempt automatic account rotation if this was a rotating limit
         // on a pooled AGY account.
         if let Some(verdict) = &verdict {
+            self.rotation.keep_requests(&finished_msg, &steered);
             match self
                 .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg), allow_hold)
                 .await
@@ -740,8 +810,9 @@ impl Driver {
         // tracking observes `queued == 0`.
         let dropped = if allow_pump { Vec::new() } else { self.drain_queued_messages() };
         // A banner is in the transcript already, as what the turn said.
-        if !said {
-            self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        let told = said || self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        if let Some(qid) = unsent_qid {
+            self.host.note_failed(Source::Agy, &self.session_id, qid, told);
         }
         if !allow_pump {
             let _ = self.append_dropped_queue_error(&dropped, &error).await;
@@ -763,10 +834,10 @@ impl Driver {
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
+        let told = self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         if !msg.is_continuation {
-            self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
+            self.host.note_failed(Source::Agy, &self.session_id, &msg.id, told);
         }
-        self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         let finished_at = iso8601(SystemTime::now());
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -795,13 +866,18 @@ impl Driver {
         if !flushed.is_empty() {
             self.append_records(&flushed).await;
         }
+        self.end_steering().await;
         let finished = self.finish_turn();
         self.rotation.hold = None;
         self.set_holding(false);
 
-        if let Some((_, was_interrupted)) = finished {
-            // Drain queued messages and mark their receipts Failed FIRST so
-            // `state.queued == 0` when `notify_turn` fires.
+        if let Some(Finished {
+            interrupted: was_interrupted, ..
+        }) = finished
+        {
+            // Drain queued messages first so `state.queued == 0` when
+            // `notify_turn` fires; receipts are marked Failed after writing
+            // the transcript errors below.
             let dropped = self.drain_queued_messages();
             self.append_records(&[Record::Error { message: &message }.stamped()]).await;
             let _ = self.append_dropped_queue_error(&dropped, &message).await;
@@ -826,7 +902,7 @@ impl Driver {
     /// that says it ended is published and before [`Driver::notify_turn`]:
     /// a turn-end alert, a status receipt or the idle check that read them
     /// would take a finished turn for one still minding work.
-    fn finish_turn(&mut self) -> Option<(Message, bool)> {
+    fn finish_turn(&mut self) -> Option<Finished> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).commands.clear();
         self.turn.finish()
     }
@@ -883,8 +959,8 @@ impl Driver {
             });
     }
 
-    async fn append_records(&mut self, records: &[Value]) {
-        self.transcript.append(records).await;
+    async fn append_records(&mut self, records: &[Value]) -> bool {
+        self.transcript.append(records).await
     }
 
     fn notify_turn(&self, outcome: InjectionRunState, error: Option<String>, interrupted: bool) {

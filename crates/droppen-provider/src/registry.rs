@@ -54,10 +54,18 @@ pub trait Provider: Send + Sync {
         Box::pin(std::future::ready(Err(ContinueError::Unsupported)))
     }
 
+    /// Whether messages waiting for this provider's sessions live only in
+    /// server memory (no session shim survives a restart) and therefore need
+    /// crash-recovery pending rows while unsettled.
+    fn tracks_pending_messages(&self) -> bool {
+        false
+    }
+
     /// Permanently delete archived transcripts older than `cutoff_ms` for this
     /// provider, skipping any session with work in flight.
     fn purge_archived<'a>(
         &'a self,
+        _gate: &'a SpawnGate,
         _paths: &'a droppen_instance::paths::Paths,
         _cutoff_ms: i64,
     ) -> BoxFuture<'a, droppen_sessions::Purged> {
@@ -290,6 +298,10 @@ pub trait Run: Send + Sync {
     /// so every provider answers. Under `gate` where the CLI must not start
     /// meanwhile.
     ///
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
+    ///
     /// Do not implement this by delegating to [`Run::archive_checked`] (whose
     /// default returns `None`). Providers that override both methods should
     /// share a private inherent helper so both entrypoints stay in sync.
@@ -299,6 +311,10 @@ pub trait Run: Send + Sync {
     /// conflict ([`ArchiveRefusal::Busy`]) from other archive failures
     /// ([`ArchiveRefusal::Other`]), so callers like the agent archive route do
     /// not match on error strings.
+    ///
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     ///
     /// The default returns `None`, in which case
     /// [`ProviderRegistry::archive_checked`] falls back to [`Run::archive`]
@@ -313,6 +329,10 @@ pub trait Run: Send + Sync {
 
     /// Restore an archived session so it returns to the session list, or explain
     /// why it could not be restored.
+    ///
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
     fn unarchive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(std::future::ready(Err(
             "unarchive is not supported for this provider".to_string(),
@@ -483,9 +503,34 @@ impl ProviderRegistry {
 
     /// Hand a message to the CLI that owns an existing session.
     pub async fn send_to_session(&self, source: Source, id: &str, cwd: Option<&str>, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
-        match self.run(source) {
-            Some(run) => run.send(&self.gate, SendTo { id, cwd, text, options }).await,
-            None => Err(InjectError::Internal(format!("no provider runs {source} sessions"))),
+        let Some(provider) = self.providers.get(&source).cloned() else {
+            return Err(InjectError::Internal(format!("no provider runs {source} sessions")));
+        };
+        if !provider.tracks_pending_messages() {
+            return provider.run().send(&self.gate, SendTo { id, cwd, text, options }).await;
+        }
+        let mut owned = options.clone();
+        let qid = owned.message_id.get_or_insert_with(crate::common::new_uuid).clone();
+        let (host, gate) = (self.injections.host.clone(), self.gate.clone());
+        let (id, cwd, text) = (id.to_owned(), cwd.map(str::to_owned), text.to_owned());
+        host.note_waiting(source, &id, &qid, &text);
+        let task = tokio::spawn(async move {
+            let to = SendTo {
+                id: &id,
+                cwd: cwd.as_deref(),
+                text: &text,
+                options: &owned,
+            };
+            let result = provider.run().send(&gate, to).await;
+            if result.is_err() {
+                host.pending().remove(&qid);
+            }
+            result
+        });
+        match task.await {
+            Ok(result) => result,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => Err(InjectError::Internal("send task ended unexpectedly".into())),
         }
     }
 
@@ -728,6 +773,10 @@ impl ProviderRegistry {
     /// busy conflict ([`ArchiveRefusal::Busy`]) or another error
     /// ([`ArchiveRefusal::Other`]).
     ///
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
+    ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
     pub async fn archive_checked(&self, source: Source, id: &str) -> Result<ArchiveCleanup, ArchiveRefusal> {
@@ -750,6 +799,10 @@ impl ProviderRegistry {
     /// See [`Run::archive`]. A source no provider runs is refused: nothing
     /// could put its session away.
     ///
+    /// Callers must run this future inside a detached task that survives
+    /// request cancellation or client disconnect; see
+    /// [`ProviderRegistry::unarchive`].
+    ///
     /// Clears any stored per-session permission pick once the archive succeeds
     /// so unarchiving never restores a previously chosen dangerous mode.
     pub async fn archive(&self, source: Source, id: &str) -> Result<ArchiveCleanup, String> {
@@ -769,6 +822,19 @@ impl ProviderRegistry {
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing
     /// knows how to restore it.
+    ///
+    /// Callers must run this future inside a detached task (such as
+    /// `tokio::spawn`) that survives request cancellation or client disconnect:
+    /// dropping it mid-flight releases [`SpawnGate`] (and any per-session locks)
+    /// while a `spawn_blocking` hard-link + source-unlink move or cleanup is
+    /// still running, allowing a subsequent archive/unarchive to race with the
+    /// unfinished source unlink and delete both transcript paths, or skipping
+    /// audit, status-cache invalidation, and list refresh.
+    ///
+    /// Each provider clears any dangerous stored permission pick after
+    /// confirming the session is archived and before restoring it, so a
+    /// refused unarchive never drops an active session's picks while a fresh
+    /// pick made after unarchive is kept.
     pub async fn unarchive(&self, source: Source, id: &str) -> Result<(), String> {
         match self.run(source) {
             Some(run) => run.unarchive(&self.gate, id).await,
@@ -785,7 +851,7 @@ impl ProviderRegistry {
     ) -> Vec<(Source, droppen_sessions::Purged)> {
         let mut results = Vec::with_capacity(self.providers.len());
         for (&source, provider) in &self.providers {
-            let purged = provider.purge_archived(paths, cutoff_ms).await;
+            let purged = provider.purge_archived(&self.gate, paths, cutoff_ms).await;
             results.push((source, purged));
         }
         results

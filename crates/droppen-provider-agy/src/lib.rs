@@ -13,6 +13,7 @@ pub mod limits;
 pub mod login;
 mod mcp;
 pub mod models;
+mod placeholder;
 pub mod quota;
 #[cfg(test)]
 mod quota_tests;
@@ -35,7 +36,7 @@ use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
 use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
-use droppen_acp::store::{archive_file, unarchive_file};
+use droppen_acp::store::{archive_file, is_same_hard_linked_file, unarchive_file};
 use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
@@ -51,8 +52,9 @@ use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::driver::{Cmd, Driver, DriverInit, Handle, Message, State};
+use crate::driver::{Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
+use crate::placeholder::Placeholder;
 
 /// How long Antigravity may take to start and open a session, as any ACP agent.
 pub(crate) const START_TIMEOUT: Duration = droppen_provider::AGENT_START_TIMEOUT;
@@ -141,6 +143,8 @@ pub struct AgyRuns {
     pub(crate) process_cache: ProcessTableCache,
     #[cfg(test)]
     driver_starts: Mutex<Option<Arc<testing::StartHold>>>,
+    #[cfg(test)]
+    cold_open_hooks: testing::ColdOpenTestHooks,
 }
 
 impl AgyRuns {
@@ -156,7 +160,19 @@ impl AgyRuns {
             process_cache: ProcessTableCache::default(),
             #[cfg(test)]
             driver_starts: Mutex::new(None),
+            #[cfg(test)]
+            cold_open_hooks: testing::ColdOpenTestHooks::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_send_before_gate(&self) -> testing::TestPauseControl {
+        self.cold_open_hooks.pause_next_send_before_gate()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_cold_open_before_transcript(&self) -> testing::TestPauseControl {
+        self.cold_open_hooks.pause_next_cold_open_before_transcript()
     }
 
     pub(crate) fn effective_idle_grace(&self, id: &str) -> Option<Duration> {
@@ -235,10 +251,11 @@ impl AgyRuns {
     }
 
     #[cfg(test)]
-    pub(crate) async fn at_driver_start(&self) {
+    pub(crate) async fn at_driver_start(&self) -> testing::StartRelease {
         let hold = self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(hold) = hold {
-            hold.hold().await;
+        match hold {
+            Some(hold) => hold.hold().await,
+            None => testing::StartRelease::Normal,
         }
     }
 
@@ -371,6 +388,9 @@ impl AgyRuns {
             }
         }
 
+        #[cfg(test)]
+        self.cold_open_hooks.wait_send_before_gate().await;
+
         for _ in 0..5 {
             let permit = gate.permit().await;
             if let Some(handle) = self.handle(id) {
@@ -397,6 +417,9 @@ impl AgyRuns {
             // is settled first, and this message runs on it, the machine's
             // own login included: one sent meanwhile may bind the session to
             // another, which it then switches to for that one.
+            // Verify under the spawn gate that the transcript is still active
+            // before lazily binding a resume account or inserting a placeholder.
+            let transcript_path = self.locate_active_agy(id).await?;
             let account_id = match explicit_account.clone() {
                 Some(account) => Some(account),
                 None => self.resolve_resume_account(id).await?,
@@ -409,12 +432,23 @@ impl AgyRuns {
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            self.cold_open_session(id, options, account_id, placeholder).await?;
+            self.cold_open_session(id, transcript_path, options, account_id, placeholder).await?;
             if let Ok(result) = answer.await {
                 return result;
             }
         }
         Err(InjectError::message("session driver stopped"))
+    }
+
+    async fn locate_active_agy(&self, id: &str) -> Result<PathBuf, InjectError> {
+        let store = crate::sessions::store(&self.host.paths);
+        if let Some(path) = store.locate_flat(id).await {
+            return Ok(path);
+        }
+        if store.locate_flat_archived(id).await.is_some() {
+            return Err(InjectError::message("Antigravity session is archived; unarchive it before sending a message"));
+        }
+        Err(InjectError::message("Antigravity session not found"))
     }
 
     /// Resolve the account for a cold-resumed Antigravity session, lazily
@@ -472,14 +506,11 @@ impl AgyRuns {
     async fn cold_open_session(
         self: &Arc<Self>,
         id: &str,
+        transcript_path: PathBuf,
         options: &SendOptions,
         account_id: Option<String>,
         placeholder: Placeholder,
     ) -> Result<Handle, InjectError> {
-        let transcript_path = crate::sessions::store(&self.host.paths)
-            .locate_flat(id)
-            .await
-            .ok_or_else(|| InjectError::message("Antigravity session not found"))?;
         let header = read_latest_header(&transcript_path)
             .await
             .ok_or_else(|| InjectError::message("unreadable Antigravity session header"))?;
@@ -524,11 +555,18 @@ impl AgyRuns {
             (started, opened, false)
         };
 
-        let mut transcript = match Transcript::open(&transcript_path).await {
+        #[cfg(test)]
+        self.cold_open_hooks.wait_cold_open_before_transcript().await;
+
+        let mut transcript = match Transcript::open_existing(&transcript_path).await {
             Ok(transcript) => transcript,
             Err(e) => {
                 started.end().await;
-                return Err(InjectError::Internal(format!("cannot open session transcript: {e}")));
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    InjectError::message("Antigravity session transcript is missing")
+                } else {
+                    InjectError::Internal(format!("cannot open session transcript: {e}"))
+                });
             }
         };
 
@@ -632,37 +670,9 @@ struct SpawnDriverArgs {
     placeholder: Placeholder,
 }
 
-/// The place of a session being reopened, in [`AgyRuns::handles`] while its
-/// agent starts: the session reads as starting, the message that reopens it
-/// is first in line, one sent meanwhile waits behind it, an archive finds it
-/// busy, and no second start begins for it. Its driver takes it over
-/// ([`AgyRuns::spawn_driver`]). Dropped before then — the open failed, or was
-/// given up on — it goes, and the messages that waited on it with it, each
-/// then sent again as it would have been.
-struct Placeholder {
-    runs: Arc<AgyRuns>,
-    id: String,
-    handle: Handle,
-    state: Arc<Mutex<State>>,
-    cmds: Option<mpsc::UnboundedReceiver<Cmd>>,
-}
-
-impl Drop for Placeholder {
-    fn drop(&mut self) {
-        if self.cmds.is_none() {
-            return;
-        }
-        let mut handles = self.runs.handles.lock().unwrap_or_else(|e| e.into_inner());
-        if handles.get(&self.id).is_some_and(|handle| handle.shares(&self.state)) {
-            handles.remove(&self.id);
-            drop(handles);
-            self.runs.host.announce(Source::Agy, &self.id);
-        }
-    }
-}
-
 fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> Message {
     let picked = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let explicit_permission = picked(&options.permission);
     Message {
         id: options.message_id.clone().unwrap_or_else(new_uuid),
         text: text.to_string(),
@@ -670,7 +680,8 @@ fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> 
         files: options.files.clone(),
         model: picked(&options.model).or_else(|| picked(&options.picks.model)),
         effort: picked(&options.effort).or_else(|| picked(&options.picks.effort)),
-        permission: picked(&options.permission).or_else(|| picked(&options.picks.permission)),
+        explicit_permission: explicit_permission.is_some(),
+        permission: explicit_permission.or_else(|| picked(&options.picks.permission)),
         account,
         pinned_account: false,
         switches: 0,
@@ -717,6 +728,11 @@ impl ProviderRuns for AgyRuns {
             .filter(|(_, h)| h.is_alive())
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    fn record_lost_messages<'a>(&'a self, session_id: &'a str, message: &'a str) -> BoxFuture<'a, bool> {
+        let store = crate::sessions::store(&self.host.paths);
+        Box::pin(async move { droppen_acp::runtime::append_active_error(&store, session_id, message).await })
     }
 }
 
@@ -774,10 +790,19 @@ impl Provider for Agy {
         self
     }
 
-    fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {
+    fn tracks_pending_messages(&self) -> bool {
+        true
+    }
+
+    fn purge_archived<'a>(
+        &'a self,
+        gate: &'a SpawnGate,
+        paths: &'a droppen_instance::paths::Paths,
+        cutoff_ms: i64,
+    ) -> BoxFuture<'a, droppen_sessions::Purged> {
         Box::pin(async move {
             let skip = |id: &str| droppen_provider::has_work_in_flight(self.resident(id).as_ref());
-            crate::sessions::purge_archived(paths, cutoff_ms, &skip).await
+            crate::sessions::purge_archived(gate, paths, cutoff_ms, &skip).await
         })
     }
 }
@@ -906,9 +931,28 @@ impl Run for Agy {
                 return Err("archived session not found".to_string());
             };
             let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
-            unarchive_file(&src, &dst)
-                .await
-                .map_err(|e| format!("cannot restore Antigravity session: {e}"))?;
+            match tokio::fs::try_exists(&dst).await {
+                Ok(true) if !is_same_hard_linked_file(&src, &dst).await => {
+                    return Err("Antigravity session is already active".to_string());
+                }
+                Ok(_) => {}
+                Err(e) => return Err(format!("cannot restore Antigravity session: {e}")),
+            }
+            // Clear any dangerous permission from the archived transcript and
+            // stored picks before moving the file back to active so restored
+            // sessions start from a safe mode without affecting refused
+            // unarchives or picks made immediately after unarchive.
+            Transcript::clear_dangerous_permission(&src).await;
+            if let Some(picks) = self.runs.host.picks.get() {
+                picks.clear_permission(Source::Agy, id);
+            }
+            unarchive_file(&src, &dst).await.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "Antigravity session is already active".to_string()
+                } else {
+                    format!("cannot restore Antigravity session: {e}")
+                }
+            })?;
             Ok(())
         })
     }

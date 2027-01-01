@@ -10417,6 +10417,15 @@ export interface operations {
                     "application/json": components["schemas"]["ComposerPrefs"];
                 };
             };
+            /** @description Archived session cannot select a dangerous permission mode; unarchive it first */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     put_composer_session_only: {
@@ -10444,6 +10453,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComposerPrefs"];
+                };
+            };
+            /** @description Archived session cannot select a dangerous permission mode; unarchive it first */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
         };

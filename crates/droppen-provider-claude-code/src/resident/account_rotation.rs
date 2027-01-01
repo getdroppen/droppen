@@ -146,6 +146,9 @@ impl Driver {
             u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
         );
         note.record = droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
+        // Droppen-authored continuations keep the previous process's mode in
+        // their fingerprint/recipe for `KeepLive`, while `inherited_permission`
+        // ensures stored-pick tightening evaluates them as permission-less.
         let continuation = Pending {
             id: new_uuid(),
             text,
@@ -155,6 +158,7 @@ impl Driver {
             recipe: Some(recipe.clone()),
             rotation_attempt: switches.saturating_add(1),
             continuation: Some(note),
+            inherited_permission: true,
         };
         match wait {
             Wait::Now => {
@@ -162,12 +166,20 @@ impl Driver {
                 // they are undelivered again — and they were sent after the
                 // message the continuation stands in for, so they go behind it.
                 self.requeue_delivered();
+                let wanted = match self.resolve_turn_permission(&continuation) {
+                    Ok(resolved) => resolved.recipe.unwrap_or(recipe),
+                    Err(reason) => {
+                        self.fail_stale_permission(&continuation, &reason);
+                        Box::pin(self.pump()).await;
+                        return Ok(());
+                    }
+                };
                 // Known limitation: the old process still holds these in its stdin
                 // until it exits, and claude may open a turn for one (refused by the
                 // same limit) before it goes. The resumed process then receives the
                 // same user message a second time. Not verified against the CLI's
                 // behaviour at stdin EOF.
-                if self.respawn_for(continuation, &recipe).await {
+                if self.respawn_for(continuation, &wanted).await {
                     self.pump().await;
                 }
             }
@@ -256,6 +268,11 @@ impl Driver {
         self.set_hold(None);
         if hold.continue_failed {
             if let Some(live) = self.live.clone() {
+                // Keep `live.permission` for `KeepLive`, while
+                // `inherited_permission` makes `pump()` evaluate stored-pick
+                // tightening as permission-less when quota recovers. When
+                // `self.recipe` is absent after a restart, `pump()` rebuilds it
+                // via `recipe_for_binding`.
                 let fingerprint = Fingerprint { resolved: None, ..live };
                 let recipe = self.recipe.clone().filter(|recipe| recipe.fingerprint.account == fingerprint.account);
                 self.queue.push_front(Pending {
@@ -267,6 +284,7 @@ impl Driver {
                     recipe,
                     rotation_attempt: hold.switches,
                     continuation: None,
+                    inherited_permission: true,
                 });
             }
         }
@@ -451,6 +469,7 @@ impl Driver {
             return None;
         }
         let built = match (&self.recipe, live.account.as_deref()) {
+            (Some(base), Some(from)) if from == account => Ok(base.clone()),
             (Some(base), Some(from)) => self.runs.retarget_recipe(&self.id, base, from, account).await,
             _ => {
                 let cwd = self.journalled_cwd();
@@ -460,7 +479,10 @@ impl Driver {
         match built {
             Ok(recipe) => {
                 tracing::info!(session = %self.id, account, "rebuilt a journalled message's recipe for the account the session is bound to");
-                Some(recipe)
+                Some(match next.fingerprint.permission.as_deref() {
+                    Some(mode) => super::spawn::with_permission_mode(&recipe, mode),
+                    None => recipe,
+                })
             }
             Err(error) => {
                 tracing::warn!(session = %self.id, account, %error, "cannot rebuild a journalled message for the session's account");

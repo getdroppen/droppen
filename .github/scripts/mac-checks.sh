@@ -10,7 +10,7 @@
 #       terminal, uninstall (scripts/install-service.test.mjs), with the
 #       server in that artifact, or with a debug build of this commit
 #   mac-checks.sh fs-guard
-#       the ACP file guard's tests and the hosted MCP servers' process tests
+#       the ACP file guard and transcript move tests, and the hosted MCP servers' process tests
 #
 # release.yml runs all three at the end of `mac-build`, after the last upload,
 # and in `mac-checks` when a failure is tried again; macos-checks.yml runs
@@ -134,6 +134,14 @@ GUARD_TESTS=(
   client::fs_guard::tests::a_swap_between_judging_and_opening_is_caught_once_open
   client::fs_guard::tests::only_the_uploads_are_reached_even_from_a_state_directory_itself
   client::fs_guard::tests::a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once
+  store::tests::archive_file_refuses_to_overwrite_existing_archived_file
+  store::tests::unarchive_file_refuses_to_overwrite_existing_active_file
+  store::tests::archive_and_unarchive_complete_when_destination_is_same_hard_linked_file
+  store::tests::fallback_move_refuses_different_existing_destination_in_both_directions
+  store::tests::fallback_move_completes_when_destination_is_same_hard_linked_file_in_both_directions
+  store::tests::fallback_move_keeps_both_files_when_source_unlink_fails_and_source_remains
+  store::tests::fallback_move_handles_unlink_not_found_and_unlink_error_after_removal
+  store::tests::noreplace_unsupported_classifies_all_four_os_errors
 )
 PROCS_TESTS=(
   procs::tests::a_process_is_dated_by_the_wall_clock
@@ -145,7 +153,7 @@ HOSTED_TESTS=(
 fs_guard() {
   use_rust
   cd "$SRC"
-  step "building and running the ACP file guard's tests"
+  step "building and running the ACP file guard and transcript move tests"
   crate_tests droppen-acp "${GUARD_TESTS[@]}"
   passed droppen-acp "${GUARD_TESTS[@]}"
   step "building and running the process handling's tests"

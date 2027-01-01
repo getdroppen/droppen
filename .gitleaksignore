@@ -10,3 +10,7 @@
 # has an entropy of exactly 4.0, which generic-api-key takes for a key.
 e5a577ca22e5d9a8496eb9eb16d08f024acfcc2e:crates/droppen-session-proxy/src/config.rs:generic-api-key:152
 e5a577ca22e5d9a8496eb9eb16d08f024acfcc2e:crates/droppen-session-proxy/src/lib.rs:generic-api-key:198
+
+# Synthetic 36-char opaque credential fixture in the pending-preview redaction
+# test; replaced with runtime synthesis in a follow-up commit.
+6c858137d2ff2cc893e219be1d0a09318f29dea7:crates/droppen-provider/src/pending/tests.rs:generic-api-key:416

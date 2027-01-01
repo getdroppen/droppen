@@ -232,6 +232,12 @@ fn probe_dir(accounts: &droppen_accounts::store::AccountsStore, account: &Accoun
 /// interactive prompts.
 const CLAUDE_PERMISSIONS: [&str; 5] = ["acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"];
 
+/// Whether `mode` is a Claude Code `--permission-mode` value Droppen
+/// recognizes on a live session (including interactive `default`).
+pub(crate) fn is_known_live_claude_permission(mode: &str) -> bool {
+    mode == "default" || CLAUDE_PERMISSIONS.contains(&mode)
+}
+
 /// Claude Code's models, for [`Models`]: each login's list, asked of its
 /// config root and cached for the process ([`ClaudeModelCache`]).
 pub(crate) struct ClaudeModels {

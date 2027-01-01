@@ -19,8 +19,8 @@ use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
 use crate::decoration::SpawnDecoration;
 #[cfg(any(test, feature = "test-support"))]
 use crate::testing;
-use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds};
-use crate::{drafts, gate, idle_exit, permissions, questions, receipts, runs, shim};
+use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks};
+use crate::{drafts, gate, idle_exit, pending, permissions, questions, receipts, runs, shim};
 
 #[cfg(doc)]
 use crate::registry::ProviderRegistry;
@@ -186,6 +186,8 @@ pub struct RunHost {
     /// this instance's database. The drivers report into it by queue id; see
     /// [`receipts`].
     receipts: Arc<receipts::Receipts>,
+    /// Crash-recovery rows for unsettled non-shim messages; see [`pending`].
+    pending: pending::PendingMessages,
     /// The questions claude stopped to ask, in this instance's database. The
     /// drivers open and close them; the answer routes compare-and-set them.
     /// See [`questions`].
@@ -302,6 +304,30 @@ impl InjectionRegistry {
     }
 }
 
+/// Policy for applying a session's stored permission pick on a live process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivePermissionPolicy {
+    /// Never apply stored picks (instant chats).
+    Ignore,
+    /// Only tighten a dangerous or unknown live process to a stored safe mode;
+    /// leave safe-to-safe transitions unchanged (ACP, Claude Code).
+    TightenDangerous,
+    /// Apply any stored pick unless it would widen a safe or unknown live
+    /// process into a dangerous mode (Codex, Antigravity).
+    ApplyNonWidening,
+}
+
+/// Effective permission resolved for a live turn or steer ([`RunHost::live_permission`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LivePermission {
+    /// Keep the running process's current permission mode.
+    KeepLive,
+    /// Permission explicitly specified on the message itself.
+    Explicit(String),
+    /// Permission adopted from the session's stored pick at dequeue or steer time.
+    Stored(String),
+}
+
 impl RunHost {
     /// The host of a registry's runs, the watchdog timed as the environment
     /// asks ([`InjectionRegistry::new`]).
@@ -327,11 +353,13 @@ impl RunHost {
         quota: Arc<droppen_accounts::quota::QuotaCache>,
         timings: Timings,
     ) -> Arc<Self> {
-        let receipts = Arc::new(receipts::Receipts::new(droppen_instance::db::at(paths.instance_db())));
-        let questions = Arc::new(questions::Questions::new(droppen_instance::db::at(paths.instance_db())));
-        let permissions = Arc::new(permissions::Permissions::new(droppen_instance::db::at(paths.instance_db())));
+        let db = droppen_instance::db::at(paths.instance_db());
+        let receipts = Arc::new(receipts::Receipts::new(db.clone()));
+        let questions = Arc::new(questions::Questions::new(db.clone()));
+        let permissions = Arc::new(permissions::Permissions::new(db.clone()));
         Arc::new(Self {
             receipts,
+            pending: pending::PendingMessages::new(db.clone()),
             questions,
             permissions,
             accounts,
@@ -342,7 +370,7 @@ impl RunHost {
             idle_timeout: timings.idle_timeout,
             interrupt_step: timings.interrupt_step,
             watchdog_interval: timings.watchdog_interval,
-            journal: runs::RunsFile::with_db(droppen_instance::db::at(paths.instance_db())),
+            journal: runs::RunsFile::with_db(db),
             listeners: std::sync::OnceLock::new(),
             alerts: std::sync::OnceLock::new(),
             picks: std::sync::OnceLock::new(),
@@ -376,6 +404,92 @@ impl RunHost {
     /// ignored.
     pub fn attach_picks(&self, picks: Arc<dyn PermissionPicks>) {
         let _ = self.picks.set(picks);
+    }
+
+    /// Resolve the effective permission mode for a message about to start a
+    /// turn on, or steer into, a live resident process.
+    ///
+    /// - [`LivePermissionPolicy::Ignore`] always keeps live.
+    /// - Explicit message permission always wins; missing stored pick keeps live.
+    /// - [`LivePermissionPolicy::TightenDangerous`] adopts a stored safe mode
+    ///   only when the live mode is dangerous or unknown.
+    /// - [`LivePermissionPolicy::ApplyNonWidening`] adopts any stored pick
+    ///   except dangerous over a non-dangerous (safe or unknown) live mode.
+    pub fn live_permission(
+        &self,
+        source: Source,
+        id: &str,
+        explicit: Option<&str>,
+        live_mode: Option<&str>,
+        policy: LivePermissionPolicy,
+    ) -> LivePermission {
+        if policy == LivePermissionPolicy::Ignore {
+            return LivePermission::KeepLive;
+        }
+        if let Some(explicit) = explicit.map(str::trim).filter(|mode| !mode.is_empty()) {
+            return LivePermission::Explicit(explicit.to_owned());
+        }
+        let Some(stored) = self
+            .picks
+            .get()
+            .and_then(|picks| picks.stored_permission(source, id))
+            .map(|mode| mode.trim().to_owned())
+            .filter(|mode| !mode.is_empty())
+        else {
+            return LivePermission::KeepLive;
+        };
+        let stored_dangerous = crate::models::is_dangerous_permission(&stored);
+        let live_dangerous = live_mode.is_some_and(crate::models::is_dangerous_permission);
+        match policy {
+            LivePermissionPolicy::Ignore => LivePermission::KeepLive,
+            LivePermissionPolicy::TightenDangerous if !stored_dangerous && (live_mode.is_none() || live_dangerous) => {
+                LivePermission::Stored(stored)
+            }
+            LivePermissionPolicy::ApplyNonWidening if !stored_dangerous || live_dangerous => LivePermission::Stored(stored),
+            _ => LivePermission::KeepLive,
+        }
+    }
+
+    /// Clear a stale stored permission pick, log a warning, and record a notice.
+    pub fn clear_stale_live_permission(&self, source: Source, id: &str, provider: &str, picked: &str) {
+        if let Some(picks) = self.picks.get() {
+            picks.clear_stale_picks(source, id, &StalePicks { permission: Some(picked.to_owned()), ..Default::default() });
+        }
+        let label = self.redact(picked);
+        tracing::warn!(?source, session = %id, permission = %label, provider, "skipping stale stored permission");
+        self.record_notice(source, id, format!("Skipped saved permission mode \"{label}\" because {provider} no longer offers it."));
+    }
+
+    /// Handle a stored permission pick that `provider` no longer offers on a
+    /// live session: refuse (keeping the stored pick so later messages are also
+    /// refused, and recording a deduplicated notice cleared once a supported
+    /// mode is picked) when `live_mode` is dangerous; otherwise clear it and
+    /// proceed.
+    pub fn reject_or_clear_stale_live_permission(
+        &self,
+        source: Source,
+        id: &str,
+        provider: &str,
+        picked: &str,
+        live_mode: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(running) = live_mode.filter(|mode| crate::models::is_dangerous_permission(mode)) {
+            let label = self.redact(picked);
+            tracing::warn!(?source, session = %id, permission = %label, running, provider, "refusing turn for stale stored permission on dangerous live process");
+            self.record_notice(
+                source,
+                id,
+                format!(
+                    "Skipped saved permission mode \"{label}\" because {provider} no longer offers it. A message without its own mode was refused because the session was in dangerous mode \"{running}\" at the time; pick a supported mode."
+                ),
+            );
+            let reason = format!(
+                "{provider} is still in dangerous permission mode \"{running}\" and no longer offers saved mode \"{label}\"; pick a supported mode before sending again"
+            );
+            return Err(reason);
+        }
+        self.clear_stale_live_permission(source, id, provider, picked);
+        Ok(())
     }
 
     /// Give [`RunHost::redact`] an additional exact-value secret source
@@ -433,6 +547,11 @@ impl RunHost {
         &self.receipts
     }
 
+    /// Pending accepted messages for non-shim providers.
+    pub fn pending(&self) -> &pending::PendingMessages {
+        &self.pending
+    }
+
     /// The questions claude stopped to ask, and what became of them.
     pub fn questions(&self) -> &Arc<questions::Questions> {
         &self.questions
@@ -449,7 +568,36 @@ impl RunHost {
     /// poke of the session's feed for one somebody did, so the receipt reaches
     /// the page without waiting for the next poll.
     pub fn note_receipt(&self, source: Source, session: &str, qid: &str, status: droppen_sessions::delivery::ReceiptStatus) {
-        if self.receipts.mark(qid, status, session, receipts::now_ms()) {
+        self.record_receipt(source, session, qid, status, status != droppen_sessions::delivery::ReceiptStatus::Queued);
+    }
+
+    /// Record an unsettled non-shim message for crash recovery (idempotent per
+    /// `qid`), stripping any cross-session envelope, redacting secrets over the
+    /// full body before clipping, and collapsing whitespace.
+    pub fn note_waiting(&self, source: Source, session: &str, qid: &str, text: &str) {
+        let preview = pending::build_preview(self, text);
+        self.pending.record(qid, source, session, preview);
+    }
+
+    /// Mark `qid` as sent; drop its pending row only when `told` is `true`
+    /// (the user message was written to the transcript), keeping it for
+    /// startup recovery otherwise.
+    pub fn note_sent(&self, source: Source, session: &str, qid: &str, told: bool) {
+        self.record_receipt(source, session, qid, droppen_sessions::delivery::ReceiptStatus::Sent, told);
+    }
+
+    /// Mark `qid` as failed; drop its pending row only when `told` is `true`
+    /// (written to the transcript or withdrawn), keeping it for recovery otherwise.
+    pub fn note_failed(&self, source: Source, session: &str, qid: &str, told: bool) {
+        self.record_receipt(source, session, qid, droppen_sessions::delivery::ReceiptStatus::Failed, told);
+    }
+
+    fn record_receipt(&self, source: Source, session: &str, qid: &str, status: droppen_sessions::delivery::ReceiptStatus, clear_pending: bool) {
+        let changed = self.receipts.mark(qid, status, session, receipts::now_ms());
+        if clear_pending {
+            self.pending.remove(qid);
+        }
+        if changed {
             self.poke_feed(source, session);
         }
     }
@@ -631,6 +779,12 @@ pub trait ProviderRuns: Send + Sync {
     /// not remove them.
     fn mcp_config_names(&self, _record: &runs::RunRecord) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Append an offline restart-recovery error to an active transcript without
+    /// creating missing or editing archived files. Returns `false` on I/O failure.
+    fn record_lost_messages<'a>(&'a self, _session_id: &'a str, _message: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(true))
     }
 }
 

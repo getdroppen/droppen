@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +17,7 @@ use super::super::bus::read_text_as;
 use super::super::routes::is_driven_readable_session;
 use super::super::store::{self, AgentSessionMeta};
 use super::super::token::AgentsCaller;
-use super::{Drove, StatusEvent, STATUS_SENDER};
+use super::{Drove, StatusEvent, MAX_WAITING_AFTER_SECONDS, MIN_WAITING_AFTER_SECONDS, STATUS_SENDER};
 
 /// [`AGENT_STATUS_PENDING`]'s key for a held `turn_end`, ahead of its subject.
 pub(super) const HELD_PREFIX: &str = "held/";
@@ -36,6 +37,63 @@ pub(super) struct WatchRow {
     pub(super) report_to_receipts: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) subscribers: BTreeMap<String, BTreeSet<StatusEvent>>,
+    /// Optional per-subscriber `waiting` threshold overrides in seconds. Kept
+    /// in a sibling map so rows without custom times serialize byte-for-byte
+    /// identically to older versions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) waiting_after_seconds: BTreeMap<String, u32>,
+}
+
+/// One receiver's persisted `target: "*"` subscription.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct WildcardSub {
+    pub(super) events: BTreeSet<StatusEvent>,
+    pub(super) waiting_after_seconds: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WildcardRowWithWait {
+    events: BTreeSet<StatusEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_after_seconds: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredWildcard {
+    Legacy(BTreeSet<StatusEvent>),
+    Detailed(WildcardRowWithWait),
+}
+
+fn valid_waiting_after(events: &BTreeSet<StatusEvent>, seconds: Option<u32>) -> Option<u32> {
+    seconds.filter(|secs| events.contains(&StatusEvent::Waiting) && (MIN_WAITING_AFTER_SECONDS..=MAX_WAITING_AFTER_SECONDS).contains(secs))
+}
+
+fn parse_watch_row(raw: &str) -> Option<WatchRow> {
+    let mut row: WatchRow = serde_json::from_str(raw).ok()?;
+    row.waiting_after_seconds.retain(|receiver, secs| {
+        row.subscribers
+            .get(receiver)
+            .is_some_and(|events| valid_waiting_after(events, Some(*secs)).is_some())
+    });
+    Some(row)
+}
+
+fn parse_wildcard_row(raw: &str) -> Option<WildcardSub> {
+    let (mut events, waiting_after_seconds) = match serde_json::from_str::<StoredWildcard>(raw).ok()? {
+        StoredWildcard::Legacy(events) => (events, None),
+        StoredWildcard::Detailed(row) => (row.events, row.waiting_after_seconds),
+    };
+    events.retain(|event| event.allowed_for_wildcard());
+    if events.is_empty() {
+        return None;
+    }
+    let waiting_after_seconds = valid_waiting_after(&events, waiting_after_seconds);
+    Some(WildcardSub {
+        events,
+        waiting_after_seconds,
+    })
 }
 
 /// The last receipt a session's state produced.
@@ -54,6 +112,66 @@ pub(super) struct LastReceipt {
     /// When that prompt was opened, epoch milliseconds.
     #[serde(default)]
     pub(super) waiting_at: i64,
+    /// Receivers already settled for `waiting`. `None` when `waiting` is
+    /// `Some(...)` denotes a legacy marker written before per-receiver
+    /// tracking, which counts as every receiver notified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) waiting_receivers: Option<BTreeSet<String>>,
+}
+
+impl LastReceipt {
+    /// Whether `receiver` has already been settled for pending prompt `request_id`.
+    pub(super) fn waiting_notified(&self, request_id: &str, receiver: &str) -> bool {
+        if self.waiting.as_deref() != Some(request_id) {
+            return false;
+        }
+        match &self.waiting_receivers {
+            None => true,
+            Some(receivers) => receivers.contains(receiver),
+        }
+    }
+
+    /// Whether `(at, request_id)` precedes the currently recorded waiting prompt
+    /// in `all_pending`'s `(created_ms ASC, request_id ASC)` order.
+    fn is_older_waiting(&self, request_id: &str, at: i64) -> bool {
+        // Legacy markers (`waiting_receivers` is `None`) came from versions that
+        // picked permission prompts ahead of questions at the same millisecond,
+        // so compare only `created_ms` to avoid looping on a lexicographically
+        // smaller still-open question after upgrade.
+        match (self.waiting.as_deref(), &self.waiting_receivers) {
+            (Some(current), Some(_)) => (at, request_id) < (self.waiting_at, current),
+            _ => at < self.waiting_at,
+        }
+    }
+
+    /// Mark `receiver` settled for pending prompt `request_id` opened at `at`,
+    /// never overwriting a newer prompt in `(created_ms, request_id)` order.
+    pub(super) fn record_waiting_receiver(&mut self, request_id: &str, at: i64, receiver: &str) {
+        if self.is_older_waiting(request_id, at) {
+            return;
+        }
+        if self.waiting.as_deref() == Some(request_id) {
+            self.waiting_at = self.waiting_at.max(at);
+            if let Some(receivers) = self.waiting_receivers.as_mut() {
+                receivers.insert(receiver.to_string());
+            }
+            return;
+        }
+        self.waiting = Some(request_id.to_string());
+        self.waiting_at = at;
+        self.waiting_receivers = Some(BTreeSet::from([receiver.to_string()]));
+    }
+
+    /// Legacy whole-prompt settlement (used only when finishing a pre-upgrade
+    /// `Slot::Waiting` record restored from disk).
+    pub(super) fn record_waiting_all(&mut self, request_id: &str, at: i64) {
+        if self.is_older_waiting(request_id, at) {
+            return;
+        }
+        self.waiting = Some(request_id.to_string());
+        self.waiting_at = at;
+        self.waiting_receivers = None;
+    }
 }
 
 /// Serialises the read-modify-writes of a [`WatchRow`] and a [`LastReceipt`]:
@@ -75,7 +193,7 @@ impl WatchStore<'_> {
         let paths = self.0;
         store::db(paths)
             .kv_get(AGENT_STATUS, subject)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|raw| parse_watch_row(&raw))
             .unwrap_or_default()
     }
 
@@ -104,47 +222,72 @@ impl WatchStore<'_> {
         store::db(paths)
             .kv_scope(AGENT_STATUS)
             .into_iter()
-            .filter_map(|(key, raw)| serde_json::from_str(&raw).ok().map(|row| (key, row)))
+            .filter_map(|(key, raw)| parse_watch_row(&raw).map(|row| (key, row)))
             .collect()
     }
 
     /// Set exactly which events `receiver` gets from `subject`. An empty set ends
     /// the subscription, and for the `reportTo` (`keep_empty`) stays on record so
     /// the default does not come back.
-    pub(super) fn set_subscription(&self, subject: &str, receiver: &str, events: &BTreeSet<StatusEvent>, keep_empty: bool) {
+    pub(super) fn set_subscription(
+        &self,
+        subject: &str,
+        receiver: &str,
+        events: &BTreeSet<StatusEvent>,
+        waiting_after_seconds: Option<u32>,
+        keep_empty: bool,
+    ) {
         self.update_row(subject, |row| {
             if events.is_empty() && !keep_empty {
                 row.subscribers.remove(receiver);
+                row.waiting_after_seconds.remove(receiver);
             } else {
                 row.subscribers.insert(receiver.to_string(), events.clone());
+                match waiting_after_seconds {
+                    Some(secs) => {
+                        row.waiting_after_seconds.insert(receiver.to_string(), secs);
+                    }
+                    None => {
+                        row.waiting_after_seconds.remove(receiver);
+                    }
+                }
             }
         });
     }
 
     /// Set which events `receiver` receives across all Droppen-driven sessions
     /// (`target: "*"`). An empty set removes the wildcard subscription.
-    pub(super) fn set_wildcard(&self, receiver: &str, events: &BTreeSet<StatusEvent>) {
+    pub(super) fn set_wildcard(&self, receiver: &str, events: &BTreeSet<StatusEvent>, waiting_after_seconds: Option<u32>) {
         let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let db = store::db(self.0);
         if events.is_empty() {
             db.kv_remove(AGENT_STATUS_ALL, receiver);
             return;
         }
-        match serde_json::to_string(events) {
+        let encoded = match waiting_after_seconds {
+            None => serde_json::to_string(events),
+            Some(secs) => serde_json::to_string(&WildcardRowWithWait {
+                events: events.clone(),
+                waiting_after_seconds: Some(secs),
+            }),
+        };
+        match encoded {
             Ok(encoded) => db.kv_set(AGENT_STATUS_ALL, receiver, &encoded),
             Err(error) => tracing::warn!(session = %receiver, %error, "agents: cannot encode wildcard status subscriptions"),
         }
+    }
+
+    pub(super) fn wildcard_of(&self, receiver: &str) -> Option<WildcardSub> {
+        store::db(self.0)
+            .kv_get(AGENT_STATUS_ALL, receiver)
+            .and_then(|raw| parse_wildcard_row(&raw))
     }
 
     pub(super) fn all_wildcard(&self) -> Wildcard {
         store::db(self.0)
             .kv_scope(AGENT_STATUS_ALL)
             .into_iter()
-            .filter_map(|(receiver, raw)| {
-                let mut events: BTreeSet<StatusEvent> = serde_json::from_str(&raw).ok()?;
-                events.retain(|event| event.allowed_for_wildcard());
-                (!events.is_empty()).then_some((receiver, events))
-            })
+            .filter_map(|(receiver, raw)| parse_wildcard_row(&raw).map(|sub| (receiver, sub)))
             .collect()
     }
 
@@ -156,14 +299,14 @@ impl WatchStore<'_> {
             return Wildcard::new();
         }
         let mut active = Wildcard::new();
-        for (receiver, events) in raw {
+        for (receiver, sub) in raw {
             let Some(parsed) = AgentsCaller::parse(receiver) else {
                 continue;
             };
             if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
                 continue;
             }
-            active.insert(receiver.clone(), events.clone());
+            active.insert(receiver.clone(), sub.clone());
         }
         active
     }
@@ -252,6 +395,17 @@ impl WatchStore<'_> {
 
 // ------------------------------------------------------------------ watchers
 
+/// Precedence for explicit `waiting` overrides: per-session beats `"*"`.
+pub(super) fn resolve_waiting_override(per_session: Option<u32>, wildcard: Option<u32>) -> Option<u32> {
+    per_session.or(wildcard)
+}
+
+/// Effective `waiting` threshold in seconds:
+/// per-session override → `"*"` override → server default.
+pub(super) fn effective_waiting_after(per_session: Option<u32>, wildcard: Option<u32>, default_after: Option<Duration>) -> Option<u32> {
+    resolve_waiting_override(per_session, wildcard).or_else(|| default_after.and_then(|d| u32::try_from(d.as_secs()).ok()).filter(|&s| s > 0))
+}
+
 /// One session that hears about another's status, and what about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Watcher {
@@ -260,6 +414,20 @@ pub(super) struct Watcher {
     /// The `reportTo`'s default rather than a subscription: its `turn_end`
     /// waits for the subject's children to settle.
     pub(super) report_to: bool,
+    /// Explicit `waiting` threshold override in seconds (per-session, else
+    /// wildcard); `None` falls back to the server default.
+    pub(super) waiting_after_seconds: Option<u32>,
+}
+
+impl Watcher {
+    /// Effective `waiting` threshold for this watcher in milliseconds, or
+    /// `None` if this watcher does not receive `waiting` receipts.
+    pub(super) fn waiting_after_ms(&self, default_after: Option<Duration>) -> Option<i64> {
+        if !self.events.contains(&StatusEvent::Waiting) {
+            return None;
+        }
+        effective_waiting_after(self.waiting_after_seconds, None, default_after).map(|secs| i64::from(secs) * 1_000)
+    }
 }
 
 /// Who watches `subject`, from its lineage, its per-session watch row, and any
@@ -283,12 +451,14 @@ pub(super) fn watchers(
         if receiver.as_str() == subject || events.is_empty() {
             continue;
         }
+        let waiting_after_seconds = row.waiting_after_seconds.get(receiver).copied();
         by_receiver.insert(
             receiver.clone(),
             Watcher {
                 receiver: receiver.clone(),
                 events: events.clone(),
                 report_to: false,
+                waiting_after_seconds,
             },
         );
     }
@@ -300,21 +470,27 @@ pub(super) fn watchers(
                     receiver: report_to.to_string(),
                     events: StatusEvent::ALL.into_iter().collect(),
                     report_to: true,
+                    waiting_after_seconds: None,
                 },
             );
         }
     }
-    for (receiver, events) in wildcard {
-        if receiver.as_str() == subject || events.is_empty() {
+    for (receiver, sub) in wildcard {
+        if receiver.as_str() == subject || sub.events.is_empty() {
             continue;
         }
+        let wc_wait = sub.waiting_after_seconds;
         by_receiver
             .entry(receiver.clone())
-            .and_modify(|existing| existing.events.extend(events.iter().copied()))
+            .and_modify(|existing| {
+                existing.events.extend(sub.events.iter().copied());
+                existing.waiting_after_seconds = resolve_waiting_override(existing.waiting_after_seconds, wc_wait);
+            })
             .or_insert_with(|| Watcher {
                 receiver: receiver.clone(),
-                events: events.clone(),
+                events: sub.events.clone(),
                 report_to: false,
+                waiting_after_seconds: wc_wait,
             });
     }
     by_receiver.into_values().collect()
@@ -334,8 +510,9 @@ fn default_receiver<'a>(subject: &str, meta: Option<&'a AgentSessionMeta>, row: 
 /// [`super::Tracker::index`] between writes.
 pub(super) type Watching = BTreeMap<String, Vec<Watcher>>;
 
-/// Every active wildcard (`target: "*"`) subscriber and the events it watches.
-pub(super) type Wildcard = BTreeMap<String, BTreeSet<StatusEvent>>;
+/// Every active wildcard (`target: "*"`) subscriber, the events it watches,
+/// and its optional `waiting` threshold override.
+pub(super) type Wildcard = BTreeMap<String, WildcardSub>;
 
 /// Whether `name` would pass for Droppen's own, which no session may use as
 /// its `from-name`: "Droppen" in any case, spacing, punctuation or lookalike

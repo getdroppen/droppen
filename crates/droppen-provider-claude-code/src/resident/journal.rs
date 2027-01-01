@@ -135,6 +135,11 @@ pub(crate) struct Queued {
     /// background work survives a restart whole. Absent on everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) continuation: Option<Continuation>,
+    /// True when this entry is a Droppen-authored continuation whose permission
+    /// was inherited from the previous process rather than explicitly requested
+    /// by a caller; absent (`false`) on user messages and older journal rows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) inherited_permission: bool,
 }
 
 /// Whether a counter is at its default, so a record that never rotated is

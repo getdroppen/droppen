@@ -5,10 +5,12 @@ use droppen_accounts::rest;
 use droppen_accounts::rotation;
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
+use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::rotation::{
     build_hold_decision, build_switch_decision, evaluate_hold, record_decision_and_alert, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
     RotationScope, SwitchPlan,
 };
+use droppen_provider::{LivePermission, LivePermissionPolicy};
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
 
@@ -34,6 +36,42 @@ pub(super) enum RotationAction {
 pub(super) struct RotationState {
     pub(super) hold: Option<Hold>,
     ahead_noted: Option<String>,
+    /// What the last turn that hit a limit was asked to do, in the order it
+    /// was asked, for the continuation that finishes it on another account.
+    requests: Vec<String>,
+}
+
+impl RotationState {
+    /// Keep what a turn was asked: `opening`, then what was steered into it.
+    /// One that opened on a continuation was asked what that goes on with.
+    pub(super) fn keep_requests(&mut self, opening: &Message, steered: &[Message]) {
+        if !opening.is_continuation {
+            self.requests.clear();
+        }
+        let asked = std::iter::once(opening).filter(|m| !m.is_continuation).chain(steered);
+        self.requests
+            .extend(asked.map(|m| m.text.trim().to_owned()).filter(|text| !text.is_empty()));
+    }
+
+    /// A turn answered: none of them is left to finish.
+    pub(super) fn forget_requests(&mut self) {
+        self.requests.clear();
+    }
+
+    /// The part of a continuation that repeats those requests.
+    fn requests_to_complete(&self) -> String {
+        match self.requests.as_slice() {
+            [] => String::new(),
+            [only] => format!("\n\nLast user request to complete:\n{only}"),
+            several => {
+                let mut said = "\n\nLast user requests to complete, in the order they were sent (a later one may change an earlier one):".to_owned();
+                for (at, request) in several.iter().enumerate() {
+                    said.push_str(&format!("\n\n{}. {request}", at + 1));
+                }
+                said
+            }
+        }
+    }
 }
 
 impl Driver {
@@ -158,7 +196,18 @@ impl Driver {
             tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
             return false;
         }
-        if let Err(error) = self.respawn(Some(plan.to.id.clone()), self.turbo, true, false).await {
+        let live_mode = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_permission();
+        let target_turbo = match self.host.live_permission(
+            Source::Agy,
+            &self.session_id,
+            None,
+            live_mode.as_deref(),
+            LivePermissionPolicy::ApplyNonWidening,
+        ) {
+            LivePermission::Stored(stored) => stored == TURBO_PERMISSION,
+            LivePermission::KeepLive | LivePermission::Explicit(_) => self.turbo,
+        };
+        if let Err(error) = self.respawn(Some(plan.to.id.clone()), target_turbo, true, false).await {
             tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
             let _ = self
                 .host
@@ -191,11 +240,8 @@ impl Driver {
                 prompt.push_str("\n\nRecent conversation context before account switch:\n");
                 prompt.push_str(&recap);
             }
-            if let Some(failed) = failed_msg {
-                if !failed.is_continuation && !failed.text.trim().is_empty() {
-                    prompt.push_str("\n\nLast user request to complete:\n");
-                    prompt.push_str(failed.text.trim());
-                }
+            if failed_msg.is_some() {
+                prompt.push_str(&self.rotation.requests_to_complete());
             }
             let cont = Message {
                 id: droppen_provider::common::new_uuid(),
@@ -204,7 +250,11 @@ impl Driver {
                 files: Vec::new(),
                 model: failed_msg.and_then(|m| m.model.clone()),
                 effort: failed_msg.and_then(|m| m.effort.clone()),
+                // Preserve the interrupted turn's mode for `KeepLive` (e.g.
+                // explicit `plan` with no stored pick), while marking
+                // `explicit_permission: false` so a stored pick governs it.
                 permission: failed_msg.and_then(|m| m.permission.clone()),
+                explicit_permission: false,
                 account: Some(plan.to.id.clone()),
                 pinned_account: false,
                 switches: switches.saturating_add(1),
@@ -264,6 +314,7 @@ impl Driver {
                         model: None,
                         effort: None,
                         permission: None,
+                        explicit_permission: false,
                         account: Some(hold.account.clone()),
                         pinned_account: false,
                         switches: hold.switches,

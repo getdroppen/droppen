@@ -17,95 +17,232 @@ use droppen_sessions::util::{first_line_of, ToolDisplay};
 
 type Json = Map<String, Value>;
 
-fn str_field(input: &Json, key: &str) -> Option<String> {
-    input.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// The task a call names, under either spelling the tools use: `TaskUpdate`
-/// writes `taskId` and `TaskStop` writes `task_id`, on the same board.
-fn task_id(input: &Json) -> Option<String> {
-    str_field(input, "taskId")
-        .or_else(|| str_field(input, "task_id"))
-        .filter(|id| !id.trim().is_empty())
-}
-
 /// A `$ command` summary, with an ellipsis when more lines follow.
 fn command_line(command: &str) -> String {
     format!("$ {}{}", first_line_of(command, 180), if command.contains('\n') { " ⋯" } else { "" })
 }
 
-/// Claude `tool_use` blocks: `{name, input}`.
-pub fn display_claude_tool_use(name: &str, input: &Json) -> ToolDisplay {
-    let tool_name = shorten_tool_name(name);
-    match name {
-        // A description says what the call is *for*, which reads better in a
-        // collapsed list than the shell line, so it takes the row and the
-        // command drops to the caption. The caption is clipped to a third of the
-        // row, so the fold becomes the only place the command reads in full:
-        // with a description it is always there, even for a one-liner.
-        "Bash" | "Monitor" => {
-            let command = str_field(input, "command").unwrap_or_default();
-            match str_field(input, "description").filter(|d| !d.trim().is_empty()) {
-                Some(description) => ToolDisplay::call(tool_name, description, Some(command_line(&command)), Some(command)),
-                None => {
-                    // Nothing to unfold when the row already shows the whole command.
-                    let detail = command.contains('\n').then(|| command.clone());
-                    ToolDisplay::call(tool_name, command_line(&command), None, detail)
-                }
+fn format_question_option(option: &Value) -> Option<String> {
+    let option = option.as_object()?;
+    let description = match option.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        Some(description) => format!(" — {description}"),
+        None => String::new(),
+    };
+    Some(format!("◦ {}{description}", as_display_string(option.get("label"))))
+}
+
+/// Display fields of a tool call before attaching the shortened tool name.
+struct CallView {
+    text: String,
+    meta: Option<String>,
+    detail: Option<String>,
+}
+
+impl CallView {
+    fn new(text: String, meta: Option<String>, detail: Option<String>) -> Self {
+        Self { text, meta, detail }
+    }
+}
+
+/// Borrowed `tool_use` input map with field readers and per-tool formatters.
+#[derive(Clone, Copy)]
+struct ToolInput<'a>(&'a Json);
+
+impl<'a> ToolInput<'a> {
+    /// String field at `key`, returning `None` when absent or not a JSON string.
+    fn string(self, key: &str) -> Option<String> {
+        self.0.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    /// String field at `key`, treating whitespace-only strings as absent.
+    fn non_blank(self, key: &str) -> Option<String> {
+        self.string(key).filter(|value| !value.trim().is_empty())
+    }
+
+    /// Field at `key` rendered as text for any non-null JSON value, or empty when absent or `null`.
+    fn display(self, key: &str) -> String {
+        as_display_string(self.0.get(key))
+    }
+
+    /// The task a call names, under either spelling the tools use: `TaskUpdate`
+    /// writes `taskId` and `TaskStop` writes `task_id`, on the same board.
+    fn task_id(self) -> Option<String> {
+        self.string("taskId")
+            .or_else(|| self.string("task_id"))
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    /// Display a `Bash` or `Monitor` call.
+    ///
+    /// A description says what the call is *for*, which reads better in a
+    /// collapsed list than the shell line, so it takes the row and the
+    /// command drops to the caption. The caption is clipped to a third of the
+    /// row, so the fold becomes the only place the command reads in full:
+    /// with a description it is always there, even for a one-liner.
+    fn shell(self) -> CallView {
+        let command = self.string("command").unwrap_or_default();
+        match self.non_blank("description") {
+            Some(description) => CallView::new(description, Some(command_line(&command)), Some(command)),
+            None => {
+                // Nothing to unfold when the row already shows the whole command.
+                let detail = command.contains('\n').then(|| command.clone());
+                CallView::new(command_line(&command), None, detail)
             }
         }
-        "Read" => {
-            let has_range = input.contains_key("offset") || input.contains_key("limit");
-            let range = has_range.then(|| {
-                let offset = input
-                    .get("offset")
-                    .filter(|v| !v.is_null())
-                    .map(number_text)
-                    .unwrap_or_else(|| "0".to_string());
-                match input.get("limit").filter(|v| !v.is_null()) {
-                    Some(limit) => format!("@{offset}+{}", number_text(limit)),
-                    None => format!("@{offset}"),
-                }
-            });
-            ToolDisplay::call(tool_name, as_display_string(input.get("file_path")), range, None)
+    }
+
+    fn read(self) -> CallView {
+        let has_range = self.0.contains_key("offset") || self.0.contains_key("limit");
+        let range = has_range.then(|| {
+            let offset = self
+                .0
+                .get("offset")
+                .filter(|v| !v.is_null())
+                .map(number_text)
+                .unwrap_or_else(|| "0".to_string());
+            match self.0.get("limit").filter(|v| !v.is_null()) {
+                Some(limit) => format!("@{offset}+{}", number_text(limit)),
+                None => format!("@{offset}"),
+            }
+        });
+        CallView::new(self.display("file_path"), range, None)
+    }
+
+    fn edit(self) -> CallView {
+        let old_string = self.string("old_string").unwrap_or_default();
+        let new_string = self.string("new_string").unwrap_or_default();
+        CallView::new(
+            self.display("file_path"),
+            (self.0.get("replace_all") == Some(&Value::Bool(true))).then(|| "replace_all".to_string()),
+            Some(diff_of(&old_string, &new_string)),
+        )
+    }
+
+    fn todo_write(self) -> CallView {
+        let todos = self.0.get("todos").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        let lines = todos
+            .iter()
+            .map(|todo| {
+                let todo = todo.as_object();
+                let status = todo.and_then(|t| t.get("status")).and_then(Value::as_str).unwrap_or("");
+                (status, as_display_string(todo.and_then(|t| t.get("content"))))
+            })
+            .checklist_lines(&["in_progress"]);
+        CallView::new(format!("{} todos", todos.len()), None, (!lines.is_empty()).then_some(lines))
+    }
+
+    fn agent(self) -> CallView {
+        let parts: Vec<String> = ["subagent_type", "model"].iter().filter_map(|key| self.string(key)).collect();
+        CallView::new(
+            self.display("description"),
+            (!parts.is_empty()).then(|| parts.join(" · ")),
+            self.string("prompt"),
+        )
+    }
+
+    fn send_message(self) -> CallView {
+        // `content` repeats `message` on every recorded call; either may be
+        // the fernet blob `redact_encrypted` exists for.
+        let redacted_map = redact_encrypted(self.0);
+        let redacted = ToolInput(&redacted_map);
+        let body = redacted.string("message").or_else(|| redacted.string("content")).unwrap_or_default();
+        let summary = self.non_blank("summary").unwrap_or_else(|| body.clone());
+        CallView::new(
+            first_line_of(&summary, 180),
+            self.string("to").or_else(|| self.string("recipient")).map(|to| format!("→ {to}")),
+            (!body.is_empty()).then_some(body),
+        )
+    }
+
+    fn task_update(self) -> CallView {
+        let status = self.string("status");
+        let text = match (self.task_id(), &status) {
+            (Some(id), Some(status)) => format!("task {id} → {status}"),
+            (Some(id), None) => format!("task {id}"),
+            (None, Some(status)) => status.clone(),
+            (None, None) => compact(self.0),
+        };
+        // The blocking edges live nowhere else on the row.
+        CallView::new(text, None, Some(pretty(self.0)))
+    }
+
+    fn ask_user_question(self) -> CallView {
+        let questions = self.0.get("questions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        let first = questions.first().and_then(Value::as_object);
+        let fallback = self.string("__unparsedToolInput").unwrap_or_default();
+        let lines = questions
+            .iter()
+            .filter_map(Value::as_object)
+            .question_lines(|question| ToolInput(question).display("question"), format_question_option);
+        let headline = match first.and_then(|q| q.get("question")).filter(|value| !value.is_null()) {
+            Some(question) => as_display_string(Some(question)),
+            None => fallback.clone(),
+        };
+        let detail = lines.join("\n");
+        CallView::new(
+            first_line_of(&headline, 180),
+            (questions.len() > 1).then(|| format!("{} questions", questions.len())),
+            if detail.is_empty() {
+                (!fallback.is_empty()).then_some(fallback)
+            } else {
+                Some(detail)
+            },
+        )
+    }
+
+    fn grep(self) -> CallView {
+        let path = self.non_blank("path");
+        let (headline, path) = match self.non_blank("pattern") {
+            Some(pattern) => (pattern, path),
+            None => (path.unwrap_or_default(), None),
+        };
+        let text = first_line_of(&headline, 180);
+        let filters = ["glob", "type"].into_iter().filter_map(|key| self.non_blank(key));
+        let parts: Vec<String> = path.into_iter().chain(filters).collect();
+        CallView::new(
+            text,
+            (!parts.is_empty()).then(|| parts.join(" · ")),
+            (!self.0.is_empty()).then(|| pretty(self.0)),
+        )
+    }
+
+    fn web_search(self) -> CallView {
+        let has_extra = self.0.keys().any(|key| key != "query");
+        CallView::new(first_line_of(&self.display("query"), 180), None, has_extra.then(|| pretty(self.0)))
+    }
+
+    fn fallback(self) -> CallView {
+        if self.0.is_empty() {
+            return CallView::new(String::new(), None, None);
         }
-        "Write" => ToolDisplay::call(
-            tool_name,
-            as_display_string(input.get("file_path")),
-            None,
-            str_field(input, "content"),
-        ),
-        "Edit" => {
-            let old_string = str_field(input, "old_string").unwrap_or_default();
-            let new_string = str_field(input, "new_string").unwrap_or_default();
-            ToolDisplay::call(
-                tool_name,
-                as_display_string(input.get("file_path")),
-                (input.get("replace_all") == Some(&Value::Bool(true))).then(|| "replace_all".to_string()),
-                Some(diff_of(&old_string, &new_string)),
-            )
-        }
-        "TodoWrite" => {
-            let todos = input.get("todos").and_then(Value::as_array).cloned().unwrap_or_default();
-            let lines = todos
+        let redacted_map = redact_encrypted(self.0);
+        let redacted = ToolInput(&redacted_map);
+        let (picked_key, text) = match pick_preferred_with_key(&redacted_map) {
+            Some((key, value)) => (Some(key), first_line_of(&value, 180)),
+            None => (None, first_line_of(&compact(&redacted_map), 180)),
+        };
+        let meta = if picked_key != Some("target") {
+            ["target", "to", "recipient"]
                 .iter()
-                .map(|todo| {
-                    let todo = todo.as_object().cloned().unwrap_or_default();
-                    let status = todo.get("status").and_then(Value::as_str).unwrap_or("").to_string();
-                    (status, as_display_string(todo.get("content")))
-                })
-                .checklist_lines(&["in_progress"]);
-            ToolDisplay::call(tool_name, format!("{} todos", todos.len()), None, (!lines.is_empty()).then_some(lines))
-        }
-        "Agent" | "Task" => {
-            let parts: Vec<String> = ["subagent_type", "model"].iter().filter_map(|key| str_field(input, key)).collect();
-            ToolDisplay::call(
-                tool_name,
-                as_display_string(input.get("description")),
-                (!parts.is_empty()).then(|| parts.join(" · ")),
-                str_field(input, "prompt"),
-            )
-        }
+                .find_map(|key| redacted.non_blank(key))
+                .map(|target| format!("→ {target}"))
+        } else {
+            None
+        };
+        CallView::new(text, meta, Some(pretty(&redacted_map)))
+    }
+}
+
+/// Claude `tool_use` blocks: `{name, input}`.
+pub fn display_claude_tool_use(name: &str, input: &Json) -> ToolDisplay {
+    let input = ToolInput(input);
+    let view = match name {
+        "Bash" | "Monitor" => input.shell(),
+        "Read" => input.read(),
+        "Write" => CallView::new(input.display("file_path"), None, input.string("content")),
+        "Edit" => input.edit(),
+        "TodoWrite" => input.todo_write(),
+        "Agent" | "Task" => input.agent(),
         // The agent-orchestration family: a message to a running child, and the
         // task board beside it. Every one of these calls is mostly routing — an
         // agent id, a task id, a status — with the one readable field buried in
@@ -114,150 +251,27 @@ pub fn display_claude_tool_use(name: &str, input: &Json) -> ToolDisplay {
         // 159 `SendMessage`, 57 `TaskUpdate` and 29 `TaskStop` rows that all read
         // `{"to":"a5ceb2dbf3bd2fb99","summary":…,"message":…}` instead of saying
         // what was sent to whom.
-        "SendMessage" => {
-            // `content` repeats `message` on every recorded call; either may be
-            // the fernet blob `redact_encrypted` exists for.
-            let redacted = redact_encrypted(input);
-            let body = str_field(&redacted, "message")
-                .or_else(|| str_field(&redacted, "content"))
-                .unwrap_or_default();
-            let summary = str_field(input, "summary")
-                .filter(|summary| !summary.trim().is_empty())
-                .unwrap_or_else(|| body.clone());
-            ToolDisplay::call(
-                tool_name,
-                first_line_of(&summary, 180),
-                str_field(input, "to")
-                    .or_else(|| str_field(input, "recipient"))
-                    .map(|to| format!("→ {to}")),
-                (!body.is_empty()).then_some(body),
-            )
-        }
-        "TaskCreate" => ToolDisplay::call(
-            tool_name,
-            first_line_of(&as_display_string(input.get("subject")), 180),
-            str_field(input, "activeForm"),
-            str_field(input, "description"),
+        "SendMessage" => input.send_message(),
+        "TaskCreate" => CallView::new(
+            first_line_of(&input.display("subject"), 180),
+            input.string("activeForm"),
+            input.string("description"),
         ),
-        "TaskUpdate" => {
-            let status = str_field(input, "status");
-            let text = match (task_id(input), &status) {
-                (Some(id), Some(status)) => format!("task {id} → {status}"),
-                (Some(id), None) => format!("task {id}"),
-                (None, Some(status)) => status.clone(),
-                (None, None) => compact(input),
-            };
-            // The blocking edges live nowhere else on the row.
-            ToolDisplay::call(tool_name, text, None, Some(pretty(input)))
-        }
-        "TaskStop" | "TaskGet" => ToolDisplay::call(
-            tool_name,
-            task_id(input).map(|id| format!("task {id}")).unwrap_or_default(),
+        "TaskUpdate" => input.task_update(),
+        "TaskStop" | "TaskGet" => CallView::new(
+            input.task_id().map(|id| format!("task {id}")).unwrap_or_default(),
             None,
             // An id is the whole call; anything else it carries is worth a fold.
-            (input.len() > 1).then(|| pretty(input)),
+            (input.0.len() > 1).then(|| pretty(input.0)),
         ),
-        "AskUserQuestion" => {
-            let questions = input.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
-            let first = questions.first().and_then(Value::as_object).cloned().unwrap_or_default();
-            let fallback = str_field(input, "__unparsedToolInput").unwrap_or_default();
-            let lines = questions
-                .iter()
-                .filter_map(Value::as_object)
-                .question_lines(
-                    |question| as_display_string(question.get("question")),
-                    |option| {
-                        option.as_object().map(|option| {
-                            let description = match option.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()) {
-                                Some(description) => format!(" — {description}"),
-                                None => String::new(),
-                            };
-                            format!("◦ {}{description}", as_display_string(option.get("label")))
-                        })
-                    },
-                );
-            let headline = match first.get("question").filter(|value| !value.is_null()) {
-                Some(question) => as_display_string(Some(question)),
-                None => fallback.clone(),
-            };
-            let detail = lines.join("\n");
-            ToolDisplay::call(
-                tool_name,
-                first_line_of(&headline, 180),
-                (questions.len() > 1).then(|| format!("{} questions", questions.len())),
-                if detail.is_empty() {
-                    (!fallback.is_empty()).then_some(fallback)
-                } else {
-                    Some(detail)
-                },
-            )
-        }
-        "Grep" => {
-            let pattern = str_field(input, "pattern").filter(|s| !s.trim().is_empty());
-            let path = str_field(input, "path").filter(|s| !s.trim().is_empty());
-            let (text, include_path_in_meta) = match pattern {
-                Some(pattern) => (first_line_of(&pattern, 180), true),
-                None => (path.as_deref().map(|p| first_line_of(p, 180)).unwrap_or_default(), false),
-            };
-            let mut parts = Vec::new();
-            if include_path_in_meta {
-                if let Some(path) = path {
-                    parts.push(path);
-                }
-            }
-            for key in ["glob", "type"] {
-                if let Some(value) = str_field(input, key).filter(|s| !s.trim().is_empty()) {
-                    parts.push(value);
-                }
-            }
-            ToolDisplay::call(
-                tool_name,
-                text,
-                (!parts.is_empty()).then(|| parts.join(" · ")),
-                (!input.is_empty()).then(|| pretty(input)),
-            )
-        }
-        "Glob" => ToolDisplay::call(
-            tool_name,
-            as_display_string(input.get("pattern")),
-            str_field(input, "path").filter(|s| !s.trim().is_empty()),
-            None,
-        ),
-        "WebFetch" => ToolDisplay::call(
-            tool_name,
-            as_display_string(input.get("url")),
-            None,
-            str_field(input, "prompt").filter(|s| !s.trim().is_empty()),
-        ),
-        "WebSearch" => {
-            let has_extra = input.keys().any(|key| key != "query");
-            ToolDisplay::call(
-                tool_name,
-                first_line_of(&as_display_string(input.get("query")), 180),
-                None,
-                has_extra.then(|| pretty(input)),
-            )
-        }
-        _ => {
-            if input.is_empty() {
-                return ToolDisplay::call(tool_name, String::new(), None, None);
-            }
-            let redacted = redact_encrypted(input);
-            let (picked_key, text) = match pick_preferred_with_key(&redacted) {
-                Some((key, value)) => (Some(key), first_line_of(&value, 180)),
-                None => (None, first_line_of(&compact(&redacted), 180)),
-            };
-            let meta = if picked_key != Some("target") {
-                ["target", "to", "recipient"]
-                    .iter()
-                    .find_map(|key| str_field(&redacted, key).filter(|value| !value.trim().is_empty()))
-                    .map(|target| format!("→ {target}"))
-            } else {
-                None
-            };
-            ToolDisplay::call(tool_name, text, meta, Some(pretty(&redacted)))
-        }
-    }
+        "AskUserQuestion" => input.ask_user_question(),
+        "Grep" => input.grep(),
+        "Glob" => CallView::new(input.display("pattern"), input.non_blank("path"), None),
+        "WebFetch" => CallView::new(input.display("url"), None, input.non_blank("prompt")),
+        "WebSearch" => input.web_search(),
+        _ => input.fallback(),
+    };
+    ToolDisplay::call(shorten_tool_name(name), view.text, view.meta, view.detail)
 }
 
 /// JS renders a JSON number without a trailing `.0`.
@@ -631,3 +645,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tool_use_tests;

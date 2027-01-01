@@ -2,6 +2,16 @@
 
 use super::super::*;
 
+/// Effective settings resolved for a queued [`Pending`] message against the
+/// session's stored permission pick.
+pub(in super::super) struct ResolvedTurn {
+    pub(in super::super) fingerprint: Fingerprint,
+    pub(in super::super) recipe: Option<Recipe>,
+    /// True when a stored safe pick must tighten a live process whose mode is
+    /// unknown (`running_permission().is_none()`), overriding `accepted_by(None)`.
+    pub(in super::super) tighten_unknown: bool,
+}
+
 /// The most recent write anywhere in a directory: its own mtime, and its
 /// entries', whichever is newest. `None` when the directory is not there.
 ///
@@ -33,14 +43,28 @@ pub(in super::super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
+/// Whether [`Driver::pump_step`] should immediately process the next queued
+/// message (e.g. after refusing/failing a message or finishing a respawn) or
+/// stop until an external event arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PumpStep {
+    Continue,
+    Stop,
+}
+
 impl Driver {
     // --------------------------------------------------------------- queue
 
     /// Start the next message, if the process is free and fits it.
     ///
-    /// One message per call, which is what the state machine says: the turn
-    /// this opens ends with a `result`, and that is what calls this again.
+    /// Loops over synchronous rejections, unrebuildable failures, and respawns
+    /// without recursion so a long queue of refused messages never overflows
+    /// the stack.
     pub(in super::super) async fn pump(&mut self) {
+        while self.pump_step().await == PumpStep::Continue {}
+    }
+
+    async fn pump_step(&mut self) -> PumpStep {
         // Deliberately not gated on `ready`: stdin is buffered, so a message
         // written before `init` is simply the first thing claude reads — and
         // waiting for `init` to write it deadlocks a fresh session outright,
@@ -53,7 +77,7 @@ impl Driver {
         // blocked mid-turn, and the respawn a queued settings change could
         // bring would end it — and take the question with it.
         if self.turn.is_some() || self.replaying || self.awaiting_user() {
-            return;
+            return PumpStep::Stop;
         }
         // Steered messages first, and not as a policy choice: they are already
         // in claude's stdin, so the CLI will answer them before anything
@@ -75,7 +99,7 @@ impl Driver {
             // as queued, and report the queue as one longer than it is.
             self.publish();
             self.start_delivered_turn(&delivered);
-            return;
+            return PumpStep::Stop;
         }
         // A limit with nowhere to go: the account that refused gets nothing
         // more until its limit lifts or somebody acts. Checked after the
@@ -84,80 +108,74 @@ impl Driver {
         if self.hold.is_some() {
             self.set_awaiting(false);
             self.set_phase(Phase::Idle);
-            return;
+            return PumpStep::Stop;
         }
         // A permission switch is outstanding: nothing goes in until it is
         // settled, because a message written now would run in whichever mode
         // wins. Settling it pumps again.
         if self.switch.is_pending() {
-            return;
+            return PumpStep::Stop;
         }
         let Some(mut next) = self.queue.pop_front() else {
             self.set_awaiting(false);
             self.on_idle_pump().await;
-            return;
+            return PumpStep::Stop;
         };
         // The other quiet point: an idle session about to start a turn. A
         // reading another session made since may have taken this account to the
         // edge; a move now retargets this message too, and sends it down the
         // respawn path below instead of into the account that is running out.
-        if self.runs.rotate_ahead.is_some() && next.fingerprint.accepted_by(self.live.as_ref()) {
+        let Some(mut resolved) = self.resolve_or_fail_stale(&next) else {
+            return PumpStep::Continue;
+        };
+        if self.runs.rotate_ahead.is_some() && !resolved.tighten_unknown && resolved.fingerprint.accepted_by(self.live.as_ref()) {
             self.queue.push_front(next);
             self.rotate_ahead().await;
-            let Some(again) = self.queue.pop_front() else { return };
+            let Some(again) = self.queue.pop_front() else {
+                return PumpStep::Stop;
+            };
             next = again;
+            let Some(again_resolved) = self.resolve_or_fail_stale(&next) else {
+                return PumpStep::Continue;
+            };
+            resolved = again_resolved;
         }
-        if !self.takes(&next.fingerprint) {
+        if !self.takes_resolved(&resolved) {
             // The permission mode alone, where the process can be switched to
             // it in place: no restart, so no wait behind background work
             // either. The message goes in once the switch is confirmed.
-            if self.switch_for(&next.fingerprint).await {
+            if self.switch_for(&resolved.fingerprint).await {
                 self.queue.push_front(next);
                 self.set_awaiting(false);
                 self.publish();
-                return;
+                return PumpStep::Stop;
             }
             // A journalled message for the account the session is bound to now
             // gets a recipe for it; see [`Driver::recipe_for_binding`].
             if next.recipe.is_none() {
                 if let Some(recipe) = self.recipe_for_binding(&next).await {
-                    next.fingerprint = recipe.fingerprint.clone();
+                    // Keep what the message itself asked for, not the old
+                    // process's mode copied into the rebuilt recipe.
+                    let permission = next.fingerprint.permission.take();
+                    next.fingerprint = Fingerprint {
+                        permission,
+                        ..recipe.fingerprint.clone()
+                    };
                     next.recipe = Some(recipe);
+                    let Some(again_resolved) = self.resolve_or_fail_stale(&next) else {
+                        return PumpStep::Continue;
+                    };
+                    resolved = again_resolved;
                 }
             }
-            let Some(wanted) = next.recipe.clone() else {
-                // Reachable only where the process has been *replaced* under a
-                // message the journal kept: adoption keeps one because it fitted
-                // what the record said, or because the record said nothing, and
-                // a recovery respawn can then bring back a process neither
-                // description covers. Or where the adopted process' own word
-                // puts its permission mode in doubt ([`Driver::takes`]): the
-                // message fits the record, but not, perhaps, what the process
-                // has become since. Such a message can be neither delivered
-                // nor spawned for, and would park the queue for ever, so it is
-                // failed out loud instead.
-                //
-                // Out loud, and *specific*: the environment this message would
-                // need carries an account token and was never journalled, so
-                // there is nothing to rebuild a process from and nothing the
-                // driver can do about it. What it can do is say which setting
-                // is in the way, so the answer — send it again — is obvious
-                // rather than a mystery about a server restart.
-                let differs = self.differences_from_live(&next.fingerprint);
-                tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
-                self.receipt(&next, ReceiptStatus::Failed);
-                self.fail_message(&format!(
-                    "this message needs {differs}, which means a new process, and the settings to start one \
-                     did not survive the server restart — send it again"
-                ));
-                self.publish();
-                Box::pin(self.pump()).await;
-                return;
+            let Some(wanted) = resolved.recipe else {
+                self.fail_unrebuildable_message(&next, &resolved.fingerprint);
+                return PumpStep::Continue;
             };
             // A changed auto-compact window alone is not worth that trade, nor
             // the wait below: the message goes to the process that is running,
             // which keeps the old window until its background work is done.
-            if self.window_waits_for_background(&next.fingerprint).await {
+            if self.window_waits_for_background(&resolved.fingerprint).await {
                 tracing::info!(
                     session = %self.id,
                     tasks = self.background.len(),
@@ -167,7 +185,7 @@ impl Driver {
                 self.set_awaiting(false);
                 self.publish();
                 self.start_turn(next).await;
-                return;
+                return PumpStep::Stop;
             }
             // A settings change is a *restart*, and a restart kills whatever the
             // process was minding in the background — the exact thing residents
@@ -185,7 +203,7 @@ impl Driver {
                 self.set_awaiting(true);
                 self.set_phase(Phase::Idle);
                 self.publish();
-                return;
+                return PumpStep::Stop;
             }
             // A rotation's continuation that waited for background work, and
             // is going now with some of it still running, says what it cut.
@@ -193,16 +211,104 @@ impl Driver {
             // The replacement says nothing until it reads something — the same
             // CLI behaviour the gate above documents — so the head of the queue
             // goes straight in rather than waiting on its `init`.
-            if self.respawn_for(next, &wanted).await {
-                Box::pin(self.pump()).await;
-            }
-            return;
+            return if self.respawn_for(next, &wanted).await {
+                PumpStep::Continue
+            } else {
+                PumpStep::Stop
+            };
         }
-        let Some(next) = self.maybe_respawn_for_mcp(next).await else { return };
+        let Some(next) = self.maybe_respawn_for_mcp(next).await else {
+            return PumpStep::Stop;
+        };
         self.take_settings(&next);
         self.set_awaiting(false);
         self.publish();
         self.start_turn(next).await;
+        PumpStep::Stop
+    }
+
+    /// Resolve `pending`'s effective fingerprint and spawn recipe against the
+    /// session's currently stored permission pick without mutating `pending`.
+    pub(in super::super) fn resolve_turn_permission(&self, pending: &Pending) -> Result<ResolvedTurn, String> {
+        let live_mode = self.running_permission();
+        let policy = if pending.fingerprint.chat {
+            droppen_provider::LivePermissionPolicy::Ignore
+        } else {
+            droppen_provider::LivePermissionPolicy::TightenDangerous
+        };
+        let explicit = (!pending.inherited_permission)
+            .then_some(pending.fingerprint.permission.as_deref())
+            .flatten();
+        if let droppen_provider::LivePermission::Stored(mode) =
+            self.runs.host.live_permission(Source::Claude, &self.id, explicit, live_mode.as_deref(), policy)
+        {
+            if !crate::models::is_known_live_claude_permission(&mode) {
+                self.runs.host.reject_or_clear_stale_live_permission(Source::Claude, &self.id, "Claude Code", &mode, live_mode.as_deref())?;
+                let mut fingerprint = pending.fingerprint.clone();
+                if pending.inherited_permission {
+                    fingerprint.permission = None;
+                }
+                return Ok(ResolvedTurn {
+                    fingerprint,
+                    recipe: pending.recipe.clone(),
+                    tighten_unknown: false,
+                });
+            }
+            let mut fingerprint = pending.fingerprint.clone();
+            fingerprint.permission = Some(mode.clone());
+            let recipe = pending.recipe.as_ref().map(|recipe| super::spawn::with_permission_mode(recipe, &mode));
+            return Ok(ResolvedTurn {
+                fingerprint,
+                recipe,
+                tighten_unknown: live_mode.is_none(),
+            });
+        }
+        let mut fingerprint = pending.fingerprint.clone();
+        if pending.inherited_permission {
+            fingerprint.permission = None;
+        }
+        Ok(ResolvedTurn {
+            fingerprint,
+            recipe: pending.recipe.clone(),
+            tighten_unknown: false,
+        })
+    }
+
+    /// Whether the live process can run `resolved` without switching or respawning.
+    pub(in super::super) fn takes_resolved(&self, resolved: &ResolvedTurn) -> bool {
+        !resolved.tighten_unknown && self.takes(&resolved.fingerprint)
+    }
+
+    /// Resolve `next` against stored picks; on stale-pick refusal, fail `next`
+    /// and return `None` so [`Self::pump`] continues to the next queued item.
+    fn resolve_or_fail_stale(&mut self, next: &Pending) -> Option<ResolvedTurn> {
+        match self.resolve_turn_permission(next) {
+            Ok(resolved) => Some(resolved),
+            Err(reason) => {
+                self.fail_stale_permission(next, &reason);
+                None
+            }
+        }
+    }
+
+    /// Fail a dequeued message whose stored permission pick was rejected on a dangerous live process.
+    pub(in super::super) fn fail_stale_permission(&mut self, next: &Pending, reason: &str) {
+        self.receipt(next, ReceiptStatus::Failed);
+        self.fail_message(reason);
+        self.set_awaiting(false);
+        self.publish();
+    }
+
+    /// Fail a journalled message that needs a process replacement but carries no spawn recipe.
+    fn fail_unrebuildable_message(&mut self, next: &Pending, effective_fp: &Fingerprint) {
+        let differs = self.differences_from_live(effective_fp);
+        tracing::error!(session = %self.id, %differs, "a re-delivered message no longer fits the process running this session");
+        self.receipt(next, ReceiptStatus::Failed);
+        self.fail_message(&format!(
+            "this message needs {differs}, which means a new process, and the settings to start one \
+             did not survive the server restart — send it again"
+        ));
+        self.publish();
     }
 
     /// Take what the message going in says about the process it is going into.

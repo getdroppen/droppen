@@ -1026,6 +1026,7 @@ async fn a_resident_with_no_recorded_settings_delivers_the_backlog_it_inherited(
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
     let harness = Harness::start_inherited(None, vec![waiting]).await;
 
@@ -1223,6 +1224,7 @@ async fn a_resident_answers_to_both_its_model_names_and_records_the_second() {
                 steered: false,
                 rotation_attempt: 0,
                 continuation: None,
+                inherited_permission: false,
             }],
             recipe: None,
             hold: None,
@@ -1304,6 +1306,7 @@ async fn a_message_out_of_the_journal_is_failed_rather_than_run_by_the_wrong_pro
         steered: false,
         rotation_attempt: 0,
         continuation: None,
+        inherited_permission: false,
     };
     let harness = Harness::build(
         &preamble(),

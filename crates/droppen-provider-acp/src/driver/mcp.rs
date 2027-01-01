@@ -54,7 +54,7 @@ impl Driver {
                 break;
             }
             if let Err(error) = self.respawn().await {
-                self.died(&error.to_string()).await;
+                self.died(&error.to_string(), None).await;
                 return false;
             }
             *idle_since = Instant::now();

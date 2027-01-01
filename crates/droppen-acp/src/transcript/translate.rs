@@ -167,11 +167,19 @@ impl Record<'_> {
     /// The line it is written as: its fields, then `type`, then `timestamp`,
     /// stamped now.
     pub fn stamped(&self) -> Value {
+        self.stamped_at(Some(&iso8601(std::time::SystemTime::now())))
+    }
+
+    /// The line it is written as: its fields, then `type`, and `timestamp`
+    /// set to `at` when present and non-empty (omitted otherwise).
+    pub fn stamped_at(&self, at: Option<&str>) -> Value {
         let Value::Object(mut line) = serde_json::to_value(self).expect("ACP transcript records encode") else {
             panic!("ACP transcript records are objects");
         };
         line.insert("type".into(), self.kind().into());
-        line.insert("timestamp".into(), iso8601(std::time::SystemTime::now()).into());
+        if let Some(ts) = at.filter(|ts| !ts.is_empty()) {
+            line.insert("timestamp".into(), ts.into());
+        }
         Value::Object(line)
     }
 }
