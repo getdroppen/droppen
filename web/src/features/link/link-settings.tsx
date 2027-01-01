@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
   SettingsColumn,
   SettingsNote,
@@ -176,7 +177,7 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
             ) : status.state === "removed" ? (
               <Removed onRejoin={signIn} canManage={status.canManage} />
             ) : status.state === "broken" ? (
-              <p data-signal="failed" className="font-mono text-2xs break-words text-danger">{status.link?.error ?? t("this device's Droppen state does not load")}</p>
+              <p data-signal="failed" className={cn("font-mono text-2xs break-words text-danger", SETTINGS_PROSE_MAX_WIDTH)}>{status.link?.error ?? t("this device's Droppen state does not load")}</p>
             ) : (
               <SignedOut
                 status={status}
@@ -224,11 +225,11 @@ export function DroppenSection({ embedded = false }: { embedded?: boolean } = {}
         status.localAuth && (
         <SettingsSection title={t("disconnect this device")}>
           <SettingsColumn className="flex flex-col gap-2 p-3 md:p-4">
-            <p className="text-xs text-muted">
+            <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
               {t("Stops its Droppen link and deletes its Droppen keys here. It keeps working locally exactly as before. Remove it on droppen.app too, if it is still listed there.")}
             </p>
             {!status.canManage ? (
-              <p className="text-xs text-muted">{t("Only {{owner}}, who signed this device in, can disconnect it.", { owner: status.owner ?? "—" })}</p>
+              <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>{t("Only {{owner}}, who signed this device in, can disconnect it.", { owner: status.owner ?? "—" })}</p>
             ) : !confirmUnlink ? (
               <div>
                 <Button data-testid="droppen-unlink" onClick={() => setConfirmUnlink(true)}>
@@ -273,7 +274,7 @@ function UnencryptedNote() {
   const { t } = useTranslation();
   if (!unencryptedOverNetwork()) return null;
   return (
-    <p data-testid="droppen-remote-unencrypted" data-signal="warn" className="w-full max-w-3xl font-mono text-xs text-warn-fg">
+    <p data-testid="droppen-remote-unencrypted" data-signal="warn" className={cn("w-full font-mono text-xs text-warn-fg", SETTINGS_PROSE_MAX_WIDTH)}>
       {t("This page is open over the network without encryption (http://): others on the network can read what it shows, your other devices' sessions included.")}
     </p>
   );
@@ -306,7 +307,7 @@ export function RemoteAccess({
   if (!status.canManage) {
     return (
       <SettingsColumn className="flex flex-col gap-2">
-        <p data-testid="droppen-remote-self" data-remote={status.seesOtherDevices ? "on" : "off"} className="text-xs text-muted">
+        <p data-testid="droppen-remote-self" data-remote={status.seesOtherDevices ? "on" : "off"} className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {status.seesOtherDevices
             ? t("This local account sees your other devices here.")
             : status.owner
@@ -320,7 +321,7 @@ export function RemoteAccess({
   if (status.canClaim) {
     return (
       <SettingsColumn data-testid="droppen-remote-claim" className="flex flex-col gap-2">
-        <p className="text-xs text-muted">
+        <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {t("Nobody sees your other devices here yet: this device joined Droppen without signing in here (or the local account that did is gone). If you added it, say so: then you see them here, and decide who else does.")}
         </p>
         <div>
@@ -336,7 +337,7 @@ export function RemoteAccess({
   const accounts = status.accounts ?? [];
   return (
     <SettingsColumn data-testid="droppen-remote-access" className="flex flex-col gap-2">
-      <p className="text-xs text-muted">
+      <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("Your other devices' sessions show in this device's app only to these local accounts. Anyone using one of them sees what those devices copy here.")}
       </p>
       <UnencryptedNote />
@@ -367,7 +368,7 @@ export function RemoteAccess({
 function NoLocalAccount() {
   const { t } = useTranslation();
   return (
-    <p className="text-xs text-fg" data-testid="droppen-no-local-account">
+    <p className={cn("text-xs text-fg", SETTINGS_PROSE_MAX_WIDTH)} data-testid="droppen-no-local-account">
       {t("Create a local account for this device first, in Settings → Access. Once it is signed in to Droppen, your other devices are reachable through it, so it must not be open to anyone.")}
     </p>
   );
@@ -387,11 +388,11 @@ function SignedOut(props: {
   const { status } = props;
   return (
     <>
-      <p className="text-xs text-fg">
+      <p className={cn("text-xs text-fg", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("Sign in to use this device from your phone on droppen.app, and to see your other devices here too. Everything works without signing in as well.")}
       </p>
       {!status.canManage && status.owner && (
-        <p className="text-xs text-muted">{t("Only {{owner}} can sign this device in.", { owner: status.owner })}</p>
+        <p className={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>{t("Only {{owner}} can sign this device in.", { owner: status.owner })}</p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" data-testid="droppen-sign-in" disabled={!status.canManage || !props.hubValid} onClick={props.onSignIn}>
@@ -444,7 +445,7 @@ function InProgress({
   if (flow.kind === "error" || flow.kind === "expired") {
     return (
       <>
-        <p data-signal="failed" className="font-mono text-2xs break-words text-danger" data-testid="droppen-error">
+        <p data-signal="failed" className={cn("font-mono text-2xs break-words text-danger", SETTINGS_PROSE_MAX_WIDTH)} data-testid="droppen-error">
           {flow.kind === "expired"
             ? t("The sign-in ran out of time. Sign in again — if droppen.app asked this browser to wait for approval, once it is approved.")
             : linkErrorText(t, flow.message, flow.code)}
@@ -558,7 +559,7 @@ function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus;
     <>
       {showPhoneHint && phoneHintParts && hubTarget && (
         <div data-testid="droppen-next-step" className="px-3 py-3 md:px-4">
-          <p className="text-xs leading-[18px] text-muted">
+          <p className={cn("text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
             {phoneHintParts.before}
             <a
               href={hubTarget.href}
@@ -598,17 +599,17 @@ function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus;
       {(hubSkewNotice || relaySkewNotice || (link?.alarms.length ?? 0) > 0) && (
         <div className="flex flex-col gap-2 p-3 md:p-4">
           {hubSkewNotice && (
-            <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+            <SettingsNote as="div" tone="warn" mono={false} className={cn("break-words", SETTINGS_PROSE_MAX_WIDTH)}>
               <p data-testid="droppen-hub-clock-skew">{hubSkewNotice}</p>
             </SettingsNote>
           )}
           {relaySkewNotice && (
-            <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+            <SettingsNote as="div" tone="warn" mono={false} className={cn("break-words", SETTINGS_PROSE_MAX_WIDTH)}>
               <p data-testid="droppen-relay-clock-skew">{relaySkewNotice}</p>
             </SettingsNote>
           )}
           {link?.alarms.map((alarm) => (
-            <SettingsNote as="p" key={alarm} tone="danger" className="break-words">
+            <SettingsNote as="p" key={alarm} tone="danger" className={cn("break-words", SETTINGS_PROSE_MAX_WIDTH)}>
               {alarm}
             </SettingsNote>
           ))}
@@ -716,7 +717,7 @@ export function RotationNote({
         <span data-testid="droppen-rotation-code" className="font-mono text-2xl tracking-[0.2em] text-fg select-all">
           {rotation.code}
         </span>
-        <span className="text-2xs text-muted">
+        <span className={cn("text-2xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {rotation.codeExpiresMs != null
             ? t("Type this code on the device that asked, to confirm it is renewing this one. Valid until {{time}}.", { time: when(rotation.codeExpiresMs) })
             : t("Type this code on the device that asked, to confirm it is renewing this one.")}
@@ -734,7 +735,7 @@ export function RotationNote({
   }
   if (rotation.state === "refused") {
     return (
-      <p data-testid="droppen-rotation" data-state="refused" className="font-mono text-2xs text-muted">
+      <p data-testid="droppen-rotation" data-state="refused" className={cn("font-mono text-2xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("the hub refused this device's sign-in · syncing the account before trying again")}
       </p>
     );
@@ -743,10 +744,10 @@ export function RotationNote({
   return (
     <div data-testid="droppen-rotation" data-state="foreign" data-signal="failed" className="flex flex-col gap-2 rounded-md border border-border bg-bg p-3 shadow-[inset_2px_0_0_var(--color-danger)]">
       <span className="font-mono text-xs text-danger">{t("this device's identity key was replaced elsewhere")}</span>
-      <span className="text-2xs leading-4 text-muted">
+      <span className={cn("text-2xs leading-4 text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("This device's identity key was replaced elsewhere (for example, it was restored from a backup made before a renewal, or another copy of its old key renewed it). To keep using it here, add it again under a new identity.")}
       </span>
-      <span className="text-2xs leading-4 text-muted">
+      <span className={cn("text-2xs leading-4 text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
         {t("Its key here is put aside for good, a new one is made, and you sign it in with a new registration code. Remove its old entry on droppen.app too.")}
       </span>
       {canManage &&
@@ -773,7 +774,7 @@ function Removed({ onRejoin, canManage }: { onRejoin: () => void; canManage: boo
   const { t } = useTranslation();
   return (
     <>
-      <p className="text-xs text-fg" data-testid="droppen-removed">
+      <p className={cn("text-xs text-fg", SETTINGS_PROSE_MAX_WIDTH)} data-testid="droppen-removed">
         {t("This device was removed from the account on droppen.app. It keeps working locally.")}
       </p>
       <div>

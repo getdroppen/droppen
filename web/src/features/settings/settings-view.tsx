@@ -13,6 +13,7 @@ import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import { BreakablePath } from "@/components/breakable-path";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { AccessSection } from "@/features/settings/access-section";
 import { SettingsUpdatesRow } from "@/features/updates/updates-row";
@@ -20,6 +21,7 @@ import { showsForm } from "@/features/schedule/editor/schedule-address";
 import { ScheduleSection } from "@/features/settings/schedule-section";
 import { SECTION_LABEL, sectionsFor, settingsSection, type SectionId } from "@/features/settings/sections";
 import {
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
   SettingRow,
   SettingsColumn,
@@ -462,19 +464,19 @@ export function NotificationsSection() {
         labelExtra={
           <>
             {state === "denied" && (
-              <SettingsNote tone="warn" mono={false} className="mt-0.5 block">
+              <SettingsNote tone="warn" mono={false} className={cn("mt-0.5 block", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t("Blocked for this site — re-allow notifications in the browser's site settings.")}
               </SettingsNote>
             )}
             {unsupportedKind === "ios-tab" && (
-              <SettingsNote tone="muted" mono={false} className="mt-0.5 block">
+              <SettingsNote tone="muted" mono={false} className={cn("mt-0.5 block", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t(
                   "On an iPhone or iPad, notifications need Droppen on your home screen. Tap Share, then “Add to Home Screen”. Open Droppen from there (you may have to sign in again), then turn on push notifications in Settings.",
                 )}
               </SettingsNote>
             )}
             {unsupportedKind === "generic" && (
-              <SettingsNote tone="muted" mono={false} className="mt-0.5 block">
+              <SettingsNote tone="muted" mono={false} className={cn("mt-0.5 block", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t(
                   "Not available here. Notifications need a browser that supports web push, on an https page or on localhost.",
                 )}
@@ -634,7 +636,7 @@ function PhoneNotificationsDisclosure() {
           )}
         </div>
         {armed && !config?.enabled && (
-          <SettingsNote tone="warn">{t("Turned off — sessions are not offered the notification skill.")}</SettingsNote>
+          <SettingsNote tone="warn" className={SETTINGS_PROSE_MAX_WIDTH}>{t("Turned off — sessions are not offered the notification skill.")}</SettingsNote>
         )}
         {sent && <SettingsNote tone="ok">{t("test notification sent")}</SettingsNote>}
         {save.isError && <SettingsNote tone="danger">{save.error.message}</SettingsNote>}
@@ -667,7 +669,7 @@ function InstallSection() {
         hint={t("Opens full-screen with its own icon, and can badge it when a session needs you.")}
         labelExtra={
           state === "ios-hint" ? (
-            <SettingsNote tone="muted" mono={false} className="mt-0.5 block text-xs">
+            <SettingsNote tone="muted" mono={false} className={cn("mt-0.5 block text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
               {t("On iOS: tap the Share button in Safari, then “Add to Home Screen”.")}
             </SettingsNote>
           ) : undefined
@@ -696,15 +698,15 @@ function GeneralSettings() {
   const claudeCount = sessions?.filter((s) => s.source === "claude").length ?? 0;
   const codexCount = sessions?.filter((s) => s.source === "codex").length ?? 0;
 
-  const rows: [string, string][] = data
+  const rows: [string, ReactNode][] = data
     ? [
         [t("hostname"), data.hostname],
         [t("platform"), data.platform],
         [t("runtime"), data.nodeVersion],
         [t("version"), data.serverVersion ?? "—"],
-        [t("home directory"), data.homeDir],
-        [t("claude directory"), data.claudeDir],
-        [t("codex directory"), data.codexDir],
+        [t("home directory"), <BreakablePath key="home" path={data.homeDir} />],
+        [t("claude directory"), <BreakablePath key="claude" path={data.claudeDir} />],
+        [t("codex directory"), <BreakablePath key="codex" path={data.codexDir} />],
         [t("claude sessions"), String(claudeCount)],
         [t("codex sessions"), String(codexCount)],
         [t("server started"), formatTime(data.serverStartedAt)],

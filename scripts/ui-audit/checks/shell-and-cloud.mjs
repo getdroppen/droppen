@@ -927,10 +927,10 @@ async function auditUpdates(theme, view, context) {
       fail(`updates.no-overflow.${preset}`, { docOverflow: layout.docOverflow, pageOverflow: layout.pageOverflow }, "0 horizontal overflow");
     }
     if (!layout.col) {
-      fail(`updates.column.${preset}`, null, "SettingsPage 48rem centered column present");
+      fail(`updates.column.${preset}`, null, "SettingsPage 60rem centered column present");
     } else if (view.name === "desktop") {
-      if (Math.abs(layout.col.width - 768) > 1 || layout.col.centerDelta > 1.5) {
-        fail(`updates.column-width.${preset}`, layout.col, "centered 48rem (768px) column matching Settings");
+      if (Math.abs(layout.col.width - 960) > 1 || layout.col.centerDelta > 1.5) {
+        fail(`updates.column-width.${preset}`, layout.col, "centered 60rem (960px) column matching Settings");
       }
     } else if (layout.col.insetLeft < 11 || layout.col.insetRight < 11 || layout.col.centerDelta > 1.5) {
       fail(`updates.column-mobile.${preset}`, layout.col, "centered mobile column with 12px horizontal padding matching Settings");

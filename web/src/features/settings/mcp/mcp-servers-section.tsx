@@ -14,8 +14,9 @@ import { List, ListState } from "@/components/ui/list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
-import { SETTINGS_GROUP_BOX_CLASS, SettingsHeader, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_GROUP_BOX_CLASS, SETTINGS_PROSE_MAX_WIDTH, SettingsHeader, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { SectionSignals } from "@/features/settings/section-signals";
+import { cn } from "@/lib/cn";
 import { useApi } from "@/lib/machines/context";
 import { McpImportModal } from "./mcp-import-modal";
 import {
@@ -133,14 +134,14 @@ export function McpServersView({
           {state.kind === "loading" && <ListState kind="loading"><span data-mcp-loading="">{t("loading…")}</span></ListState>}
           {state.kind === "unsupported" && (
             <div data-mcp-unsupported="" className="p-3 md:p-4">
-              <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="faint" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t("This device’s Droppen version does not support extra MCP servers yet. Update Droppen on the device to configure MCP servers.")}
               </SettingsNote>
             </div>
           )}
           {state.kind === "forbidden" && (
             <div data-mcp-forbidden="" className="p-3 md:p-4">
-              <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="warn" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {state.message || t("MCP server management requires a primary account login on a full device.")}
               </SettingsNote>
             </div>
@@ -156,7 +157,7 @@ export function McpServersView({
               label={t("MCP servers")}
               state={servers.length ? null : (
                 <ListState kind="empty">
-                  <span data-mcp-empty="">
+                  <span data-mcp-empty="" className={cn("block", SETTINGS_PROSE_MAX_WIDTH)}>
                     {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available across your agent sessions.")}
                   </span>
                 </ListState>

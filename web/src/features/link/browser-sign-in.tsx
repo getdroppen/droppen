@@ -2,7 +2,9 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
 import { CheckIcon, CopyIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { SETTINGS_PROSE_MAX_WIDTH } from "@/features/settings/layout";
 import { isDesktopApp } from "@/lib/auth";
+import { cn } from "@/lib/cn";
 import { useCopy } from "@/lib/clipboard";
 import { formatCountdown } from "@/lib/format";
 import type { Attempt, LinkOpener } from "./opener";
@@ -91,7 +93,7 @@ export function BrowserSignInWaiting({
   return (
     <div className="flex flex-col gap-3" data-testid="droppen-browser-waiting">
       <p className="text-xs font-medium text-fg">{t("Continue in your browser")}</p>
-      <ol className="flex list-decimal flex-col gap-1 pl-5 text-xs leading-5 text-fg">
+      <ol className={cn("flex list-decimal flex-col gap-1 pl-5 text-xs leading-5 text-fg", SETTINGS_PROSE_MAX_WIDTH)}>
         <li>{t("Sign in to droppen.app, or create an account.")}</li>
         <li>{t("Check that the fingerprint there matches this one, then add this device.")}</li>
         <li>{t("Come back here: this device joins your account by itself.")}</li>
@@ -122,9 +124,9 @@ export function BrowserSignInWaiting({
           {t("cancel")}
         </button>
       </div>
-      <p className="text-2xs leading-4 text-faint">{t("The wrong browser opened? Copy the link into the one you use droppen.app in, on this device.")}</p>
+      <p className={cn("text-2xs leading-4 text-faint", SETTINGS_PROSE_MAX_WIDTH)}>{t("The wrong browser opened? Copy the link into the one you use droppen.app in, on this device.")}</p>
       {/* The link is the attempt's credential until it expires: whoever opens it can add this device to their own account. */}
-      <p data-signal="failed" className="text-2xs leading-4 text-danger" data-testid="droppen-link-private">
+      <p data-signal="failed" className={cn("text-2xs leading-4 text-danger", SETTINGS_PROSE_MAX_WIDTH)} data-testid="droppen-link-private">
         {t("Whoever opens this link can add this device to their own Droppen account: never send it to anyone, and open it only on this device.")}
       </p>
     </div>

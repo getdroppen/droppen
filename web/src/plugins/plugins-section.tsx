@@ -23,7 +23,7 @@ import { SettingsPage } from "@/features/settings/settings-page";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
-import { SettingsHint, SettingsNote, SettingsSection } from "@/features/settings/layout";
+import { SETTINGS_PROSE_MAX_WIDTH, SettingsHint, SettingsNote, SettingsSection } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
 import { isCloud } from "@/lib/hub/config";
 import { useApi } from "@/lib/machines/context";
@@ -201,7 +201,7 @@ export function PluginsSection() {
       <SettingsSection title={t("plugins")}>
         <div className="flex flex-col gap-3 p-3 md:p-4">
           {registry.reloadNeeded && <ReloadNotice />}
-          <p className="text-2xs text-faint">
+          <p className={cn("text-2xs text-faint", SETTINGS_PROSE_MAX_WIDTH)}>
             {t("Plugins installed on this instance. Turning one off hides it here and keeps its data.")}
           </p>
           <div className="flex flex-wrap items-center gap-2">

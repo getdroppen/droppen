@@ -7,10 +7,11 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { SETTINGS_COLUMN_MAX_WIDTH } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
 
 /** The settings page's column. */
-const COLUMN = "mx-auto w-full max-w-3xl";
+const COLUMN = `mx-auto w-full ${SETTINGS_COLUMN_MAX_WIDTH}`;
 
 export function EditorPage({
   title,
