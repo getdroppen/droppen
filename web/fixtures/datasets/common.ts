@@ -11,7 +11,7 @@ export const SYNTHETIC_HOST = {
   homeDir: "/Users/alex",
   tempDirs: ["/tmp", "/private/tmp"],
   claudeDir: "/Users/alex/.claude",
-  claudeManagedDir: "/Users/alex/.config/droppen/claude",
+  claudeManagedDir: "/Users/alex/.local/share/remote-hand/instances/droppen-app/claude/projects",
   codexDir: "/Users/alex/.codex",
   instance: "preview",
   serverId: "srv-preview-studio-mac",

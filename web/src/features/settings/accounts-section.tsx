@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, WarningIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BreakablePath } from "@/components/breakable-path";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { List, ListState } from "@/components/ui/list";
@@ -34,7 +35,13 @@ import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dial
 import { AccountRow } from "@/features/settings/account-row";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { AddAccountModal, type AddAccountStep } from "@/features/settings/add-account-modal";
-import { SETTINGS_GROUP_BOX_CLASS, SETTING_LABEL_CLASS, SettingsHeading, SettingsNote } from "@/features/settings/layout";
+import {
+  SETTINGS_GROUP_BOX_CLASS,
+  SETTINGS_PROSE_MAX_WIDTH,
+  SETTING_LABEL_CLASS,
+  SettingsHeading,
+  SettingsNote,
+} from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
@@ -167,7 +174,7 @@ function DefaultProviderRow({
           className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
         >
           <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
-          <p className="min-w-0 flex-1">
+          <p className={cn("min-w-0 flex-1", SETTINGS_PROSE_MAX_WIDTH)}>
             <LocalLoginHint provider={provider} onAddEnv={onAddEnv} />
           </p>
         </div>
@@ -334,18 +341,23 @@ export function AccountsSection({
               />
             ))}
           </div>
-          <p className="mt-2 text-xs leading-5 text-faint">
-            {t(
-              "OAuth and env accounts use Droppen's managed Claude config dir; local login accounts use your own CLI directory on this device.",
-            )}
+          <div data-managed-dir-note="" className="mt-2 flex flex-col gap-1">
+            <p className={cn("text-xs leading-5 text-faint", SETTINGS_PROSE_MAX_WIDTH)}>
+              {t(
+                "OAuth and env accounts use Droppen's managed Claude config dir; local login accounts use your own CLI directory on this device.",
+              )}
+            </p>
             {settings?.claudeManagedDir && (
-              <>
-                {" · "}
-                <span>{t("managed config dir")}</span>{" "}
-                <span className="font-mono text-2xs break-all text-muted">{settings.claudeManagedDir}</span>
-              </>
+              <p data-managed-dir-line="" className="text-xs leading-5 text-faint">
+                <span data-managed-dir-label="">{t("managed config dir")}</span>{" "}
+                <BreakablePath
+                  data-managed-dir-path=""
+                  path={settings.claudeManagedDir}
+                  className="font-mono text-2xs text-muted"
+                />
+              </p>
             )}
-          </p>
+          </div>
           {setDefault.isError && (
             <SettingsNote as="p" mono={false} tone="danger" className="mt-2 text-xs">
               {setDefault.error.message}

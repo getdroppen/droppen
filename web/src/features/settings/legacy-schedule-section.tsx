@@ -54,6 +54,7 @@ import { formatUntil, shortenHome } from "@/lib/format";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
   SETTINGS_GROUP_BOX_CLASS,
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
   SettingsColumn,
   SettingsHint,
@@ -634,7 +635,7 @@ export function TaskForm({ initial, framed = true, onDone }: { initial?: TaskDra
         checked={skipIfBusy}
         onCheckedChange={setSkipIfBusy}
         className="text-xs"
-        labelClassName="text-xs text-muted"
+        labelClassName={cn("text-xs text-muted", SETTINGS_PROSE_MAX_WIDTH)}
         label={t(
           "Skip a run while the session the previous one started is still working, instead of stacking a second session on top of it.",
         )}

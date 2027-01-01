@@ -220,11 +220,11 @@ test("Settings' line names the version in hand and what it is doing", () => {
   assert.equal(updatesLine(null), null);
 });
 
-test("UpdatesPage uses the shared 48rem framed-group skeleton for desktop and web states with zero Sheet, RegMark, label-caps, or arbitrary text sizes", async () => {
+test("UpdatesPage uses the shared 60rem framed-group skeleton for desktop and web states with zero Sheet, RegMark, label-caps, or arbitrary text sizes", async () => {
   const readyHtml = await html({ ...base, state: "ready", release: release(), notes });
   assert.equal(readyHtml.match(/data-settings-page=""/g)?.length, 1);
   assert.equal(readyHtml.match(/data-settings-column=""/g)?.length, 1);
-  assert.match(readyHtml, /mx-auto[^"]*max-w-3xl/);
+  assert.match(readyHtml, /mx-auto[^"]*max-w-\[60rem\]/);
   assert.match(readyHtml, /@container\/settings/);
   assert.equal(readyHtml.match(/data-settings-group-box=""/g)?.length, 3);
   assert.match(readyHtml, /data-testid="updates-state"[\s\S]*?data-setting-row=""[\s\S]*?data-setting-control="" class="[^"]*justify-end/);

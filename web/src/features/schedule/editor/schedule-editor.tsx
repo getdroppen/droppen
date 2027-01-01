@@ -30,7 +30,8 @@ import { useAccountChoice } from "@/features/sessions/use-account-choice";
 import { useAgentChoices } from "@/features/sessions/use-agent-choices";
 import { useDirectoryChoice } from "@/features/sessions/use-directory-choice";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
-import { SettingsHeading } from "@/features/settings/layout";
+import { SETTINGS_PROSE_MAX_WIDTH, SettingsHeading } from "@/features/settings/layout";
+import { cn } from "@/lib/cn";
 import type { StartSessionSchedule } from "../approval-model";
 import type { ScheduleSupport } from "../schedule-support";
 import { endProblem, timeProblem, updateBody, type AgentPick, type EditorForm, type Filled } from "./editor-model";
@@ -210,7 +211,7 @@ export function ScheduleEditor({
       >
         <SettingsHeading className="max-md:hidden">{t("what to do")}</SettingsHeading>
         {legacy && (
-          <p data-schedule-legacy="" className="mb-2 px-0.5 text-xs leading-[18px] text-muted">
+          <p data-schedule-legacy="" className={cn("mb-2 px-0.5 text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
             {t("Tasks made in an older version cannot name an account.")}{" "}
             <button type="button" onClick={onReplace} className="relative text-fg underline underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3">
               {t("copy it to a new task")}

@@ -133,6 +133,13 @@ declare global {
     __previewSharedHub?: (call: PreviewHubCall) => Promise<PreviewHubAnswer>;
     /** Set before the page loads: its mock hub takes no join codes. */
     __previewJoinCodesOff?: boolean;
+    /** Optional path overrides applied to `settings` and `serverInfo` before mounting (e2e specs). */
+    __previewSettingsPaths?: Partial<{
+      homeDir: string;
+      claudeDir: string;
+      claudeManagedDir: string;
+      codexDir: string;
+    }>;
   }
 }
 // For specs: this page's hub's join codes, to run out or answer otherwise (`fixtures/join-codes.ts`).
@@ -344,7 +351,12 @@ async function mountScenario(
       updatePreset: scenario.desktopUpdatePreset ?? "ready",
     });
   }
-  const server = createMockServer(scenario.createState(), {
+  const state = scenario.createState();
+  if (typeof window !== "undefined" && window.__previewSettingsPaths) {
+    Object.assign(state.settings, window.__previewSettingsPaths);
+    Object.assign(state.serverInfo, window.__previewSettingsPaths);
+  }
+  const server = createMockServer(state, {
     ...(opts.reconnectHoldMs !== null && opts.reconnectHoldMs !== undefined
       ? { reconnectHoldMs: opts.reconnectHoldMs }
       : {}),

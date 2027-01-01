@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { SETTING_LABEL_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SETTINGS_PROSE_MAX_WIDTH, SETTING_LABEL_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { SettingsPage } from "@/features/settings/settings-page";
 import { cn } from "@/lib/cn";
 import { voiceErrorText } from "./voice-errors";
@@ -152,7 +152,7 @@ export function VoiceProvidersView({
 
           {state.kind === "unsupported" && (
             <div data-voice-unsupported="">
-              <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="faint" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {t("This device’s Droppen version does not support voice input yet. Update Droppen on the device to set it up.")}
               </SettingsNote>
             </div>
@@ -160,7 +160,7 @@ export function VoiceProvidersView({
 
           {state.kind === "forbidden" && (
             <div data-voice-forbidden="">
-              <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
+              <SettingsNote as="p" tone="warn" mono={false} className={cn("text-xs", SETTINGS_PROSE_MAX_WIDTH)}>
                 {state.message || t("Voice input settings need a primary account login on a full device.")}
               </SettingsNote>
             </div>
@@ -203,7 +203,7 @@ export function VoiceProvidersView({
               </>
             ) : (
               <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border bg-card p-3 md:p-4">
-                <p className="text-xs leading-[18px] text-muted">
+                <p className={cn("text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
                   {t("No voice providers yet. Add OpenAI, OpenRouter, Gemini, Fish Audio or an OpenAI-compatible address to use voice input.")}
                 </p>
                 {addButton()}

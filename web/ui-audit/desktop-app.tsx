@@ -32,7 +32,7 @@ export async function mountDesktopApp(query: URLSearchParams): Promise<void> {
   });
   await applyLanguage(lang);
   createRoot(document.getElementById("root")!).render(
-    <div data-fixture-root="" data-system={platform} data-tray={tray} className="@container/settings mx-auto max-w-3xl p-4">
+    <div data-fixture-root="" data-system={platform} data-tray={tray} className="@container/settings mx-auto max-w-[60rem] p-4">
       <header className="mb-3 flex h-8 items-center border-b border-border px-4 text-[13px] font-semibold">Settings · Desktop app</header>
       <DesktopAppSection />
     </div>,

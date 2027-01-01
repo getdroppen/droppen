@@ -106,7 +106,8 @@ test("a status the server did not give is a failure, not authentication switched
   void i18n.changeLanguage("en");
   const html = await drawFailed();
   assert.match(html, /data-testid="security-status-failed"/);
-  assert.match(html, /Could not ask this device&#x27;s server about its login\. the status route failed/);
+  assert.match(html, /class="[^"]*max-w-\[40rem\][^"]*">Could not ask this device&#x27;s server about its login\. the status route failed/);
+  assert.doesNotMatch(html, /class="[^"]*max-w-\[60rem\][^"]*">Could not ask this device&#x27;s server about its login/);
   assert.doesNotMatch(html, /security-auth-off|switched off|APP_AUTH__ENABLED/);
 });
 

@@ -14,7 +14,8 @@ import { useMachineNavigate } from "@/app/machine-route";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { SettingsHeading } from "@/features/settings/layout";
+import { SETTINGS_PROSE_MAX_WIDTH, SettingsHeading } from "@/features/settings/layout";
+import { cn } from "@/lib/cn";
 import { useSchedulesOnce, type Schedule, type SendMessageSchedule } from "../approval-model";
 import { deviceClockDiff } from "../device-time";
 import { formatDayTime } from "../schedule-words";
@@ -87,7 +88,7 @@ function useMessageForm({ initial, opened, here, support, clockDiff, onDone, onL
           placeholder={t("what should the session be told?")}
           className="block max-h-[40dvh] min-h-20 [field-sizing:content]"
         />
-        <p className="mt-1.5 text-xs leading-[18px] text-muted">
+        <p className={cn("mt-1.5 text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
           {t("It is read with the account, model and permission the session has then.")}
         </p>
       </section>
@@ -108,7 +109,7 @@ function useMessageForm({ initial, opened, here, support, clockDiff, onDone, onL
           className="w-56 max-md:h-11 max-md:w-full"
         />
         {form.when.kind !== "once" && (
-          <p className="mt-1.5 text-xs leading-[18px] text-muted">
+          <p className={cn("mt-1.5 text-xs leading-[18px] text-muted", SETTINGS_PROSE_MAX_WIDTH)}>
             {t("While the last one still waits in the queue, no other is sent.")}
           </p>
         )}

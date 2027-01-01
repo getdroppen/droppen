@@ -172,7 +172,7 @@ const efforts = [
 
 function SettingsFixture() {
   return (
-    <div className="@container/settings mx-auto max-w-3xl p-4">
+    <div className="@container/settings mx-auto max-w-[60rem] p-4">
       <header className="mb-3 flex h-8 items-center border-b border-border px-4 text-[13px] font-semibold">Settings</header>
       <SettingsSection title="Preferences">
         <Row id="grouping" label="Session list grouping" hint="Group sessions by project directory">

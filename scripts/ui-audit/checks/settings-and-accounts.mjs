@@ -371,7 +371,7 @@ async function auditDevices(theme, view, context) {
  * (with combined red/amber signals and sole `+ add` primary button, no legacy
  * tab strip); the lower provider section headers (ACP and Instant chat); the
  * ACP card grid — three columns on a desktop sheet, one on a phone — with the
- * text kept to the 48rem column; the details dialog with its error well; the
+ * lead prose capped to 40rem; the details dialog with its error well; the
  * empty state's preset cards.
  */
 async function auditAgents(theme, view, context) {
@@ -491,7 +491,7 @@ async function auditAgents(theme, view, context) {
       if (!before.card || cardCorners.length) fail("agents.card-radius", { radius: before.card?.radius, corners: cardCorners }, "every card's corners on the ladder (V1)");
       const firstRow = before.cards.filter((c) => c && Math.abs(c.y - before.cards[0].y) < 1);
       if (new Set(firstRow.map((c) => Math.round(c.h))).size > 1) fail("agents.card-height", firstRow, "one height per row");
-      if (!before.hint || before.hint.w > 768.5) fail("agents.text-column", before.hint?.w ?? null, "the ACP lead, within 48rem");
+      if (!before.hint || before.hint.w > 640.5) fail("agents.text-column", before.hint?.w ?? null, "the ACP lead, within 40rem");
       if (desktop) {
         await page.locator("[data-acp-card]").first().hover();
         await page.waitForTimeout(200);

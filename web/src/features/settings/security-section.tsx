@@ -19,6 +19,7 @@ import { disablePushOnSignOut } from "@/lib/push";
 import { SettingsPage } from "@/features/settings/settings-page";
 import {
   SETTINGS_GROUP_BOX_CLASS,
+  SETTINGS_PROSE_MAX_WIDTH,
   SettingField,
   SettingsColumn,
   SettingsHeading,
@@ -339,7 +340,7 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
     return (
       <SettingsSection title={t("login")} data-testid="security-status-failed">
         <div className="p-3 md:p-4">
-          <SettingsNote as="p" tone="danger" className="max-w-3xl">
+          <SettingsNote as="p" tone="danger" className={SETTINGS_PROSE_MAX_WIDTH}>
             {t("Could not ask this device's server about its login.")} {error ? refusal(error, "") : null}
           </SettingsNote>
         </div>
@@ -352,9 +353,11 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
       <SettingsSection title={t("login")} data-testid="security-auth-off">
         <SettingsColumn className="p-3 text-xs text-muted md:p-4">
           <div className="mb-1 text-xs text-fg">{t("switched off")}</div>
-          {t(
-            "Local login is switched off on this device (auth.enabled = false), so its page answers anyone who can reach it. To require a login, remove this setting from the server's configuration and restart the server:",
-          )}
+          <p className={SETTINGS_PROSE_MAX_WIDTH}>
+            {t(
+              "Local login is switched off on this device (auth.enabled = false), so its page answers anyone who can reach it. To require a login, remove this setting from the server's configuration and restart the server:",
+            )}
+          </p>
           <pre className={command}>APP_AUTH__ENABLED=false</pre>
           <div className="mt-2">{t("Then make its first account on this device:")}</div>
           <pre className={command}>{`${droppenCommand(status)} user add <name>`}</pre>
@@ -373,7 +376,7 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
       <SettingsSection title={t("login")} data-testid="security-local-owner">
         <SettingsColumn className="p-3 text-xs text-muted md:p-4">
           <div className="mb-1 text-xs text-fg">{t("no account yet")}</div>
-          <p className="mb-3">{t(OWNER_EXPLANATION)}</p>
+          <p className={cn("mb-3", SETTINGS_PROSE_MAX_WIDTH)}>{t(OWNER_EXPLANATION)}</p>
           <FirstAccountForm withCode={false} size="settings" />
         </SettingsColumn>
       </SettingsSection>
@@ -391,7 +394,7 @@ export function SecuritySection({ embedded = false }: { embedded?: boolean } = {
       <Page>
         <SettingsSection title={t("signed in")} data-testid="security-desktop-app">
           <div className="p-3 md:p-4">
-            <SettingsHint className="max-w-3xl">{t("The Droppen app signs in for you on this device.")}</SettingsHint>
+            <SettingsHint>{t("The Droppen app signs in for you on this device.")}</SettingsHint>
           </div>
         </SettingsSection>
         <SessionsSection />
