@@ -1,10 +1,11 @@
 use super::*;
-use serde_json::json as json_val;
+use serde_json::json;
 
 fn obj(value: Value) -> Json {
     value.as_object().cloned().expect("object literal")
 }
 
+#[track_caller]
 fn assert_call(actual: ToolDisplay, tool_name: &str, text: &str, meta: Option<&str>, detail: Option<&str>) {
     let ToolDisplay {
         tool_name: actual_tool,
@@ -24,49 +25,49 @@ fn assert_call(actual: ToolDisplay, tool_name: &str, text: &str, meta: Option<&s
 fn bash_and_monitor_cover_description_and_line_matrix() {
     for tool in ["Bash", "Monitor"] {
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo hi", "description": "say hi"}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo hi", "description": "say hi"}))),
             tool,
             "say hi",
             Some("$ echo hi"),
             Some("echo hi"),
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo one\necho two", "description": "two lines"}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo one\necho two", "description": "two lines"}))),
             tool,
             "two lines",
             Some("$ echo one ⋯"),
             Some("echo one\necho two"),
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo hi"}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo hi"}))),
             tool,
             "$ echo hi",
             None,
             None,
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo one\necho two"}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo one\necho two"}))),
             tool,
             "$ echo one ⋯",
             None,
             Some("echo one\necho two"),
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo hi", "description": " \t\n "}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo hi", "description": " \t\n "}))),
             tool,
             "$ echo hi",
             None,
             None,
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo one\necho two", "description": "  "}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo one\necho two", "description": "  "}))),
             tool,
             "$ echo one ⋯",
             None,
             Some("echo one\necho two"),
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"command": "echo hi", "description": 42}))),
+            display_claude_tool_use(tool, &obj(json!({"command": "echo hi", "description": 42}))),
             tool,
             "$ echo hi",
             None,
@@ -77,25 +78,19 @@ fn bash_and_monitor_cover_description_and_line_matrix() {
 
 #[test]
 fn bash_and_monitor_handle_missing_and_overlong_commands() {
-    assert_call(display_claude_tool_use("Bash", &obj(json_val!({}))), "Bash", "$ ", None, None);
+    assert_call(display_claude_tool_use("Bash", &obj(json!({}))), "Bash", "$ ", None, None);
     assert_call(
-        display_claude_tool_use("Monitor", &obj(json_val!({"description": "watch logs"}))),
+        display_claude_tool_use("Monitor", &obj(json!({"description": "watch logs"}))),
         "Monitor",
         "watch logs",
         Some("$ "),
         Some(""),
     );
-    assert_call(
-        display_claude_tool_use("Bash", &obj(json_val!({"command": 123}))),
-        "Bash",
-        "$ ",
-        None,
-        None,
-    );
+    assert_call(display_claude_tool_use("Bash", &obj(json!({"command": 123}))), "Bash", "$ ", None, None);
 
     let exact_180 = "x".repeat(180);
     assert_call(
-        display_claude_tool_use("Bash", &obj(json_val!({"command": exact_180}))),
+        display_claude_tool_use("Bash", &obj(json!({"command": exact_180}))),
         "Bash",
         &format!("$ {}", "x".repeat(180)),
         None,
@@ -105,7 +100,7 @@ fn bash_and_monitor_handle_missing_and_overlong_commands() {
     let long_single = "a".repeat(185);
     let clipped = format!("$ {}…", "a".repeat(180));
     assert_call(
-        display_claude_tool_use("Bash", &obj(json_val!({"command": long_single}))),
+        display_claude_tool_use("Bash", &obj(json!({"command": long_single}))),
         "Bash",
         &clipped,
         None,
@@ -115,7 +110,7 @@ fn bash_and_monitor_handle_missing_and_overlong_commands() {
     let long_unicode = format!("{}\nsecond", "中".repeat(181));
     let clipped_unicode = format!("$ {}… ⋯", "中".repeat(180));
     assert_call(
-        display_claude_tool_use("Monitor", &obj(json_val!({"command": long_unicode, "description": "run"}))),
+        display_claude_tool_use("Monitor", &obj(json!({"command": long_unicode, "description": "run"}))),
         "Monitor",
         "run",
         Some(&clipped_unicode),
@@ -126,28 +121,28 @@ fn bash_and_monitor_handle_missing_and_overlong_commands() {
 #[test]
 fn read_renders_all_range_and_type_combinations() {
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs"}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs"}))),
         "Read",
         "/src/lib.rs",
         None,
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": 25}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": 25}))),
         "Read",
         "/src/lib.rs",
         Some("@25"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "limit": 40}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "limit": 40}))),
         "Read",
         "/src/lib.rs",
         Some("@0+40"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": 10, "limit": 5}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": 10, "limit": 5}))),
         "Read",
         "/src/lib.rs",
         Some("@10+5"),
@@ -155,75 +150,75 @@ fn read_renders_all_range_and_type_combinations() {
     );
     // Presence of either key enables the range caption even when both values are null.
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": null, "limit": null}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": null, "limit": null}))),
         "Read",
         "/src/lib.rs",
         Some("@0"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": null}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": null}))),
         "Read",
         "/src/lib.rs",
         Some("@0"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "limit": null}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "limit": null}))),
         "Read",
         "/src/lib.rs",
         Some("@0"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": 12, "limit": null}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": 12, "limit": null}))),
         "Read",
         "/src/lib.rs",
         Some("@12"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": null, "limit": 8}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": null, "limit": 8}))),
         "Read",
         "/src/lib.rs",
         Some("@0+8"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": "/src/lib.rs", "offset": "15", "limit": "30"}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": "/src/lib.rs", "offset": "15", "limit": "30"}))),
         "Read",
         "/src/lib.rs",
         Some("@15+30"),
         None,
     );
     assert_call(
-        display_claude_tool_use("Read", &obj(json_val!({"file_path": 99, "offset": true, "limit": false}))),
+        display_claude_tool_use("Read", &obj(json!({"file_path": 99, "offset": true, "limit": false}))),
         "Read",
         "99",
         Some("@true+false"),
         None,
     );
-    assert_call(display_claude_tool_use("Read", &obj(json_val!({}))), "Read", "", None, None);
+    assert_call(display_claude_tool_use("Read", &obj(json!({}))), "Read", "", None, None);
 }
 
 #[test]
 fn write_surfaces_file_path_and_content_verbatim() {
     assert_call(
-        display_claude_tool_use("Write", &obj(json_val!({"file_path": "/tmp/a.txt", "content": "hello\nworld"}))),
+        display_claude_tool_use("Write", &obj(json!({"file_path": "/tmp/a.txt", "content": "hello\nworld"}))),
         "Write",
         "/tmp/a.txt",
         None,
         Some("hello\nworld"),
     );
     assert_call(
-        display_claude_tool_use("Write", &obj(json_val!({"file_path": "/tmp/empty.txt", "content": ""}))),
+        display_claude_tool_use("Write", &obj(json!({"file_path": "/tmp/empty.txt", "content": ""}))),
         "Write",
         "/tmp/empty.txt",
         None,
         Some(""),
     );
     assert_call(
-        display_claude_tool_use("Write", &obj(json_val!({"file_path": null, "content": 42}))),
+        display_claude_tool_use("Write", &obj(json!({"file_path": null, "content": 42}))),
         "Write",
         "",
         None,
@@ -236,7 +231,7 @@ fn edit_renders_diff_and_replace_all_flag() {
     assert_call(
         display_claude_tool_use(
             "Edit",
-            &obj(json_val!({
+            &obj(json!({
                 "file_path": "/src/main.rs",
                 "old_string": "a\nb",
                 "new_string": "c\nd",
@@ -251,7 +246,7 @@ fn edit_renders_diff_and_replace_all_flag() {
     assert_call(
         display_claude_tool_use(
             "Edit",
-            &obj(json_val!({
+            &obj(json!({
                 "file_path": "/src/main.rs",
                 "old_string": "old",
                 "new_string": "new",
@@ -266,7 +261,7 @@ fn edit_renders_diff_and_replace_all_flag() {
     assert_call(
         display_claude_tool_use(
             "Edit",
-            &obj(json_val!({
+            &obj(json!({
                 "file_path": "/src/main.rs",
                 "old_string": "old",
                 "new_string": "new",
@@ -279,21 +274,21 @@ fn edit_renders_diff_and_replace_all_flag() {
         Some("- old\n+ new"),
     );
     assert_call(
-        display_claude_tool_use("Edit", &obj(json_val!({"file_path": "/src/main.rs"}))),
+        display_claude_tool_use("Edit", &obj(json!({"file_path": "/src/main.rs"}))),
         "Edit",
         "/src/main.rs",
         None,
         Some("- \n+ "),
     );
     assert_call(
-        display_claude_tool_use("Edit", &obj(json_val!({"old_string": "gone"}))),
+        display_claude_tool_use("Edit", &obj(json!({"old_string": "gone"}))),
         "Edit",
         "",
         None,
         Some("- gone\n+ "),
     );
     assert_call(
-        display_claude_tool_use("Edit", &obj(json_val!({"new_string": "added"}))),
+        display_claude_tool_use("Edit", &obj(json!({"new_string": "added"}))),
         "Edit",
         "",
         None,
@@ -304,21 +299,15 @@ fn edit_renders_diff_and_replace_all_flag() {
 #[test]
 fn todo_write_handles_empty_invalid_statuses_and_non_object_elements() {
     assert_call(
-        display_claude_tool_use("TodoWrite", &obj(json_val!({"todos": []}))),
+        display_claude_tool_use("TodoWrite", &obj(json!({"todos": []}))),
         "TodoWrite",
         "0 todos",
         None,
         None,
     );
+    assert_call(display_claude_tool_use("TodoWrite", &obj(json!({}))), "TodoWrite", "0 todos", None, None);
     assert_call(
-        display_claude_tool_use("TodoWrite", &obj(json_val!({}))),
-        "TodoWrite",
-        "0 todos",
-        None,
-        None,
-    );
-    assert_call(
-        display_claude_tool_use("TodoWrite", &obj(json_val!({"todos": "not-an-array"}))),
+        display_claude_tool_use("TodoWrite", &obj(json!({"todos": "not-an-array"}))),
         "TodoWrite",
         "0 todos",
         None,
@@ -327,7 +316,7 @@ fn todo_write_handles_empty_invalid_statuses_and_non_object_elements() {
     assert_call(
         display_claude_tool_use(
             "TodoWrite",
-            &obj(json_val!({
+            &obj(json!({
                 "todos": [
                     {"status": "completed", "content": "done"},
                     {"status": "in_progress", "content": "working"},
@@ -348,21 +337,21 @@ fn todo_write_handles_empty_invalid_statuses_and_non_object_elements() {
 fn agent_and_task_cover_all_meta_combinations_and_preserve_blank_fields() {
     for tool in ["Agent", "Task"] {
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"description": "explore", "prompt": "check files"}))),
+            display_claude_tool_use(tool, &obj(json!({"description": "explore", "prompt": "check files"}))),
             tool,
             "explore",
             None,
             Some("check files"),
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"description": "explore", "subagent_type": "Explore"}))),
+            display_claude_tool_use(tool, &obj(json!({"description": "explore", "subagent_type": "Explore"}))),
             tool,
             "explore",
             Some("Explore"),
             None,
         );
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"description": "explore", "model": "sonnet"}))),
+            display_claude_tool_use(tool, &obj(json!({"description": "explore", "model": "sonnet"}))),
             tool,
             "explore",
             Some("sonnet"),
@@ -371,7 +360,7 @@ fn agent_and_task_cover_all_meta_combinations_and_preserve_blank_fields() {
         assert_call(
             display_claude_tool_use(
                 tool,
-                &obj(json_val!({
+                &obj(json!({
                     "description": "explore",
                     "subagent_type": "Explore",
                     "model": "sonnet",
@@ -385,7 +374,7 @@ fn agent_and_task_cover_all_meta_combinations_and_preserve_blank_fields() {
         );
         // Blank strings are kept rather than stripped for subagent_type and model.
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"subagent_type": "  ", "model": ""}))),
+            display_claude_tool_use(tool, &obj(json!({"subagent_type": "  ", "model": ""}))),
             tool,
             "",
             Some("   · "),
@@ -398,7 +387,7 @@ fn agent_and_task_cover_all_meta_combinations_and_preserve_blank_fields() {
 fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     // Empty string `message` takes precedence and does not fall back to `content`.
     assert_call(
-        display_claude_tool_use("SendMessage", &obj(json_val!({"message": "", "content": "ignored", "to": "agent-1"}))),
+        display_claude_tool_use("SendMessage", &obj(json!({"message": "", "content": "ignored", "to": "agent-1"}))),
         "SendMessage",
         "",
         Some("→ agent-1"),
@@ -408,7 +397,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     assert_call(
         display_claude_tool_use(
             "SendMessage",
-            &obj(json_val!({"message": null, "content": "from content\nline 2", "recipient": "agent-2"})),
+            &obj(json!({"message": null, "content": "from content\nline 2", "recipient": "agent-2"})),
         ),
         "SendMessage",
         "from content",
@@ -416,7 +405,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
         Some("from content\nline 2"),
     );
     assert_call(
-        display_claude_tool_use("SendMessage", &obj(json_val!({"message": 99, "content": "fallback body"}))),
+        display_claude_tool_use("SendMessage", &obj(json!({"message": 99, "content": "fallback body"}))),
         "SendMessage",
         "fallback body",
         None,
@@ -426,7 +415,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     assert_call(
         display_claude_tool_use(
             "SendMessage",
-            &obj(json_val!({
+            &obj(json!({
                 "summary": "gAAAAABsummary",
                 "message": "gAAAAABsecretmsg",
                 "to": "agent-1",
@@ -442,7 +431,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     assert_call(
         display_claude_tool_use(
             "SendMessage",
-            &obj(json_val!({
+            &obj(json!({
                 "summary": "   \t ",
                 "message": "gAAAAABsecretmsg",
                 "recipient": "agent-2",
@@ -455,7 +444,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     );
     // `to` takes priority over `recipient` even when blank; only non-string falls back.
     assert_call(
-        display_claude_tool_use("SendMessage", &obj(json_val!({"to": " ", "recipient": "agent-2", "message": "  "}))),
+        display_claude_tool_use("SendMessage", &obj(json!({"to": " ", "recipient": "agent-2", "message": "  "}))),
         "SendMessage",
         "",
         Some("→  "),
@@ -464,7 +453,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     // Summary is clipped to first line and 180 chars.
     let long_summary = format!("{}\nrest", "s".repeat(185));
     assert_call(
-        display_claude_tool_use("SendMessage", &obj(json_val!({"summary": long_summary, "message": "body"}))),
+        display_claude_tool_use("SendMessage", &obj(json!({"summary": long_summary, "message": "body"}))),
         "SendMessage",
         &format!("{}…", "s".repeat(180)),
         None,
@@ -472,7 +461,7 @@ fn send_message_covers_body_fallback_summary_redaction_and_recipient() {
     );
     // Missing body yields no detail.
     assert_call(
-        display_claude_tool_use("SendMessage", &obj(json_val!({"summary": "ping", "to": "agent-1"}))),
+        display_claude_tool_use("SendMessage", &obj(json!({"summary": "ping", "to": "agent-1"}))),
         "SendMessage",
         "ping",
         Some("→ agent-1"),
@@ -486,7 +475,7 @@ fn task_create_clips_subject_and_keeps_raw_optional_fields() {
     assert_call(
         display_claude_tool_use(
             "TaskCreate",
-            &obj(json_val!({
+            &obj(json!({
                 "subject": long_subject,
                 "activeForm": "  ",
                 "description": "",
@@ -497,12 +486,12 @@ fn task_create_clips_subject_and_keeps_raw_optional_fields() {
         Some("  "),
         Some(""),
     );
-    assert_call(display_claude_tool_use("TaskCreate", &obj(json_val!({}))), "TaskCreate", "", None, None);
+    assert_call(display_claude_tool_use("TaskCreate", &obj(json!({}))), "TaskCreate", "", None, None);
 }
 
 #[test]
 fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
-    let both = obj(json_val!({"taskId": "8", "status": "completed"}));
+    let both = obj(json!({"taskId": "8", "status": "completed"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &both),
         "TaskUpdate",
@@ -511,7 +500,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
         Some(&pretty(&both)),
     );
 
-    let id_only = obj(json_val!({"task_id": "9"}));
+    let id_only = obj(json!({"task_id": "9"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &id_only),
         "TaskUpdate",
@@ -520,7 +509,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
         Some(&pretty(&id_only)),
     );
 
-    let status_only = obj(json_val!({"status": "pending"}));
+    let status_only = obj(json!({"status": "pending"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &status_only),
         "TaskUpdate",
@@ -529,7 +518,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
         Some(&pretty(&status_only)),
     );
 
-    let neither = obj(json_val!({"owner": "worker"}));
+    let neither = obj(json!({"owner": "worker"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &neither),
         "TaskUpdate",
@@ -539,7 +528,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
     );
 
     // Blank `taskId` is not ignored in favor of `task_id`; it results in no id.
-    let blank_camel = obj(json_val!({"taskId": "  ", "task_id": "42", "status": "in_progress"}));
+    let blank_camel = obj(json!({"taskId": "  ", "task_id": "42", "status": "in_progress"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &blank_camel),
         "TaskUpdate",
@@ -549,7 +538,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
     );
 
     // Non-string `taskId` falls back to `task_id`.
-    let null_camel = obj(json_val!({"taskId": null, "task_id": "42"}));
+    let null_camel = obj(json!({"taskId": null, "task_id": "42"}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &null_camel),
         "TaskUpdate",
@@ -559,7 +548,7 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
     );
 
     // Empty `status` is still treated as Some("").
-    let empty_status = obj(json_val!({"taskId": "7", "status": ""}));
+    let empty_status = obj(json!({"taskId": "7", "status": ""}));
     assert_call(
         display_claude_tool_use("TaskUpdate", &empty_status),
         "TaskUpdate",
@@ -568,21 +557,47 @@ fn task_update_covers_id_status_matrix_and_blank_task_id_precedence() {
         Some(&pretty(&empty_status)),
     );
 
-    let empty = obj(json_val!({}));
+    let empty = obj(json!({}));
     assert_call(display_claude_tool_use("TaskUpdate", &empty), "TaskUpdate", "{}", None, Some("{}"));
+}
+
+#[test]
+fn descriptions_and_task_update_fallback_are_not_clipped_or_trimmed() {
+    let long = format!("  {}\nsecond  ", "d".repeat(200));
+    for tool in ["Bash", "Monitor"] {
+        assert_call(
+            display_claude_tool_use(tool, &obj(json!({"description": long}))),
+            tool,
+            &long,
+            Some("$ "),
+            Some(""),
+        );
+    }
+    for tool in ["Agent", "Task"] {
+        assert_call(display_claude_tool_use(tool, &obj(json!({"description": long}))), tool, &long, None, None);
+    }
+    let owner = "o".repeat(200);
+    let long_update = obj(json!({"owner": owner}));
+    assert_call(
+        display_claude_tool_use("TaskUpdate", &long_update),
+        "TaskUpdate",
+        &format!(r#"{{"owner":"{owner}"}}"#),
+        None,
+        Some(&pretty(&long_update)),
+    );
 }
 
 #[test]
 fn task_stop_and_task_get_cover_id_and_fold_threshold() {
     for tool in ["TaskStop", "TaskGet"] {
         assert_call(
-            display_claude_tool_use(tool, &obj(json_val!({"task_id": "t-1"}))),
+            display_claude_tool_use(tool, &obj(json!({"task_id": "t-1"}))),
             tool,
             "task t-1",
             None,
             None,
         );
-        let with_extra = obj(json_val!({"taskId": "t-2", "reason": "done"}));
+        let with_extra = obj(json!({"taskId": "t-2", "reason": "done"}));
         assert_call(
             display_claude_tool_use(tool, &with_extra),
             tool,
@@ -590,9 +605,9 @@ fn task_stop_and_task_get_cover_id_and_fold_threshold() {
             None,
             Some(&pretty(&with_extra)),
         );
-        assert_call(display_claude_tool_use(tool, &obj(json_val!({}))), tool, "", None, None);
-        assert_call(display_claude_tool_use(tool, &obj(json_val!({"reason": "only"}))), tool, "", None, None);
-        let no_id_two_keys = obj(json_val!({"taskId": "  ", "task_id": "t-3"}));
+        assert_call(display_claude_tool_use(tool, &obj(json!({}))), tool, "", None, None);
+        assert_call(display_claude_tool_use(tool, &obj(json!({"reason": "only"}))), tool, "", None, None);
+        let no_id_two_keys = obj(json!({"taskId": "  ", "task_id": "t-3"}));
         assert_call(
             display_claude_tool_use(tool, &no_id_two_keys),
             tool,
@@ -606,7 +621,7 @@ fn task_stop_and_task_get_cover_id_and_fold_threshold() {
 #[test]
 fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
     assert_call(
-        display_claude_tool_use("AskUserQuestion", &obj(json_val!({}))),
+        display_claude_tool_use("AskUserQuestion", &obj(json!({}))),
         "AskUserQuestion",
         "",
         None,
@@ -615,7 +630,7 @@ fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({"questions": "not-an-array", "__unparsedToolInput": "raw line 1\nraw line 2"})),
+            &obj(json!({"questions": "not-an-array", "__unparsedToolInput": "raw line 1\nraw line 2"})),
         ),
         "AskUserQuestion",
         "raw line 1",
@@ -627,7 +642,7 @@ fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({
+            &obj(json!({
                 "__unparsedToolInput": "fallback title",
                 "questions": [
                     "not-an-object",
@@ -644,7 +659,7 @@ fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({
+            &obj(json!({
                 "__unparsedToolInput": "fallback for null",
                 "questions": [{"question": null, "options": [{"label": "Opt"}]}]
             })),
@@ -658,7 +673,7 @@ fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({
+            &obj(json!({
                 "__unparsedToolInput": "fallback detail",
                 "questions": [{"question": ""}]
             })),
@@ -671,12 +686,40 @@ fn ask_user_question_covers_fallback_non_object_elements_and_null_question() {
 }
 
 #[test]
+fn blank_recipient_and_question_fallbacks_are_preserved() {
+    assert_call(
+        display_claude_tool_use("SendMessage", &obj(json!({"recipient": " "}))),
+        "SendMessage",
+        "",
+        Some("→  "),
+        None,
+    );
+    assert_call(
+        display_claude_tool_use("AskUserQuestion", &obj(json!({"__unparsedToolInput": " "}))),
+        "AskUserQuestion",
+        "",
+        None,
+        Some(" "),
+    );
+    assert_call(
+        display_claude_tool_use(
+            "AskUserQuestion",
+            &obj(json!({"__unparsedToolInput": "raw", "questions": [{"question": " "}]})),
+        ),
+        "AskUserQuestion",
+        "",
+        None,
+        Some(" "),
+    );
+}
+
+#[test]
 fn ask_user_question_formats_single_multiple_and_option_variants() {
     let long_q = format!("{}\nline 2", "q".repeat(183));
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({
+            &obj(json!({
                 "questions": [{
                     "question": long_q,
                     "options": [
@@ -699,7 +742,7 @@ fn ask_user_question_formats_single_multiple_and_option_variants() {
     assert_call(
         display_claude_tool_use(
             "AskUserQuestion",
-            &obj(json_val!({
+            &obj(json!({
                 "questions": [
                     {"question": "First?", "options": [{"label": "1", "description": "one"}]},
                     {"question": "Second?", "options": [{"label": "2"}]},
@@ -715,9 +758,9 @@ fn ask_user_question_formats_single_multiple_and_option_variants() {
 
 #[test]
 fn grep_covers_pattern_path_meta_order_and_empty_input() {
-    assert_call(display_claude_tool_use("Grep", &obj(json_val!({}))), "Grep", "", None, None);
+    assert_call(display_claude_tool_use("Grep", &obj(json!({}))), "Grep", "", None, None);
 
-    let full = obj(json_val!({
+    let full = obj(json!({
         "pattern": "fn main\nsecond",
         "path": "crates/",
         "glob": "*.rs",
@@ -732,7 +775,7 @@ fn grep_covers_pattern_path_meta_order_and_empty_input() {
     );
 
     // Blank pattern falls back to path as headline and omits path from meta.
-    let blank_pattern = obj(json_val!({
+    let blank_pattern = obj(json!({
         "pattern": "  \n ",
         "path": "src/app.rs",
         "glob": "*.rs",
@@ -746,8 +789,8 @@ fn grep_covers_pattern_path_meta_order_and_empty_input() {
         Some(&pretty(&blank_pattern)),
     );
 
-    // Blank path, glob, and type are skipped.
-    let all_blank = obj(json_val!({
+    // All blank fields yield empty headline and no meta.
+    let all_blank = obj(json!({
         "pattern": "  ",
         "path": "\t",
         "glob": "",
@@ -755,7 +798,7 @@ fn grep_covers_pattern_path_meta_order_and_empty_input() {
     }));
     assert_call(display_claude_tool_use("Grep", &all_blank), "Grep", "", None, Some(&pretty(&all_blank)));
 
-    let long_pattern = obj(json_val!({"pattern": "g".repeat(185)}));
+    let long_pattern = obj(json!({"pattern": "g".repeat(185)}));
     assert_call(
         display_claude_tool_use("Grep", &long_pattern),
         "Grep",
@@ -765,7 +808,7 @@ fn grep_covers_pattern_path_meta_order_and_empty_input() {
     );
 
     let long_path = "p".repeat(185);
-    let only_long_path = obj(json_val!({"path": long_path}));
+    let only_long_path = obj(json!({"path": long_path}));
     assert_call(
         display_claude_tool_use("Grep", &only_long_path),
         "Grep",
@@ -776,48 +819,54 @@ fn grep_covers_pattern_path_meta_order_and_empty_input() {
 }
 
 #[test]
+fn grep_skips_blank_path_when_pattern_is_present() {
+    let input = obj(json!({"pattern": "fn", "path": " \t"}));
+    assert_call(display_claude_tool_use("Grep", &input), "Grep", "fn", None, Some(&pretty(&input)));
+}
+
+#[test]
 fn glob_web_fetch_and_web_search_cover_blank_and_extra_keys() {
     assert_call(
-        display_claude_tool_use("Glob", &obj(json_val!({"pattern": "*.rs", "path": "   "}))),
+        display_claude_tool_use("Glob", &obj(json!({"pattern": "*.rs", "path": "   "}))),
         "Glob",
         "*.rs",
         None,
         None,
     );
     assert_call(
-        display_claude_tool_use("Glob", &obj(json_val!({"pattern": "*.rs", "path": "src/"}))),
+        display_claude_tool_use("Glob", &obj(json!({"pattern": "*.rs", "path": "src/"}))),
         "Glob",
         "*.rs",
         Some("src/"),
         None,
     );
-    assert_call(display_claude_tool_use("Glob", &obj(json_val!({}))), "Glob", "", None, None);
+    assert_call(display_claude_tool_use("Glob", &obj(json!({}))), "Glob", "", None, None);
 
     assert_call(
-        display_claude_tool_use("WebFetch", &obj(json_val!({"url": "https://example.com", "prompt": "  \n"}))),
+        display_claude_tool_use("WebFetch", &obj(json!({"url": "https://example.com", "prompt": "  \n"}))),
         "WebFetch",
         "https://example.com",
         None,
         None,
     );
     assert_call(
-        display_claude_tool_use("WebFetch", &obj(json_val!({"url": "https://example.com", "prompt": "extract"}))),
+        display_claude_tool_use("WebFetch", &obj(json!({"url": "https://example.com", "prompt": "extract"}))),
         "WebFetch",
         "https://example.com",
         None,
         Some("extract"),
     );
 
-    assert_call(display_claude_tool_use("WebSearch", &obj(json_val!({}))), "WebSearch", "", None, None);
+    assert_call(display_claude_tool_use("WebSearch", &obj(json!({}))), "WebSearch", "", None, None);
     let long_query = format!("{}\nnext", "w".repeat(184));
     assert_call(
-        display_claude_tool_use("WebSearch", &obj(json_val!({"query": long_query}))),
+        display_claude_tool_use("WebSearch", &obj(json!({"query": long_query}))),
         "WebSearch",
         &format!("{}…", "w".repeat(180)),
         None,
         None,
     );
-    let extra_only = obj(json_val!({"blocked_domains": ["example.org"]}));
+    let extra_only = obj(json!({"blocked_domains": ["example.org"]}));
     assert_call(
         display_claude_tool_use("WebSearch", &extra_only),
         "WebSearch",
@@ -828,12 +877,35 @@ fn glob_web_fetch_and_web_search_cover_blank_and_extra_keys() {
 }
 
 #[test]
+fn non_string_headlines_render_via_display_string() {
+    for (tool, key, detail) in [
+        ("Write", "file_path", None),
+        ("Edit", "file_path", Some("- \n+ ")),
+        ("Agent", "description", None),
+        ("Task", "description", None),
+        ("TaskCreate", "subject", None),
+        ("Glob", "pattern", None),
+        ("WebFetch", "url", None),
+        ("WebSearch", "query", None),
+    ] {
+        assert_call(display_claude_tool_use(tool, &obj(json!({key: 7}))), tool, "7", None, detail);
+    }
+    assert_call(
+        display_claude_tool_use("AskUserQuestion", &obj(json!({"questions": [{"question": 7}]}))),
+        "AskUserQuestion",
+        "7",
+        None,
+        Some("7"),
+    );
+}
+
+#[test]
 fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
-    assert_call(display_claude_tool_use("mcp__srv__ping", &obj(json_val!({}))), "srv:ping", "", None, None);
-    assert_call(display_claude_tool_use("CustomTool", &obj(json_val!({}))), "CustomTool", "", None, None);
+    assert_call(display_claude_tool_use("mcp__srv__ping", &obj(json!({}))), "srv:ping", "", None, None);
+    assert_call(display_claude_tool_use("CustomTool", &obj(json!({}))), "CustomTool", "", None, None);
 
     // When `target` is picked as headline, meta stays None even if `to` / `recipient` exist.
-    let target_headline = obj(json_val!({"target": "agent-1", "to": "agent-2", "recipient": "agent-3"}));
+    let target_headline = obj(json!({"target": "agent-1", "to": "agent-2", "recipient": "agent-3"}));
     assert_call(
         display_claude_tool_use("mcp__srv__read", &target_headline),
         "srv:read",
@@ -843,7 +915,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
     );
 
     // Meta prefers `target` over `to` and `recipient`, skipping blank strings.
-    let target_meta = obj(json_val!({
+    let target_meta = obj(json!({
         "summary": "hello",
         "target": "agent-1",
         "to": "agent-2",
@@ -857,7 +929,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
         Some(&pretty(&target_meta)),
     );
 
-    let to_meta = obj(json_val!({
+    let to_meta = obj(json!({
         "summary": "hello",
         "target": "  ",
         "to": "agent-2",
@@ -871,7 +943,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
         Some(&pretty(&to_meta)),
     );
 
-    let recipient_meta = obj(json_val!({
+    let recipient_meta = obj(json!({
         "summary": "hello",
         "target": "",
         "to": " \t ",
@@ -886,7 +958,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
     );
 
     // No preferred key: compact JSON headline + `to` meta.
-    let compact_with_to = obj(json_val!({"to": "agent-2", "count": 3}));
+    let compact_with_to = obj(json!({"to": "agent-2", "count": 3}));
     assert_call(
         display_claude_tool_use("CustomTool", &compact_with_to),
         "CustomTool",
@@ -896,7 +968,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
     );
 
     // Preferred key headline is clipped to 180 chars.
-    let long_summary = obj(json_val!({"summary": format!("{}\nrest", "u".repeat(185))}));
+    let long_summary = obj(json!({"summary": format!("{}\nrest", "u".repeat(185))}));
     assert_call(
         display_claude_tool_use("CustomTool", &long_summary),
         "CustomTool",
@@ -906,7 +978,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
     );
 
     // Compact fallback is clipped to 180 chars.
-    let long_compact = obj(json_val!({"payload": "z".repeat(200)}));
+    let long_compact = obj(json!({"payload": "z".repeat(200)}));
     let expected_compact = first_line_of(&compact(&long_compact), 180);
     assert_call(
         display_claude_tool_use("CustomTool", &long_compact),
@@ -917,7 +989,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
     );
 
     // Redaction applies to headline and detail when `message` carries a Fernet blob.
-    let sealed_headline = obj(json_val!({"target": "agent-1", "message": "gAAAAABtopsecret"}));
+    let sealed_headline = obj(json!({"target": "agent-1", "message": "gAAAAABtopsecret"}));
     let redacted_headline = redact_encrypted(&sealed_headline);
     assert_call(
         display_claude_tool_use("mcp__srv__send", &sealed_headline),
@@ -927,7 +999,7 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
         Some(&pretty(&redacted_headline)),
     );
 
-    let sealed_detail = obj(json_val!({"title": "notify", "target": "agent-1", "message": "gAAAAABtopsecret"}));
+    let sealed_detail = obj(json!({"title": "notify", "target": "agent-1", "message": "gAAAAABtopsecret"}));
     let redacted_detail = redact_encrypted(&sealed_detail);
     assert_call(
         display_claude_tool_use("mcp__srv__send", &sealed_detail),
@@ -935,5 +1007,37 @@ fn unknown_and_mcp_tools_cover_empty_target_meta_order_and_redaction() {
         "notify",
         Some("→ agent-1"),
         Some(&pretty(&redacted_detail)),
+    );
+}
+
+#[test]
+fn non_redacting_tools_keep_fernet_text_and_mcp_bash_uses_fallback() {
+    let fernet_extra = obj(json!({"message": "gAAAAABx", "extra": 1}));
+    let fernet_pretty = pretty(&fernet_extra);
+    assert_call(
+        display_claude_tool_use("TaskUpdate", &fernet_extra),
+        "TaskUpdate",
+        r#"{"message":"gAAAAABx","extra":1}"#,
+        None,
+        Some(&fernet_pretty),
+    );
+    let fernet_bare = obj(json!({"message": "gAAAAABx"}));
+    assert_call(
+        display_claude_tool_use("TaskUpdate", &fernet_bare),
+        "TaskUpdate",
+        r#"{"message":"gAAAAABx"}"#,
+        None,
+        Some(&pretty(&fernet_bare)),
+    );
+    for tool in ["TaskStop", "Grep", "WebSearch"] {
+        assert_call(display_claude_tool_use(tool, &fernet_extra), tool, "", None, Some(&fernet_pretty));
+    }
+    let mcp_bash = obj(json!({"command": "ls\npwd"}));
+    assert_call(
+        display_claude_tool_use("mcp__Bash", &mcp_bash),
+        "Bash",
+        "ls",
+        None,
+        Some(&pretty(&mcp_bash)),
     );
 }
