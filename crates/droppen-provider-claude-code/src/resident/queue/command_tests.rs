@@ -397,21 +397,21 @@ async fn seed_expired_wakeup(scheduled: &mut ScheduledTasks) {
     assert!(!scheduled.has_active(Instant::now()), "wakeup must already be expired");
 }
 
-type WakeSlot = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+struct WakeCallback(Box<dyn FnOnce() + Send>);
 
 struct CallbackWaker {
-    on_wake: WakeSlot,
+    on_wake: Mutex<Option<WakeCallback>>,
 }
 
 impl Wake for CallbackWaker {
     fn wake(self: Arc<Self>) {
-        if let Some(cb) = self.on_wake.lock().expect("waker lock").take() {
+        if let Some(WakeCallback(cb)) = self.on_wake.lock().expect("waker lock").take() {
             cb();
         }
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        if let Some(cb) = self.on_wake.lock().expect("waker lock").take() {
+        if let Some(WakeCallback(cb)) = self.on_wake.lock().expect("waker lock").take() {
             cb();
         }
     }
@@ -419,7 +419,7 @@ impl Wake for CallbackWaker {
 
 fn arm_waker<T>(rx: &mut tokio::sync::oneshot::Receiver<T>, on_wake: impl FnOnce() + Send + 'static) {
     let waker = Waker::from(Arc::new(CallbackWaker {
-        on_wake: Mutex::new(Some(Box::new(on_wake))),
+        on_wake: Mutex::new(Some(WakeCallback(Box::new(on_wake)))),
     }));
     let mut cx = Context::from_waker(&waker);
     assert!(
@@ -1234,35 +1234,69 @@ async fn retire_non_archive_while_retiring_does_not_upgrade_downgrade_or_drain_p
 
 #[tokio::test]
 async fn retire_archive_refuses_each_of_the_nine_busy_conditions_individually() {
-    let cases: [(&str, fn(&mut TestDriver)); 10] = [
-        ("turn", |td| td.install_active_turn(1)),
-        ("not_ready", |td| td.driver.ready = false),
-        ("replaying", |td| td.driver.replaying = true),
-        ("queue", |td| {
-            let msg = td.pending("queued");
-            td.driver.queue.push_back(msg);
-        }),
-        ("delivered_ahead", |td| {
-            let msg = td.pending("steered");
-            td.driver.delivered_ahead.push_back(msg);
-        }),
-        ("hold", |td| td.driver.set_hold(Some(sample_hold("acct-a")))),
-        ("awaiting_user_question", |td| td.driver.asked.push(sample_question("q-1"))),
-        ("awaiting_user_permission", |td| {
-            td.driver.pending_permissions.push(sample_permission("p-1"));
-        }),
-        ("background", |td| {
-            td.driver.background.observe(TaskSeen {
-                id: "bg-1".to_string(),
-                tool_use_id: None,
-                description: Some("running".to_string()),
-                task_type: None,
-            });
-        }),
-        ("awaiting_background", |td| td.driver.awaiting_background = true),
+    struct BusyCase {
+        name: &'static str,
+        make_busy: fn(&mut TestDriver),
+    }
+    let cases = [
+        BusyCase {
+            name: "turn",
+            make_busy: |td| td.install_active_turn(1),
+        },
+        BusyCase {
+            name: "not_ready",
+            make_busy: |td| td.driver.ready = false,
+        },
+        BusyCase {
+            name: "replaying",
+            make_busy: |td| td.driver.replaying = true,
+        },
+        BusyCase {
+            name: "queue",
+            make_busy: |td| {
+                let msg = td.pending("queued");
+                td.driver.queue.push_back(msg);
+            },
+        },
+        BusyCase {
+            name: "delivered_ahead",
+            make_busy: |td| {
+                let msg = td.pending("steered");
+                td.driver.delivered_ahead.push_back(msg);
+            },
+        },
+        BusyCase {
+            name: "hold",
+            make_busy: |td| td.driver.set_hold(Some(sample_hold("acct-a"))),
+        },
+        BusyCase {
+            name: "awaiting_user_question",
+            make_busy: |td| td.driver.asked.push(sample_question("q-1")),
+        },
+        BusyCase {
+            name: "awaiting_user_permission",
+            make_busy: |td| {
+                td.driver.pending_permissions.push(sample_permission("p-1"));
+            },
+        },
+        BusyCase {
+            name: "background",
+            make_busy: |td| {
+                td.driver.background.observe(TaskSeen {
+                    id: "bg-1".to_string(),
+                    tool_use_id: None,
+                    description: Some("running".to_string()),
+                    task_type: None,
+                });
+            },
+        },
+        BusyCase {
+            name: "awaiting_background",
+            make_busy: |td| td.driver.awaiting_background = true,
+        },
     ];
 
-    for (name, make_busy) in cases {
+    for BusyCase { name, make_busy } in cases {
         // 1. Both ack and done: only ack gets Busy(ARCHIVE_BUSY_ERR), done is dropped.
         let probes = Arc::new(AtomicUsize::new(0));
         let probes_cb = probes.clone();
