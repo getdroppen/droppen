@@ -17,7 +17,7 @@
 //!   over the store, because that is where a leak would actually happen.
 //!
 //! The CLI-backed half needs the fake `claude` on `PATH` and lives in
-//! `tests/chats_cli.rs`, in its own binary so the two fixtures stay separate.
+//! `tests/integration/chats_cli.rs`, in its own binary so the two fixtures stay separate.
 
 use crate::common;
 

@@ -1,6 +1,6 @@
 //! A CLI-backed instant chat, from the route down to the argv.
 //!
-//! Separate from `tests/chats.rs` because this half needs the fake CLIs on
+//! Separate from `tests/integration/chats.rs` because this half needs the fake CLIs on
 //! `PATH` (`tests/support`) while that half needs a fake HTTP provider, and the
 //! two fixtures have nothing to say to each other.
 //!
