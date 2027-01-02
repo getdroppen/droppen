@@ -1,7 +1,7 @@
 //! The whole environment, and the account's part of the argv, that each CLI is
 //! started with, per provider and per kind of account.
 //!
-//! `tests/inject.rs` asserts on the variables an account adds. This file pins
+//! `tests/integration/inject.rs` asserts on the variables an account adds. This file pins
 //! everything else as well: a variable an account should not have set, or one
 //! the server's own environment should have kept, fails here too. The expected
 //! side is the server's own environment builder (`claude_env` / `clean_env`)
@@ -32,7 +32,7 @@ const CLAUDE_BLOCK: &str = "ANTHROPIC_AUTH_TOKEN=spawn-env-gateway-token\nANTHRO
 const CODEX_BLOCK: &str = "OPENAI_API_KEY=spawn-env-codex-key\nOPENAI_BASE_URL=https://relay.example.com/v1";
 /// A codex block whose key is under the fallback name, with no endpoint.
 const CODEX_FALLBACK_BLOCK: &str = "CODEX_API_KEY=spawn-env-codex-fallback";
-/// The stand-in ACP agent of `tests/acp.rs`.
+/// The stand-in ACP agent of `tests/integration/acp.rs`.
 const FAKE_ACP_AGENT: &str = include_str!("../support/fake_acp_agent.py");
 /// A session in the root this server owns.
 const OWNED_ID: &str = "cccccccc-3333-4333-8333-cccccccccccc";

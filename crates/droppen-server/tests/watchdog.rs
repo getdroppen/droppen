@@ -14,7 +14,7 @@
 //! the two halves of that: a long turn that keeps talking finishes normally, and
 //! a long turn that says nothing at all is *still running* well past the window
 //! that used to end it. Only the user's own Stop ends a turn now, which
-//! `tests/inject.rs` covers.
+//! `tests/integration/inject.rs` covers.
 //!
 //! `DROPPEN_STALL_MS` and `DROPPEN_WATCHDOG_INTERVAL_MS` are shrunk to
 //! milliseconds, which is the same seam the TypeScript test used. They are read once per
